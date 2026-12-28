@@ -252,19 +252,199 @@ pub fn draw_list_to_tris(dl: DrawList) -> Vec<ui.engine.TriInst> {
     move tris
 }
 
-priv fn paint_hud_to_view<Msg>(hud: Vec<HudDrawCmd>, mut v: ui.View<Msg>) {
-    let font = ui.Font.sized(13.0f32, 0u8)
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Crisp pixel-aligned viewport fitted to an aspect ratio inside an available region.
+@derive(Copy, Eq, Show)
+pub struct FittedViewport {
+    pub width: u64 = 1
+    pub height: u64 = 1
+    pub offset_x: f32 = 0.0f32
+    pub offset_y: f32 = 0.0f32
+}
+
+/// Returns the authored camera aspect ratio, defaulting to 16:9 when non-positive.
+pub fn camera_aspect(cam: game2d.types.Camera2D) -> f64 {
+    if cam.width > 0.0 && cam.height > 0.0 {
+        cam.width / cam.height
+    } else {
+        16.0 / 9.0
+    }
+}
+
+/// Computes a pixel-aligned fitted viewport preserving `target_aspect` centered inside
+/// `(avail_w, avail_h)` logical points. Never returns zero dimensions.
+pub fn fit_aspect_viewport(avail_w: f32, avail_h: f32, target_aspect: f64) -> FittedViewport {
+    let aw = if std.f32.is_finite(avail_w) && avail_w >= 1.0f32 { avail_w.to_f64() } else { 1.0 }
+    let ah = if std.f32.is_finite(avail_h) && avail_h >= 1.0f32 { avail_h.to_f64() } else { 1.0 }
+    let aspect = if target_aspect > 0.01 && target_aspect < 100.0 { target_aspect } else { 16.0 / 9.0 }
+
+    let max_w = std.f64.floor(aw)
+    let max_h = std.f64.floor(ah)
+    let avail_aspect = aw / ah
+
+    let fit_w: f64 = if avail_aspect > aspect {
+        let w = std.f64.floor(max_h * aspect)
+        if w > max_w { max_w } else { w }
+    } else {
+        max_w
+    }
+    let fit_h: f64 = if avail_aspect > aspect {
+        max_h
+    } else {
+        let h = std.f64.floor(max_w / aspect)
+        if h > max_h { max_h } else { h }
+    }
+
+    let w_u = if fit_w >= 1.0 { fit_w.to_i64().to_u64() } else { 1u64 }
+    let h_u = if fit_h >= 1.0 { fit_h.to_i64().to_u64() } else { 1u64 }
+    let ox = std.f64.floor((aw - w_u.to_f64()) * 0.5).to_f32()
+    let oy = std.f64.floor((ah - h_u.to_f64()) * 0.5).to_f32()
+    FittedViewport {
+        width: w_u
+        height: h_u
+        offset_x: if ox > 0.0f32 { ox } else { 0.0f32 }
+        offset_y: if oy > 0.0f32 { oy } else { 0.0f32 }
+    }
+}
+
+priv fn pad2_u64(v: u64) -> str {
+    if v < 10u64 { "0$v" } else { "$v" }
+}
+
+/// Formats a 60Hz simulation tick count as `MM:SS.cc`.
+pub fn format_clock_mmsscc(ticks: u64) -> str {
+    let total_cs = (ticks * 100u64) / 60u64
+    let cs = total_cs % 100u64
+    let total_s = total_cs / 100u64
+    let secs = total_s % 60u64
+    let mins = total_s / 60u64
+    let mm = pad2_u64(mins)
+    let ss = pad2_u64(secs)
+    let cc = pad2_u64(cs)
+    "$mm:$ss.$cc"
+}
+
+/// Formats a floating-point HUD metric (score, HP) rounded to the nearest integer.
+pub fn format_int_metric(v: f64) -> str {
+    let rounded = std.f64.floor(v + 0.5).to_i64()
+    "$rounded"
+}
+
+/// Keycap shortcut descriptor for native bottom controls docks.
+@derive(Eq, Show)
+pub struct KeycapHint {
+    pub key: str = ""
+    pub label: str = ""
+}
+
+/// Renders one crisp keycap pill (`[Key] Label`) inside a horizontal dock row.
+pub fn draw_keycap_chip<Msg>(
+    chip_id: str
+    key_text: str
+    label_text: str
+    compact: bool
+    mut v: ui.View<Msg>
+) {
+    let key_pt: f32 = if compact { 9.5f32 } else { 11.0f32 }
+    let lbl_pt: f32 = if compact { 10.0f32 } else { 11.5f32 }
+    let pill_px: f32 = if compact { 5.0f32 } else { 7.0f32 }
+    let pill_py: f32 = if compact { 2.5f32 } else { 3.5f32 }
+    let chip_gap: f32 = if compact { 4.0f32 } else { 6.0f32 }
+
+    let cap_box_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0xFFFFFFu32, 0.09f32))
+        border_w: 1.0f32
+        border: .Some(ui.Color.from_rgb(0xE2E8F0u32, 0.22f32))
+        radius: 5.0f32
+        pad: ui.Insets.xy(pill_px, pill_py)
+        ..ui.Style.plain()
+    })
+    let cap_text_style = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0xF8FAFCu32, 0.96f32))
+        font: ui.Font.sized(key_pt, ui.FACE_MONO)
+        text_trim: .Cap
+        ..ui.Style.plain()
+    })
+    let lbl_style = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0x94A3B8u32, 0.95f32))
+        font: ui.Font.sized(lbl_pt, ui.FACE_MEDIUM)
+        text_trim: .Cap
+        ..ui.Style.plain()
+    })
+
+    v.row(chip_id, ui.Box {
+        w: .Hug
+        h: .Hug
+        gap: chip_gap
+        align: .Center
+    }) { mut v =>
+        v.row("cap", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            justify: .Center
+            style: cap_box_style
+        }) { mut v =>
+            v.text("k", key_text, cap_text_style)
+        }
+        v.text("l", label_text, lbl_style)
+    }
+}
+
+/// Renders a full-width, flush-bottom translucent dark glass controls dock with centered keycap chips.
+pub fn draw_controls_dock<Msg>(
+    dock_id: str
+    hints: Vec<KeycapHint>
+    dock_h: f32
+    border_color: ui.Color
+    compact: bool
+    mut v: ui.View<Msg>
+) {
+    let outer_px: f32 = if compact { 10.0f32 } else { 18.0f32 }
+    let row_gap: f32 = if compact { 8.0f32 } else { 14.0f32 }
+    let dock_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x0B1020u32, 0.92f32))
+        border_w: 1.0f32
+        border: .Some(border_color)
+        pad: ui.Insets.xy(outer_px, 0.0f32)
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    v.row(dock_id, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: dock_h }
+        gap: row_gap
+        align: .Center
+        justify: .Center
+        style: dock_style
+    }) { mut v =>
+        for i in 0..hints.len() {
+            let h = hints[i]
+            draw_keycap_chip("hint_$i", h.key, h.label, compact, mut v)
+        }
+    }
+}
+
+priv fn paint_hud_to_view<Msg>(hud: Vec<HudDrawCmd>, viewport: Viewport2D, mut v: ui.View<Msg>) {
+    let vh = viewport.height.to_f32()
+    let base_pt = clamp_f32(vh * 0.025f32, 10.5f32, 16.5f32)
     for cmd in hud {
         match cmd {
             .Panel { rect, color, border_color, .. } => {
+                let rw = rect.width.to_f32()
+                let rh = rect.height.to_f32()
+                let radius = clamp_f32(rh * 0.22f32, 5.0f32, 10.0f32)
                 let (bw, bc) = match border_color {
                     .Some(c) => (1.0f32, to_ui_color(c))
-                    .None => (0.0f32, ui.Color.clear())
+                    .None => (1.0f32, ui.Color.from_rgb(0x94A3B8u32, 0.24f32))
                 }
                 let _ = v.paint_rect(ui.PaintRect {
-                    at: ui.Rect.new(rect.x.to_f32(), rect.y.to_f32(), rect.width.to_f32(), rect.height.to_f32())
+                    at: ui.Rect.new(rect.x.to_f32(), rect.y.to_f32(), rw, rh)
                     fill: to_ui_color(color)
-                    radius: 4.0f32
+                    radius
                     pin_x: .Start
                     pin_y: .Start
                     border_w: bw
@@ -273,22 +453,32 @@ priv fn paint_hud_to_view<Msg>(hud: Vec<HudDrawCmd>, mut v: ui.View<Msg>) {
                 })
             }
             .Bar { rect, fraction, fill_color, bg_color, .. } => {
+                let rx = rect.x.to_f32()
+                let ry = rect.y.to_f32()
+                let rw = rect.width.to_f32()
+                let rh = rect.height.to_f32()
+                let track_r = clamp_f32(rh * 0.45f32, 3.0f32, 7.0f32)
                 let _ = v.paint_rect(ui.PaintRect {
-                    at: ui.Rect.new(rect.x.to_f32(), rect.y.to_f32(), rect.width.to_f32(), rect.height.to_f32())
+                    at: ui.Rect.new(rx, ry, rw, rh)
                     fill: to_ui_color(bg_color)
-                    radius: 3.0f32
+                    radius: track_r
                     pin_x: .Start
                     pin_y: .Start
                     border_w: 1.0f32
-                    border_color: ui.Color { r: 0.65f32, g: 0.7f32, b: 0.8f32, a: 0.9f32 }
+                    border_color: ui.Color.from_rgb(0x94A3B8u32, 0.35f32)
                     material: 0u32
                 })
-                let fill_w = (rect.width * fraction).to_f32()
-                if fill_w > 0.5f32 {
+                let inset: f32 = if rh >= 8.0f32 { 1.5f32 } else { 1.0f32 }
+                let inner_w = if rw > inset * 2.0f32 { rw - inset * 2.0f32 } else { 0.0f32 }
+                let inner_h = if rh > inset * 2.0f32 { rh - inset * 2.0f32 } else { rh }
+                let frac = clamp_f32(fraction.to_f32(), 0.0f32, 1.0f32)
+                let fill_w = inner_w * frac
+                if fill_w > 0.5f32 && inner_h > 0.5f32 {
+                    let fill_r = clamp_f32(inner_h * 0.45f32, 2.0f32, 6.0f32)
                     let _ = v.paint_rect(ui.PaintRect {
-                        at: ui.Rect.new(rect.x.to_f32(), rect.y.to_f32(), fill_w, rect.height.to_f32())
+                        at: ui.Rect.new(rx + inset, ry + inset, fill_w, inner_h)
                         fill: to_ui_color(fill_color)
-                        radius: 2.0f32
+                        radius: fill_r
                         pin_x: .Start
                         pin_y: .Start
                         border_w: 0.0f32
@@ -298,20 +488,29 @@ priv fn paint_hud_to_view<Msg>(hud: Vec<HudDrawCmd>, mut v: ui.View<Msg>) {
                 }
             }
             .Button { rect, text, .. } => {
+                let rx = rect.x.to_f32()
+                let ry = rect.y.to_f32()
+                let rw = rect.width.to_f32()
+                let rh = rect.height.to_f32()
+                let btn_r = clamp_f32(rh * 0.28f32, 5.0f32, 10.0f32)
+                let btn_pt = clamp_f32(std.num.min<f32>(rh * 0.52f32, base_pt), 9.5f32, 16.0f32)
+                let btn_font = ui.Font.aligned(btn_pt, ui.FACE_SEMIBOLD, ui.TextAlign.Center)
                 let _ = v.paint_rect(ui.PaintRect {
-                    at: ui.Rect.new(rect.x.to_f32(), rect.y.to_f32(), rect.width.to_f32(), rect.height.to_f32())
-                    fill: ui.Color { r: 0.16f32, g: 0.18f32, b: 0.23f32, a: 0.94f32 }
-                    radius: 4.0f32
+                    at: ui.Rect.new(rx, ry, rw, rh)
+                    fill: ui.Color.from_rgb(0x1E293Bu32, 0.92f32)
+                    radius: btn_r
                     pin_x: .Start
                     pin_y: .Start
                     border_w: 1.0f32
-                    border_color: ui.Color { r: 0.61f32, g: 0.64f32, b: 0.70f32, a: 1.0f32 }
+                    border_color: ui.Color.from_rgb(0x94A3B8u32, 0.45f32)
                     material: 0u32
                 })
+                let pad_x = clamp_f32(rh * 0.28f32, 6.0f32, 12.0f32)
+                let tw = if rw > pad_x * 2.0f32 { rw - pad_x * 2.0f32 } else { rw }
                 let _ = v.paint_text(text, ui.PaintText {
-                    at: ui.Rect.new((rect.x + 8.0).to_f32(), rect.y.to_f32(), (rect.width - 16.0).to_f32(), rect.height.to_f32())
-                    color: ui.Color { r: 0.96f32, g: 0.97f32, b: 0.98f32, a: 1.0f32 }
-                    font
+                    at: ui.Rect.new(rx + pad_x, ry, tw, rh)
+                    color: ui.Color.from_rgb(0xF8FAFCu32, 1.0f32)
+                    font: btn_font
                     pin_x: .Start
                     pin_y: .Start
                     scale: 1.0f32
@@ -322,10 +521,18 @@ priv fn paint_hud_to_view<Msg>(hud: Vec<HudDrawCmd>, mut v: ui.View<Msg>) {
                 })
             }
             .Text { rect, text, color, .. } => {
+                let rx = rect.x.to_f32()
+                let ry = rect.y.to_f32()
+                let rw = rect.width.to_f32()
+                let rh = rect.height.to_f32()
+                let txt_pt = clamp_f32(std.num.min<f32>(rh * 0.58f32, base_pt), 9.5f32, 17.0f32)
+                let txt_font = ui.Font.aligned(txt_pt, ui.FACE_MEDIUM, ui.TextAlign.Left)
+                let pad_x = clamp_f32(rh * 0.24f32, 4.0f32, 10.0f32)
+                let tw = if rw > pad_x * 2.0f32 { rw - pad_x * 2.0f32 } else { rw }
                 let _ = v.paint_text(text, ui.PaintText {
-                    at: ui.Rect.new((rect.x + 6.0).to_f32(), rect.y.to_f32(), rect.width.to_f32(), rect.height.to_f32())
+                    at: ui.Rect.new(rx + pad_x, ry, tw, rh)
                     color: to_ui_color(color)
-                    font
+                    font: txt_font
                     pin_x: .Start
                     pin_y: .Start
                     scale: 1.0f32
@@ -339,11 +546,126 @@ priv fn paint_hud_to_view<Msg>(hud: Vec<HudDrawCmd>, mut v: ui.View<Msg>) {
     }
 }
 
+/// Paints only the compiled world playfield (no legacy `Frame2D.hud` boxes) inside a
+/// pixel-exact `game2d_playfield` box. Call inside a centered `.Fill` stage container when
+/// the host renders its own responsive native `pkg/ui` chrome.
+pub fn draw_world_to_view_framed<Msg>(
+    dl: DrawList
+    border_color: ui.Color
+    mut v: ui.View<Msg>
+) {
+    let vw = dl.viewport.width.to_f32()
+    let vh = dl.viewport.height.to_f32()
+    let playfield_style = v.style(ui.Style {
+        bg: .Some(to_ui_color(dl.clear_color))
+        border_w: 1.0f32
+        border: .Some(border_color)
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let tris = draw_list_to_tris(dl)
+    v.stack("game2d_playfield", ui.Box {
+        w: .Fixed { pt: vw }
+        h: .Fixed { pt: vh }
+        style: playfield_style
+    }) { mut v =>
+        v.tris(tris)
+    }
+}
+
+/// Paints only the compiled world playfield (no legacy `Frame2D.hud` boxes).
+pub fn draw_world_to_view<Msg>(dl: DrawList, mut v: ui.View<Msg>) {
+    draw_world_to_view_framed(dl, ui.Color.from_rgb(0x1E293Bu32, 0.85f32), mut v)
+}
+
+/// Paints only the textured world playfield (no legacy `Frame2D.hud` boxes) with a custom frame border.
+pub fn draw_world_to_view_textured_framed<Msg>(
+    dl: DrawList
+    textures: Map<str, RgbaImage>
+    border_color: ui.Color
+    mut v: ui.View<Msg>
+) {
+    let vw = dl.viewport.width.to_f32()
+    let vh = dl.viewport.height.to_f32()
+    let playfield_style = v.style(ui.Style {
+        bg: .Some(to_ui_color(dl.clear_color))
+        border_w: 1.0f32
+        border: .Some(border_color)
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let tris = draw_list_to_tris_textured(dl, textures)
+    v.stack("game2d_playfield", ui.Box {
+        w: .Fixed { pt: vw }
+        h: .Fixed { pt: vh }
+        style: playfield_style
+    }) { mut v =>
+        v.tris(tris)
+    }
+}
+
+/// Paints only the textured world playfield (no legacy `Frame2D.hud` boxes).
+pub fn draw_world_to_view_textured<Msg>(
+    dl: DrawList
+    textures: Map<str, RgbaImage>
+    mut v: ui.View<Msg>
+) {
+    draw_world_to_view_textured_framed(dl, textures, ui.Color.from_rgb(0x1E293Bu32, 0.85f32), mut v)
+}
+
+/// Aspect-fits `frame` into `(avail_w, avail_h)` and renders only the world playfield (no legacy HUD).
+pub fn render_world_to_view<Msg>(
+    frame: game2d.types.Frame2D
+    avail_w: f32
+    avail_h: f32
+    mut v: ui.View<Msg>
+) fails { game2d.types.GameError } {
+    let fit = fit_aspect_viewport(avail_w, avail_h, camera_aspect(frame.camera))
+    let dl = compile_frame(frame, Viewport2D.new(fit.width, fit.height))?
+    draw_world_to_view(dl, mut v)
+}
+
+/// Aspect-fits `frame` into `(avail_w, avail_h)` and renders only the textured world playfield
+/// with a custom frame border color (no legacy HUD).
+pub fn render_world_to_view_textured_framed<Msg>(
+    frame: game2d.types.Frame2D
+    avail_w: f32
+    avail_h: f32
+    textures: Map<str, RgbaImage>
+    border_color: ui.Color
+    mut v: ui.View<Msg>
+) fails { game2d.types.GameError } {
+    let fit = fit_aspect_viewport(avail_w, avail_h, camera_aspect(frame.camera))
+    let dl = compile_frame(frame, Viewport2D.new(fit.width, fit.height))?
+    draw_world_to_view_textured_framed(dl, textures, border_color, mut v)
+}
+
+/// Aspect-fits `frame` into `(avail_w, avail_h)` and renders only the textured world playfield (no legacy HUD).
+pub fn render_world_to_view_textured<Msg>(
+    frame: game2d.types.Frame2D
+    avail_w: f32
+    avail_h: f32
+    textures: Map<str, RgbaImage>
+    mut v: ui.View<Msg>
+) fails { game2d.types.GameError } {
+    render_world_to_view_textured_framed(
+        frame, avail_w, avail_h, textures, ui.Color.from_rgb(0x1E293Bu32, 0.85f32), mut v
+    )?
+}
+
 /// Paints a compiled DrawList onto a Blood native GPU `ui.View<Msg>`:
-/// world quads via Gouraud-shaded `View.tris` and HUD overlays via `View.paint_rect` / `View.paint_text`.
+/// fills 100% of the container with a centered playfield (`game2d_playfield`)
+/// holding Gouraud-shaded `View.tris` and polished `Frame2D.hud` overlays.
 pub fn draw_list_to_view<Msg>(dl: DrawList, mut v: ui.View<Msg>) {
     let vw = dl.viewport.width.to_f32()
     let vh = dl.viewport.height.to_f32()
+    let live = v.vp()
+    let fills_entire_view = vw >= live.w - 0.5f32 && vh >= live.h - 0.5f32
+    let stage_style = v.style(ui.Style {
+        bg: if fills_entire_view { .None } else { .Some(ui.Color.from_rgb(0x060913u32, 1.0f32)) }
+        clip_children: true
+        ..ui.Style.plain()
+    })
     let bg_style = v.style(ui.Style {
         bg: .Some(to_ui_color(dl.clear_color))
         clip_children: true
@@ -354,33 +676,51 @@ pub fn draw_list_to_view<Msg>(dl: DrawList, mut v: ui.View<Msg>) {
         ..ui.Style.plain()
     })
     let tris = draw_list_to_tris(dl)
-    v.stack("game2d_viewport", ui.Box {
-        w: .Fixed { pt: vw }
-        h: .Fixed { pt: vh }
-        style: bg_style
+    v.col("game2d_viewport", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Center
+        style: stage_style
     }) { mut v =>
-        v.tris(tris)
-        v.stack("game2d_hud", ui.Box {
+        v.stack("game2d_playfield", ui.Box {
             w: .Fixed { pt: vw }
             h: .Fixed { pt: vh }
-            style: hud_style
+            style: bg_style
         }) { mut v =>
-            paint_hud_to_view(dl.hud, mut v)
+            v.tris(tris)
+            v.stack("game2d_hud", ui.Box {
+                w: .Fixed { pt: vw }
+                h: .Fixed { pt: vh }
+                style: hud_style
+            }) { mut v =>
+                paint_hud_to_view(dl.hud, dl.viewport, mut v)
+            }
         }
     }
 }
 
-/// Compiles a Frame2D and paints it directly into a Blood native GPU `ui.View<Msg>`.
+/// Compiles a Frame2D and paints it responsively into a Blood native GPU `ui.View<Msg>`,
+/// dynamically scaling and centering the authored camera aspect ratio inside the live window size.
 pub fn render_frame_to_view<Msg>(
     frame: game2d.types.Frame2D
     viewport: Viewport2D
     mut v: ui.View<Msg>
 ) fails { game2d.types.GameError } {
-    let dl = compile_frame(frame, viewport)?
+    let live_w = v.width()
+    let live_h = v.height()
+    let target_vp = if live_w >= 1.0f32 && live_h >= 1.0f32 {
+        let fit = fit_aspect_viewport(live_w, live_h, camera_aspect(frame.camera))
+        Viewport2D.new(fit.width, fit.height)
+    } else {
+        viewport
+    }
+    let dl = compile_frame(frame, target_vp)?
     draw_list_to_view(dl, mut v)
 }
 
-/// Paints a compiled DrawList with procedural `RgbaImage` textures onto a Blood native GPU `ui.View<Msg>`.
+/// Paints a compiled DrawList with procedural `RgbaImage` textures onto a Blood native GPU `ui.View<Msg>`,
+/// filling 100% of the container and centering the playfield cleanly.
 pub fn draw_list_to_view_textured<Msg>(
     dl: DrawList
     textures: Map<str, RgbaImage>
@@ -388,6 +728,13 @@ pub fn draw_list_to_view_textured<Msg>(
 ) {
     let vw = dl.viewport.width.to_f32()
     let vh = dl.viewport.height.to_f32()
+    let live = v.vp()
+    let fills_entire_view = vw >= live.w - 0.5f32 && vh >= live.h - 0.5f32
+    let stage_style = v.style(ui.Style {
+        bg: if fills_entire_view { .None } else { .Some(ui.Color.from_rgb(0x060913u32, 1.0f32)) }
+        clip_children: true
+        ..ui.Style.plain()
+    })
     let bg_style = v.style(ui.Style {
         bg: .Some(to_ui_color(dl.clear_color))
         clip_children: true
@@ -398,7 +745,72 @@ pub fn draw_list_to_view_textured<Msg>(
         ..ui.Style.plain()
     })
     let tris = draw_list_to_tris_textured(dl, textures)
-    v.stack("game2d_viewport", ui.Box {
+    v.col("game2d_viewport", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Center
+        style: stage_style
+    }) { mut v =>
+        v.stack("game2d_playfield", ui.Box {
+            w: .Fixed { pt: vw }
+            h: .Fixed { pt: vh }
+            style: bg_style
+        }) { mut v =>
+            v.tris(tris)
+            v.stack("game2d_hud", ui.Box {
+                w: .Fixed { pt: vw }
+                h: .Fixed { pt: vh }
+                style: hud_style
+            }) { mut v =>
+                paint_hud_to_view(dl.hud, dl.viewport, mut v)
+            }
+        }
+    }
+}
+
+/// Compiles a Frame2D and paints it with procedural `RgbaImage` textures onto a Blood GPU `ui.View<Msg>`,
+/// dynamically scaling and centering the authored camera aspect ratio inside the live window size.
+pub fn render_frame_to_view_textured<Msg>(
+    frame: game2d.types.Frame2D
+    viewport: Viewport2D
+    textures: Map<str, RgbaImage>
+    mut v: ui.View<Msg>
+) fails { game2d.types.GameError } {
+    let live_w = v.width()
+    let live_h = v.height()
+    let target_vp = if live_w >= 1.0f32 && live_h >= 1.0f32 {
+        let fit = fit_aspect_viewport(live_w, live_h, camera_aspect(frame.camera))
+        Viewport2D.new(fit.width, fit.height)
+    } else {
+        viewport
+    }
+    let dl = compile_frame(frame, target_vp)?
+    draw_list_to_view_textured(dl, textures, mut v)
+}
+
+/// Paints a compiled DrawList with its legacy `Frame2D.hud` inside a framed `game2d_playfield`
+/// (without an extra full-window backdrop), for embedding inside a chrome-wrapped stage.
+pub fn draw_list_in_stage<Msg>(
+    dl: DrawList
+    border_color: ui.Color
+    mut v: ui.View<Msg>
+) {
+    let vw = dl.viewport.width.to_f32()
+    let vh = dl.viewport.height.to_f32()
+    let bg_style = v.style(ui.Style {
+        bg: .Some(to_ui_color(dl.clear_color))
+        border_w: 1.0f32
+        border: .Some(border_color)
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let hud_style = v.style(ui.Style {
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let tris = draw_list_to_tris(dl)
+    v.stack("game2d_playfield", ui.Box {
         w: .Fixed { pt: vw }
         h: .Fixed { pt: vh }
         style: bg_style
@@ -409,20 +821,9 @@ pub fn draw_list_to_view_textured<Msg>(
             h: .Fixed { pt: vh }
             style: hud_style
         }) { mut v =>
-            paint_hud_to_view(dl.hud, mut v)
+            paint_hud_to_view(dl.hud, dl.viewport, mut v)
         }
     }
-}
-
-/// Compiles a Frame2D and paints it with procedural `RgbaImage` textures onto a Blood GPU `ui.View<Msg>`.
-pub fn render_frame_to_view_textured<Msg>(
-    frame: game2d.types.Frame2D
-    viewport: Viewport2D
-    textures: Map<str, RgbaImage>
-    mut v: ui.View<Msg>
-) fails { game2d.types.GameError } {
-    let dl = compile_frame(frame, viewport)?
-    draw_list_to_view_textured(dl, textures, mut v)
 }
 
 @derive(Copy, Eq, Show)
@@ -431,6 +832,33 @@ pub struct HeadlessGpuReport {
     pub quads: u64 = 0
     pub runs: u64 = 0
     pub triangles: u64 = 0
+}
+
+/// Multi-resolution layout geometry and `ui.FakeShell` verification report for native GPU windows.
+@derive(Eq)
+pub struct GpuLayoutReport {
+    pub window_w: f32 = 0.0f32
+    pub window_h: f32 = 0.0f32
+    pub presented: u64 = 0
+    pub quads: u64 = 0
+    pub runs: u64 = 0
+    pub triangles: u64 = 0
+    pub layout_findings: u64 = 0
+    pub reads_viewport: bool = false
+    pub root_rect: ui.Rect = ui.Rect.zero()
+    pub top_bar_rect: ui.Rect = ui.Rect.zero()
+    pub stage_rect: ui.Rect = ui.Rect.zero()
+    pub playfield_rect: ui.Rect = ui.Rect.zero()
+    pub bottom_dock_rect: ui.Rect = ui.Rect.zero()
+}
+
+/// Layout caliper lint configuration for live-resized native game windows.
+pub fn game_window_lint_config() -> ui.LayoutLintConfig {
+    ui.LayoutLintConfig {
+        check_viewport_read: false
+        check_text_below_6pt: true
+        flags: ui.LINT_REDUNDANT_OVERDRAW
+    }
 }
 
 @derive(Copy, Eq)

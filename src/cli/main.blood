@@ -157,6 +157,12 @@ priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.Windo
             }
             if headless {
                 let res = try {
+                    if width >= 320u64 && height >= 180u64 {
+                        let gpu_ok = verify_cli_gpu_resize(doc, width, height, width, height)?
+                        if gpu_ok.presented == 0u64 {
+                            fail game2d.types.GameError.validation("cli headless GPU layout check presented 0 frames", .Some("gpu"))
+                        }
+                    }
                     provide { game2d.sim.PureSim } {
                         execute_run_headless(doc, seed, ticks, width, height)?
                     }
@@ -184,6 +190,7 @@ priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.Windo
                 let snap = sess.snapshot()?
                 let frame = sess.frame()?
                 LiveWindowState {
+                    title: title.clone()
                     session: move sess
                     initial_snapshot: move snap
                     frame: move frame

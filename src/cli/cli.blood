@@ -372,6 +372,7 @@ pub enum WindowMsg {
 }
 
 pub struct LiveWindowState {
+    pub title: str = "Blood Game2D"
     pub session: game2d.sim.Session
     pub initial_snapshot: game2d.sim.SessionSnapshot
     pub frame: game2d.types.Frame2D
@@ -380,6 +381,169 @@ pub struct LiveWindowState {
     pub jump_queued: bool = false
     pub ticker_started: bool = false
     pub last_error: Option<str> = .None
+}
+
+priv fn cli_chrome_heights(live_w: f32, live_h: f32) -> (f32, f32, bool, bool) {
+    let ultra_compact = live_w < 560.0f32 || live_h < 280.0f32
+    let compact = !ultra_compact && (live_w < 840.0f32 || live_h < 400.0f32)
+    let top_h: f32 = if ultra_compact { 30.0f32 } else if compact { 42.0f32 } else { 48.0f32 }
+    let bot_h: f32 = if ultra_compact { 26.0f32 } else if compact { 36.0f32 } else { 42.0f32 }
+    (top_h, bot_h, compact, ultra_compact)
+}
+
+priv fn draw_cli_top_bar(
+    s: LiveWindowState
+    top_h: f32
+    compact: bool
+    ultra_compact: bool
+    mut v: ui.View<WindowMsg>
+) {
+    let title_str = if s.title.is_empty() { "Blood Game2D" } else { s.title }
+    let score_str = game2d.render2d.format_int_metric(s.frame.score)
+    let hp_str = game2d.render2d.format_int_metric(s.frame.health)
+    let clock_str = game2d.render2d.format_clock_mmsscc(s.frame.tick)
+
+    let outer_px: f32 = if ultra_compact { 8.0f32 } else if compact { 12.0f32 } else { 18.0f32 }
+    let pill_px: f32 = if ultra_compact { 6.0f32 } else if compact { 8.0f32 } else { 10.0f32 }
+    let pill_py: f32 = if ultra_compact { 3.0f32 } else if compact { 4.0f32 } else { 5.0f32 }
+    let dot_size: f32 = if ultra_compact { 6.0f32 } else { 7.0f32 }
+
+    let bar_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x0B1020u32, 0.90f32))
+        border_w: 1.0f32
+        border: .Some(ui.Color.from_rgb(0x38BDF8u32, 0.22f32))
+        pad: ui.Insets.xy(outer_px, 0.0f32)
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let title_pill_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x131C33u32, 0.95f32))
+        border_w: 1.0f32
+        border: .Some(ui.Color.from_rgb(0x38BDF8u32, 0.30f32))
+        radius: 8.0f32
+        pad: ui.Insets.xy(pill_px, pill_py)
+        ..ui.Style.plain()
+    })
+    let dot_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x38BDF8u32, 1.0f32))
+        corners: .Circle
+        ..ui.Style.plain()
+    })
+    let title_style = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0xF8FAFCu32, 0.98f32))
+        font: ui.Font.sized(if ultra_compact { 10.0f32 } else if compact { 11.5f32 } else { 13.0f32 }, ui.FACE_SEMIBOLD)
+        text_trim: .Cap
+        ..ui.Style.plain()
+    })
+    let sep_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x475569u32, 0.55f32))
+        ..ui.Style.plain()
+    })
+    let scene_style = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0x94A3B8u32, 0.95f32))
+        font: ui.Font.sized(if compact { 10.5f32 } else { 11.5f32 }, ui.FACE_MONO)
+        text_trim: .Cap
+        ..ui.Style.plain()
+    })
+    let stat_pill_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x10172Au32, 0.92f32))
+        border_w: 1.0f32
+        border: .Some(ui.Color.from_rgb(0x334155u32, 0.85f32))
+        radius: 8.0f32
+        pad: ui.Insets.xy(pill_px, pill_py)
+        ..ui.Style.plain()
+    })
+    let lbl_style = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0x64748Bu32, 0.95f32))
+        font: ui.Font.sized(if compact { 9.0f32 } else { 10.0f32 }, ui.FACE_SEMIBOLD)
+        text_trim: .Cap
+        ..ui.Style.plain()
+    })
+    let val_pt: f32 = if ultra_compact { 9.5f32 } else if compact { 11.0f32 } else { 12.0f32 }
+    let val_style = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0xF8FAFCu32, 0.98f32))
+        font: ui.Font.sized(val_pt, ui.FACE_TABULAR_MONO)
+        text_trim: .Cap
+        ..ui.Style.plain()
+    })
+    let hp_val_style = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0x34D399u32, 1.0f32))
+        font: ui.Font.sized(val_pt, ui.FACE_TABULAR_MONO)
+        text_trim: .Cap
+        ..ui.Style.plain()
+    })
+
+    v.row("cli_top_bar", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: top_h }
+        gap: if ultra_compact { 6.0f32 } else { 12.0f32 }
+        align: .Center
+        justify: .SpaceBetween
+        style: bar_style
+    }) { mut v =>
+        v.row("cli_top_left", ui.Box {
+            w: .Hug
+            h: .Hug
+            gap: 8.0f32
+            align: .Center
+            style: title_pill_style
+        }) { mut v =>
+            v.rect("cli_dot", ui.Box {
+                w: .Fixed { pt: dot_size }
+                h: .Fixed { pt: dot_size }
+                style: dot_style
+            })
+            v.text("cli_title", title_str, title_style)
+            if !ultra_compact && !s.frame.scene_id.is_empty() {
+                v.rect("cli_sep", ui.Box {
+                    w: .Fixed { pt: 1.0f32 }
+                    h: .Fixed { pt: 13.0f32 }
+                    style: sep_style
+                })
+                v.text("cli_scene", s.frame.scene_id, scene_style)
+            }
+        }
+
+        v.row("cli_top_center", ui.Box {
+            w: .Hug
+            h: .Hug
+            gap: if ultra_compact { 6.0f32 } else { 10.0f32 }
+            align: .Center
+        }) { mut v =>
+            v.row("cli_score", ui.Box {
+                w: .Hug
+                h: .Hug
+                gap: 6.0f32
+                align: .Center
+                style: stat_pill_style
+            }) { mut v =>
+                v.text("score_lbl", "SCORE", lbl_style)
+                v.text("score_val", score_str, val_style)
+            }
+            v.row("cli_hp", ui.Box {
+                w: .Hug
+                h: .Hug
+                gap: 6.0f32
+                align: .Center
+                style: stat_pill_style
+            }) { mut v =>
+                v.text("hp_lbl", "HP", lbl_style)
+                v.text("hp_val", hp_str, hp_val_style)
+            }
+        }
+
+        v.row("cli_top_right", ui.Box {
+            w: .Hug
+            h: .Hug
+            gap: 6.0f32
+            align: .Center
+        }) { mut v =>
+            if !ultra_compact {
+                v.text("time_lbl", "TIME", lbl_style)
+            }
+            v.text("time_val", clock_str, val_style)
+        }
+    }
 }
 
 pub fn draw_live_window(s: LiveWindowState, mut v: ui.View<WindowMsg>) {
@@ -396,14 +560,260 @@ pub fn draw_live_window(s: LiveWindowState, mut v: ui.View<WindowMsg>) {
     v.key(.Char { ch: 114u32 }, none, .Reset)     // 'r'
     v.key(.Escape, none, .Quit)
 
-    try {
-        game2d.render2d.render_frame_to_view(s.frame, s.viewport, mut v)?
-    } catch {
-        game2d.types.GameError { message, .. } => {
-            let err_style = v.style(ui.Style { color: .Some(ui.Color { r: 1.0f32, g: 0.3f32, b: 0.3f32, a: 1.0f32 }), ..ui.Style.plain() })
-            v.text("render_error", "Render error: $message", err_style)
-        }
+    let live_w = v.width()
+    let live_h = v.height()
+    let (top_h, bot_h, compact, ultra_compact) = cli_chrome_heights(live_w, live_h)
+    let avail_w = if live_w >= 64.0f32 { live_w } else { 64.0f32 }
+    let avail_h = if live_h > top_h + bot_h + 16.0f32 { live_h - top_h - bot_h } else { 16.0f32 }
+
+    let root_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x060913u32, 1.0f32))
+        clip_children: true
+        ..ui.Style.plain()
+    })
+
+    let hints: Vec<game2d.render2d.KeycapHint> = if ultra_compact {
+        [
+            game2d.render2d.KeycapHint { key: "A/D", label: "Move" }
+            game2d.render2d.KeycapHint { key: "Space", label: "Jump" }
+            game2d.render2d.KeycapHint { key: "R", label: "Reset" }
+            game2d.render2d.KeycapHint { key: "Esc", label: "Quit" }
+        ]
+    } else {
+        [
+            game2d.render2d.KeycapHint { key: "A/D", label: "Move" }
+            game2d.render2d.KeycapHint { key: "S", label: "Stop" }
+            game2d.render2d.KeycapHint { key: "Space/W", label: "Jump" }
+            game2d.render2d.KeycapHint { key: "R", label: "Reset" }
+            game2d.render2d.KeycapHint { key: "Esc", label: "Quit" }
+        ]
     }
+
+    v.col("cli_root", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: root_style
+    }) { mut v =>
+        draw_cli_top_bar(s, top_h, compact, ultra_compact, mut v)
+
+        v.col("cli_stage", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+        }) { mut v =>
+            try {
+                let fit = game2d.render2d.fit_aspect_viewport(
+                    avail_w, avail_h, game2d.render2d.camera_aspect(s.frame.camera)
+                )
+                let dl = game2d.render2d.compile_frame(
+                    s.frame, game2d.render2d.Viewport2D.new(fit.width, fit.height)
+                )?
+                game2d.render2d.draw_list_in_stage(
+                    dl, ui.Color.from_rgb(0x1E293Bu32, 0.90f32), mut v
+                )
+            } catch {
+                game2d.types.GameError { message, .. } => {
+                    let err_style = v.style(ui.Style {
+                        color: .Some(ui.Color.from_rgb(0xF87171u32, 1.0f32))
+                        font: ui.Font.sized(13.0f32, ui.FACE_MEDIUM)
+                        ..ui.Style.plain()
+                    })
+                    v.text("render_error", "Render error: $message", err_style)
+                }
+            }
+
+            if s.last_error is .Some(err_msg) {
+                let err_style = v.style(ui.Style {
+                    color: .Some(ui.Color.from_rgb(0xFCA5A5u32, 1.0f32))
+                    font: ui.Font.sized(12.0f32, ui.FACE_MEDIUM)
+                    ..ui.Style.plain()
+                })
+                v.text("sim_error", "Sim error: $err_msg", err_style)
+            }
+        }
+
+        game2d.render2d.draw_controls_dock(
+            "cli_bottom_dock",
+            hints,
+            bot_h,
+            ui.Color.from_rgb(0x38BDF8u32, 0.18f32),
+            compact || ultra_compact,
+            mut v
+        )
+    }
+}
+
+priv fn collect_cli_layout_report(
+    scene: ui.Scene<WindowMsg>
+    shell: ui.FakeShell
+    state: LiveWindowState
+    vw: f32
+    vh: f32
+) -> game2d.render2d.GpuLayoutReport fails { game2d.types.GameError } {
+    let (top_h, bot_h, _, _) = cli_chrome_heights(vw, vh)
+    let avail_w = if vw >= 64.0f32 { vw } else { 64.0f32 }
+    let avail_h = if vh > top_h + bot_h + 16.0f32 { vh - top_h - bot_h } else { 16.0f32 }
+    let fit = game2d.render2d.fit_aspect_viewport(
+        avail_w, avail_h, game2d.render2d.camera_aspect(state.frame.camera)
+    )
+    let dl = game2d.render2d.compile_frame(
+        state.frame, game2d.render2d.Viewport2D.new(fit.width, fit.height)
+    )?
+    let tri_count = dl.quads.len() * 2u64
+
+    let root_id = ui.Id.root().child("cli_root")
+    let top_id = root_id.child("cli_top_bar")
+    let stage_id = root_id.child("cli_stage")
+    let playfield_id = stage_id.child("game2d_playfield")
+    let dock_id = root_id.child("cli_bottom_dock")
+    let findings = ui.lint_layout(scene, game2d.render2d.game_window_lint_config())
+
+    game2d.render2d.GpuLayoutReport {
+        window_w: vw
+        window_h: vh
+        presented: shell.presented
+        quads: shell.quads
+        runs: shell.runs
+        triangles: tri_count
+        layout_findings: findings.len()
+        reads_viewport: scene.reads_viewport()
+        root_rect: scene.rect_of(root_id) ?? ui.Rect.zero()
+        top_bar_rect: scene.rect_of(top_id) ?? ui.Rect.zero()
+        stage_rect: scene.rect_of(stage_id) ?? ui.Rect.zero()
+        playfield_rect: scene.rect_of(playfield_id) ?? ui.Rect.zero()
+        bottom_dock_rect: scene.rect_of(dock_id) ?? ui.Rect.zero()
+    }
+}
+
+/// Verifies the CLI window host layout geometry at `(width, height)` via `ui.FakeShell`.
+pub fn verify_cli_gpu_at_size(
+    doc: game2d.document.Document2D
+    width: u64
+    height: u64
+) -> game2d.render2d.GpuLayoutReport fails { game2d.types.GameError } {
+    let title = doc.title.clone()
+    let sess = game2d.sim.Session.new(doc, 1u32)?
+    let snap = sess.snapshot()?
+    let frame = sess.frame()?
+    let state = LiveWindowState {
+        title: move title
+        session: move sess
+        initial_snapshot: move snap
+        frame: move frame
+        viewport: game2d.render2d.Viewport2D.new(width, height)
+    }
+    let vw = width.to_f32()
+    let vh = height.to_f32()
+    let scene: ui.Scene<WindowMsg> = ui.Scene.open(512, vw, vh)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline_with(state, mut shell, ui.OutlineText {}, { st, mut v =>
+        draw_live_window(st, mut v)
+    })
+    let report = collect_cli_layout_report(scene, shell, state, vw, vh)?
+    scene.close()
+    report
+}
+
+/// Verifies the CLI window host live resize transition via `ui.Input.Resize` + `ui.FakeShell`.
+pub fn verify_cli_gpu_resize(
+    doc: game2d.document.Document2D
+    from_w: u64
+    from_h: u64
+    to_w: u64
+    to_h: u64
+) -> game2d.render2d.GpuLayoutReport fails { game2d.types.GameError } {
+    if from_w == to_w && from_h == to_h {
+        return verify_cli_gpu_at_size(doc, to_w, to_h)?
+    }
+    let title = doc.title.clone()
+    let sess = game2d.sim.Session.new(doc, 1u32)?
+    let snap = sess.snapshot()?
+    let frame = sess.frame()?
+    let state = LiveWindowState {
+        title: move title
+        session: move sess
+        initial_snapshot: move snap
+        frame: move frame
+        viewport: game2d.render2d.Viewport2D.new(from_w, from_h)
+    }
+    let scene: ui.Scene<WindowMsg> = ui.Scene.open(512, from_w.to_f32(), from_h.to_f32())
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline_with(state, mut shell, ui.OutlineText {}, { st, mut v =>
+        draw_live_window(st, mut v)
+    })
+    let tw = to_w.to_f32()
+    let th = to_h.to_f32()
+    scene.input_with(
+        mut state,
+        ui.Input.Resize { width: tw, height: th },
+        { st, mut v => draw_live_window(st, mut v) },
+        { mut st, move msg, move cmds =>
+            provide { game2d.sim.PureSim } {
+                on_live_window(mut st, move msg, mut cmds)
+            }
+            move cmds
+        }
+    )
+    let _ = scene.step_outline_with(state, mut shell, ui.OutlineText {}, { st, mut v =>
+        draw_live_window(st, mut v)
+    })
+    let report = collect_cli_layout_report(scene, shell, state, tw, th)?
+    scene.close()
+    report
+}
+
+test "cli window host layout aligns cleanly across 960x540 and 1920x1080" {
+    let ground = game2d.types.Entity2D {
+        id: "ground"
+        name: "Ground"
+        transform: game2d.types.Transform2D.from_pos(0.0, -3.0)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static })
+        collider2d: .Some(game2d.types.Collider2D { width: 16.0, height: 1.0 })
+        sprite: .Some(game2d.types.Sprite2D { width: 16.0, height: 1.0, layer: 0, tint: game2d.types.Color.rgb(0.3, 0.35, 0.45) })
+    }
+    let hero = game2d.types.Entity2D {
+        id: "hero"
+        name: "Hero"
+        transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, gravity_scale: 1.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 1.0, height: 1.0 })
+        sprite: .Some(game2d.types.Sprite2D { width: 1.0, height: 1.0, layer: 2, tint: game2d.types.Color.rgb(0.2, 0.85, 0.5) })
+        gameplay: .Some(game2d.types.Gameplay { health: 100.0 })
+    }
+    let doc = game2d.document.Document2D {
+        id: "cli_window_sample"
+        title: "CLI Sample"
+        initial_scene_id: "main"
+        health_entity_id: .Some("hero")
+        scenes: [game2d.document.Scene2D { id: "main", name: "Main", entities: [move ground, move hero] }]
+        hud: [
+            game2d.types.HudWidget.Text {
+                id: "hud_tick"
+                bounds: game2d.types.HudBounds { x: 0.02, y: 0.02, width: 0.4, height: 0.1 }
+                text: "TICK:{tick}"
+                color: game2d.types.Color.white()
+            }
+        ]
+    }
+    let r1 = verify_cli_gpu_at_size(doc, 960u64, 540u64)?
+    assert r1.presented >= 1u64
+    assert r1.reads_viewport
+    assert r1.layout_findings == 0u64
+    assert r1.root_rect.w == 960.0f32 && r1.root_rect.h == 540.0f32
+    assert r1.top_bar_rect.y == 0.0f32 && r1.top_bar_rect.w == 960.0f32
+    assert r1.bottom_dock_rect.w == 960.0f32 && std.f32.abs(r1.bottom_dock_rect.bottom() - 540.0f32) <= 1.0f32
+    assert r1.playfield_rect.y >= r1.top_bar_rect.bottom() - 0.5f32
+    assert r1.playfield_rect.bottom() <= r1.bottom_dock_rect.y + 0.5f32
+
+    let r2 = verify_cli_gpu_at_size(doc, 1920u64, 1080u64)?
+    assert r2.presented >= 1u64
+    assert r2.reads_viewport
+    assert r2.layout_findings == 0u64
+    assert r2.root_rect.w == 1920.0f32 && r2.root_rect.h == 1080.0f32
+    assert r2.top_bar_rect.y == 0.0f32 && r2.top_bar_rect.w == 1920.0f32
+    assert r2.bottom_dock_rect.w == 1920.0f32 && std.f32.abs(r2.bottom_dock_rect.bottom() - 1080.0f32) <= 1.0f32
+    assert r2.playfield_rect.w > r1.playfield_rect.w
 }
 
 pub fn on_live_window(
