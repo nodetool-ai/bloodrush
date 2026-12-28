@@ -4,7 +4,7 @@ priv layer EmberFactory: game2d.live.SpawnFactory {
     fn create(id: str, x: f64, y: f64) -> game2d.types.Entity2D { make_ember(id, x, y) }
 }
 
-priv fn run_live(move state: DemoWindowState, dir: str, metal: bool, shader: str) -> u8
+priv fn run_live(move state: DemoWindowState, dir: str, metal: bool, shader: str, effects: str) -> u8
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, game2d.metal.Metal } {
     let vp = state.viewport
     let s = game2d.live.State {
@@ -13,11 +13,12 @@ priv fn run_live(move state: DemoWindowState, dir: str, metal: bool, shader: str
     }
     if metal && game2d.metal.Metal.open(vp.width, vp.height, shader, "") != 0 { return 1u8 }
     defer { if metal { game2d.metal.Metal.close() } }
+    let settings = EffectSettings {}
     let ctl = game2d.live.LiveControl {}
     provide { EmberFactory, DemoBehaviors, game2d.sim.GameAssets.Memory(state.clips.clone()) } {
         try {
             std.sys.Fs.create_dir_mode(dir, 448u32)?
-            let config: Vec<str> = ["$metal", shader.clone(), "${vp.width}", "${vp.height}"]
+            let config: Vec<str> = ["$metal", shader.clone(), "${vp.width}", "${vp.height}", effects.clone()]
             std.sys.Fs.write_atomic("$dir/host.json", std.json.encode(config))?
             while !ctl.quit {
                 let keys = if metal { game2d.metal.Metal.poll() } else { 0u32 }
@@ -32,7 +33,8 @@ priv fn run_live(move state: DemoWindowState, dir: str, metal: bool, shader: str
                 }
                 if metal {
                     game2d.metal.Metal.title("Ember Leap • Live • Tick ${s.frame.tick} • Paused ${ctl.paused}")
-                    if !present_demo(s.frame, vp, s.textures)? { return 1u8 }
+                    let _ = refresh_effects(mut settings, effects)
+                    if !present_demo(s.frame, vp, s.textures, settings.value)? { return 1u8 }
                 } else {
                     std.sys.Clock.sleep(std.time.Duration { ns: 16666667i64 })
                 }

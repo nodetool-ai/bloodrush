@@ -16,6 +16,8 @@ static id<MTLTexture> scene, ping, pong, output;
 static NSWindow *window;
 static CAMetalLayer *layer;
 static NSString *capture;
+static NSString *shaderPath, *lastSource;
+static double nextShaderCheck;
 static double nextFrame;
 static unsigned held;
 static const MTLPixelFormat format = MTLPixelFormatBGRA8Unorm;
@@ -49,6 +51,8 @@ void g2_close(void) {
         window = nil;
         layer = nil;
         capture = nil;
+        shaderPath = lastSource = nil;
+        nextShaderCheck = 0;
         scene = ping = pong = output = nil;
         world = bright = blur = composite = nil;
         queue = nil;
@@ -58,6 +62,34 @@ void g2_close(void) {
 
 static NSString *pathString(const char *p, size_t n) {
     return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
+}
+
+// A failed compile must leave the entire previous pass chain usable.
+static int replacePipelines(NSString *code) {
+    NSError *error = nil;
+    NSString *program = [NSString stringWithFormat:@"%s\n#line 1 \"custom.metal\"\n%@", source, code];
+    id<MTLLibrary> lib = [gpu newLibraryWithSource:program options:nil error:&error];
+    if (!lib) return report(error.localizedDescription);
+    id<MTLRenderPipelineState> w = pipeline(lib, @"world", @"paint");
+    id<MTLRenderPipelineState> b = pipeline(lib, @"screen", @"bright");
+    id<MTLRenderPipelineState> h = pipeline(lib, @"screen", @"blur");
+    id<MTLRenderPipelineState> c = pipeline(lib, @"screen", @"composite");
+    if (!w || !b || !h || !c) return 1;
+    world = w;
+    bright = b;
+    blur = h;
+    composite = c;
+    return 0;
+}
+
+static void refreshShader(void) {
+    if (!shaderPath.length || CACurrentMediaTime() < nextShaderCheck) return;
+    nextShaderCheck = CACurrentMediaTime() + 0.25;
+    NSString *code = [NSString stringWithContentsOfFile:shaderPath encoding:NSUTF8StringEncoding error:NULL];
+    if (!code || [code isEqualToString:lastSource]) return;
+    lastSource = code;
+    if (replacePipelines(code)) report(@"keeping previous shader");
+    else fprintf(stderr, "game2d.metal: shader reloaded\n");
 }
 
 static int setup(uint64_t w, uint64_t h, NSString *shader, NSString *path) {
@@ -72,14 +104,9 @@ static int setup(uint64_t w, uint64_t h, NSString *shader, NSString *path) {
         code = [NSString stringWithContentsOfFile:shader encoding:NSUTF8StringEncoding error:&error];
         if (!code) return report(error.localizedDescription);
     }
-    NSString *program = [NSString stringWithFormat:@"%s\n#line 1 \"custom.metal\"\n%@", source, code];
-    id<MTLLibrary> lib = [gpu newLibraryWithSource:program options:nil error:&error];
-    if (!lib) return report(error.localizedDescription);
-    world = pipeline(lib, @"world", @"paint");
-    bright = pipeline(lib, @"screen", @"bright");
-    blur = pipeline(lib, @"screen", @"blur");
-    composite = pipeline(lib, @"screen", @"composite");
-    if (!world || !bright || !blur || !composite) return 1;
+    if (replacePipelines(code)) return 1;
+    shaderPath = shader;
+    lastSource = code;
 
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
         width:w height:h mipmapped:NO];
@@ -136,6 +163,7 @@ void g2_title(const char *text, size_t len) {
 unsigned g2_poll(void) {
     @autoreleasepool {
         if (capture) return 0;
+        refreshShader();
         unsigned keys = 0;
         double delay = nextFrame - CACurrentMediaTime();
         if (delay > 0) [NSThread sleepForTimeInterval:delay];

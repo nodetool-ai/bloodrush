@@ -545,7 +545,7 @@ priv fn on_demo_window(mut s: DemoWindowState, move msg: DemoMsg, mut cmds: ui.C
 }
 
 priv fn demo_usage() -> str {
-    "Ember Leap — Blood Game2D Standalone Demo\n\nUsage:\n  demo [--headless] [--ticks N] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav]\n  demo --window [--width W] [--height H]\n  demo --metal [--shader file.metal] [--capture frame.png] [--width W] [--height H]\n  demo (--headless | --metal) --live NEW_DIR\n  demo --help\n\nControls (window mode): Left/Right or A/D move, Down/S stop, Space/Up/W jump, R reset, Esc quit.\n"
+    "Ember Leap — Blood Game2D Standalone Demo\n\nUsage:\n  demo [--headless] [--ticks N] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav]\n  demo --window [--width W] [--height H]\n  demo --metal [--shader file.metal] [--effects file.json] [--capture frame.png] [--width W] [--height H]\n  demo (--headless | --metal) --live NEW_DIR\n  demo --help\n\nControls (window mode): Left/Right or A/D move, Down/S stop, Space/Up/W jump, R reset, Esc quit.\n"
 }
 
 priv fn write_demo_stdout(text: str) -> u8 needs { std.sys.Stdio } {
@@ -577,6 +577,7 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, s
     let live: str = ""
     let metal = false
     let shader: str = ""
+    let effects: str = ""
     let capture: str = ""
     let headless = false
     let ticks: Option<u64> = .None
@@ -598,9 +599,10 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, s
             i = i + 1
             continue
         }
-        if (arg == "--shader" || arg == "--capture") && i + 1 < args.len() {
+        if (arg == "--shader" || arg == "--capture" || arg == "--effects") && i + 1 < args.len() {
             metal = true
             if arg == "--shader" { shader = args[i + 1].clone() }
+            else if arg == "--effects" { effects = args[i + 1].clone() }
             else { capture = args[i + 1].clone() }
             i = i + 2
             continue
@@ -713,8 +715,8 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, s
     } catch {
         err => { std.sys.Stdio.eprintln("session init failed: ${err.message}"); return 1u8 }
     }
-    if !live.is_empty() { return run_live(move state, live, metal, shader) }
-    if metal { return run_metal(mut state, shader, capture) }
+    if !live.is_empty() { return run_live(move state, live, metal, shader, effects) }
+    if metal { return run_metal(mut state, shader, capture, effects) }
     game2d.gpu.run_native_window(
         "Ember Leap — Blood Game2D",
         width.to_f32(),

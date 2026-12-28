@@ -9,7 +9,7 @@ pub extern service Metal {
 }
 
 /// Strengths in normalized screen space. Water starts at waterline (1 disables it).
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Effects {
     pub bloom: f32 = 0.0f32
     pub threshold: f32 = 0.65f32

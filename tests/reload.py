@@ -33,7 +33,8 @@ with tempfile.TemporaryDirectory() as tmp:
         call("input", "8", "1", "jump")
         call("health", "hero", "-1")
         call("checkpoint", "jump", "9")
-        same = call("compare", "jump"); assert same["equal"], same
+        same = call("compare", "jump")
+        assert same["equal"], same
         before = call("inspect", "hero")
         source = work / "examples/demo/demo.blood"
         original = source.read_text()
@@ -50,5 +51,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert call("replay", "jump")["tick"] == 69
         call("step", "2")
         assert call("rewind", "2")["tick"] == 69
+        # A second rebuild also exercises the stable session pointer.
+        pointer = work / "play/current"
+        first = pointer.read_text()
+        watcher = subprocess.Popen(["python3", "scripts/live.py", "play", "watch"],
+                                   cwd=work, stderr=subprocess.PIPE, text=True)
+        try:
+            assert "Watching" in watcher.stderr.readline()
+            source.write_text(original)
+            for _ in range(600):
+                if pointer.read_text() != first:
+                    break
+                time.sleep(.05)
+            assert pointer.read_text() != first
+            assert call("compare", "jump")["equal"]
+            assert call("status")["tick"] == 69
+        finally:
+            watcher.terminate()
+            watcher.wait(timeout=5)
     finally:
         call("quit")

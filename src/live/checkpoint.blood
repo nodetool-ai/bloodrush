@@ -2,6 +2,7 @@ namespace game2d.live
 
 @derive(Eq, Show, std.Json)
 priv struct Recording {
+    document: str
     base: game2d.sim.SessionSnapshot
     ticks: Vec<LiveTick>
 }
@@ -21,9 +22,10 @@ priv fn prepare_audio(mut session: game2d.sim.Session, snap: game2d.sim.SessionS
 
 priv fn recording(s: State, ctl: LiveControl, count: u64) -> Recording
     needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets } fails { game2d.types.GameError } {
+    let document = std.json.encode(s.session.document())
     let end = s.session.tick() - ctl.origin
     if count > s.session.tick() - ctl.oldest { fail live_error("Outside rewind history") }
-    if count == 0 { return Recording { base: s.session.snapshot()?, ticks: [] } }
+    if count == 0 { return Recording { document: move document, base: s.session.snapshot()?, ticks: [] } }
     let start = end - count
     let base = ctl.checkpoints[(start / 60) % 21]
     let copy = game2d.sim.Session.new(s.session.document(), base.seed)?
@@ -35,7 +37,7 @@ priv fn recording(s: State, ctl: LiveControl, count: u64) -> Recording
     }
     let ticks: Vec<LiveTick> = []
     for i in start..end { ticks.push(ctl.history[i % 1260].clone()) }
-    Recording { base: copy.snapshot()?, ticks: move ticks }
+    Recording { document: move document, base: copy.snapshot()?, ticks: move ticks }
 }
 
 // Run offline in a separate session. The active game and its rewind history
@@ -45,7 +47,8 @@ priv fn simulate(s: State, trace: Recording, exact: bool) -> str
     if trace.ticks.len() > 1200 { fail live_error("Recording too long") }
     let copy = game2d.sim.Session.new(s.session.document(), trace.base.seed)?
     prepare_audio(mut copy, trace.base)?
-    if exact { copy.restore(trace.base)? }
+    // Identical authored data admits exact replay, including dynamic spawns.
+    if exact || trace.document == std.json.encode(s.session.document()) { copy.restore(trace.base)? }
     else { let _ = copy.migrate(trace.base)? }
     let output: str = "["
     output.push(std.json.encode(copy.snapshot()?))

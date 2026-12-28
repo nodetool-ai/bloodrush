@@ -113,11 +113,63 @@ frame to `build/play/frame.ppm`, excluding Metal post-processing.
 Edits run after late updates in one neutral simulation tick. Edits, stepping and
 rewinding leave the game paused. Counts range from 1 to 1200. The demo keeps up to
 20 seconds of history in memory, with checkpoints every 60 ticks. Advancing after
-rewind branches the timeline. Changes disappear on exit. Use a new directory for
+rewind branches the timeline. Unsaved changes disappear on exit. Use a new directory for
 each run. Requests are atomic files, with no network listener. A timeout does
 not guarantee cancellation, so inspect state before retrying an edit.
 
 Run `python3 tests/live.py` or `python3 tests/live.py --metal` after building both binaries.
+
+### Rebuild, replay and compare
+
+Use Python 3 and the Blood compiler from the workspace root. Set `BLOOD_BIN` to
+override the compiler path. Run these commands against a fresh, paused Ember Leap
+session started with `build/demo --headless --live build/jump` in another terminal.
+
+```sh
+build/cli live build/jump step 60
+build/cli live build/jump input 8 1 jump
+build/cli live build/jump checkpoint jump 8
+build/cli live build/jump compare jump
+# Edit HERO_JUMP_SPEED in examples/demo/demo.blood and save.
+build/cli live build/jump reload
+build/cli live build/jump compare jump
+build/cli live build/jump replay jump
+build/cli live build/jump quit
+```
+
+- `checkpoint NAME [N]` saves the last N completed ticks to `NAME.checkpoint.json`.
+  It includes the starting snapshot, recorded inputs and debug edits, and reference
+  states from exact replay. Omitting N selects the retained history. Use short
+  isolated scenarios to keep recordings small. A checkpoint overwrites the same name.
+- `reload` builds an Ember Leap executable in a fresh subdirectory, starts it paused,
+  pauses the original for transfer, migrates the current state and checks the tick.
+  The CLI switches to the candidate before asking the original to quit. A failed
+  build leaves the original running. A migration failure discards the candidate
+  and resumes the original if necessary. The replacement is a detached process.
+  Use `quit` to stop it. Its logs and captures live in the session directory
+  printed by reload and recorded in `current`. Rewind history starts at handoff.
+- `replay NAME` returns the last snapshot from a separate session using current
+  code. `compare NAME` reports the first different tick, entity when applicable,
+  field, and both values. It compares entity and behavior state, contacts, scene,
+  gravity, score and RNG. It excludes timing, generation counters and audio.
+  Both commands leave the live simulation alone. Identical documents use exact
+  restoration for replay. Changed documents use migration.
+- `python3 scripts/live.py build/jump watch` optionally rebuilds when Blood files
+  under `src/` or `examples/demo/`, the workspace or lock file change. Stop with
+  Ctrl-C. Serialize edits and CLI requests during handoff. Old builds stay under the
+  session directory for debugging. Remove the directory after quitting if unneeded.
+
+`game2d.live` provides the command loop, history and checkpoint logic. Ember Leap
+supplies the host and spawn factory. `Session.migrate` matches IDs against the new
+scene, keeps compatible positions, velocities, health, timers and behavior state,
+and rebuilds physics with fresh gravity and colliders. Changed parent or body type
+resets the entity. Unmatched live IDs including runtime-only spawns are dropped.
+Previously despawned IDs stay absent. The report lists kept, added, dropped and
+reset IDs. Changing a behavior's state schema requires a new behavior or binding ID.
+Rewind continues to use `Session.restore`.
+
+Run `python3 tests/reload.py` to exercise a failed build, a changed jump speed
+and a watcher-triggered rebuild in a scratch copy.
 
 ### Metal effects and custom shaders (macOS)
 
@@ -129,11 +181,11 @@ Build the demo as above, then run one of these commands from the workspace root.
 ./build/demo --metal --capture build/metal.png
 ```
 
-The Metal window uses the same controls and shows score, health and elapsed time in the title bar. Its render size is fixed at startup. Capture renders the initial world frame directly on the GPU without opening a window. The standard `--window` UI and deterministic `--headless` renderer remain available.
+The standard Metal window uses the same controls and shows score, health and elapsed time in the title bar. Its render size is fixed at startup. Capture renders the initial world frame directly on the GPU without opening a window. The standard `--window` UI and deterministic `--headless` renderer remain available.
 
 The [Metal backend](src/metal/metal.blood) consumes a compiled draw list and the existing textured triangle stream. It draws the world to an offscreen texture, extracts bright pixels, blurs horizontally and vertically, and composites the result. [Ember Leap](examples/demo/metal.blood) selects the effect strengths, shadow casters and heat emitters. Set `waterline` to a fraction of screen height measured from the top. A value of 1 disables water. The shadows use segment intersections with axis-aligned sprite rectangles, up to 16 lights, 32 casters and 16 heat emitters in draw-list order. Fog, rays and sparks are screen-space effects. The renderer draws world geometry only. Keep UI outside the effect passes.
 
-To add a final color or distortion pass, supply a trusted UTF-8 Metal source file with this function. The engine compiles it on startup. Restart after editing. See [dusk.metal](examples/demo/dusk.metal) for an example.
+To add a final color or distortion pass, supply a trusted UTF-8 Metal source file with this function. The Metal window recompiles on edits and swaps pipelines only on success. Use `--effects examples/demo/effects.json` to edit the effect strengths while playing. Invalid edits keep the previous settings and print diagnostics to stderr. Run `python3 tests/shader_reload.py` to test both paths. See [dusk.metal](examples/demo/dusk.metal) for an example.
 
 ```metal
 float3 customShader(float3 color, float2 uv, float time, Image scene) {

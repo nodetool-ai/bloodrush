@@ -1,10 +1,11 @@
 namespace game2d.demo
 
-priv fn run_metal(mut state: DemoWindowState, shader: str, capture: str) -> u8
-    needs { game2d.metal.Metal, std.sys.Stdio } {
+priv fn run_metal(mut state: DemoWindowState, shader: str, capture: str, effects: str) -> u8
+    needs { game2d.metal.Metal, std.sys.Stdio, std.sys.Fs } {
     let vp = state.viewport
     if game2d.metal.Metal.open(vp.width, vp.height, shader, capture) != 0 { return 1u8 }
     defer game2d.metal.Metal.close()
+    let settings = EffectSettings {}
     while true {
         let keys = game2d.metal.Metal.poll()
         if keys & 1u32 != 0u32 { break }
@@ -27,7 +28,8 @@ priv fn run_metal(mut state: DemoWindowState, shader: str, capture: str) -> u8
                 let clock = game2d.gpu.format_clock_mmsscc(state.frame.tick)
                 game2d.metal.Metal.title("Ember Leap    •    Score $score    •    HP $hp    •    $clock")
             }
-            if !present_demo(state.frame, state.viewport, state.textures)? { return 1u8 }
+            if !refresh_effects(mut settings, effects) && !capture.is_empty() { return 1u8 }
+            if !present_demo(state.frame, state.viewport, state.textures, settings.value)? { return 1u8 }
         } catch {
             err => { std.sys.Stdio.eprintln(err.message); return 1u8 }
         }
@@ -36,13 +38,43 @@ priv fn run_metal(mut state: DemoWindowState, shader: str, capture: str) -> u8
     0u8
 }
 
-priv fn present_demo(frame: game2d.types.Frame2D, vp: game2d.render2d.Viewport2D, textures: Map<str, game2d.render2d.RgbaImage>) -> bool needs { game2d.metal.Metal } fails { game2d.types.GameError } {
-    let fx = game2d.metal.Effects {
-        bloom: 0.85f32, heat: 0.28f32, waterline: 0.89f32, shadows: 0.48f32,
-        fog: 0.085f32, rays: 0.055f32, sparks: 0.65f32
-    }
+priv fn present_demo(frame: game2d.types.Frame2D, vp: game2d.render2d.Viewport2D, textures: Map<str, game2d.render2d.RgbaImage>, fx: game2d.metal.Effects) -> bool needs { game2d.metal.Metal } fails { game2d.types.GameError } {
     let casters: Vec<str> = [DEMO_ASSET_TILES, DEMO_ASSET_LIFT, DEMO_ASSET_HERO]
     let heaters: Vec<str> = [DEMO_ASSET_EMBER]
     let dl = game2d.render2d.compile_frame(frame, vp)?
     game2d.metal.present(dl, textures, fx, casters, heaters)
+}
+
+priv struct EffectSettings {
+    remaining: u64 = 0
+    source: str = ""
+    valid: bool = false
+    value: game2d.metal.Effects = game2d.metal.Effects {
+        bloom: 0.85f32, heat: 0.28f32, waterline: 0.89f32, shadows: 0.48f32,
+        fog: 0.085f32, rays: 0.055f32, sparks: 0.65f32
+    }
+}
+
+priv fn refresh_effects(mut settings: EffectSettings, path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if path.is_empty() { return true }
+    if settings.remaining > 0 {
+        settings.remaining = settings.remaining - 1
+        return settings.valid
+    }
+    settings.remaining = 14
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        _ => { std.sys.Stdio.eprintln("Could not read effects file $path"); return false }
+    }
+    if text == settings.source && !text.is_empty() { return settings.valid }
+    settings.source = text.clone()
+    let candidate = try { std.json.decode<game2d.metal.Effects>(text)? } catch {
+        err => {
+            std.sys.Stdio.eprintln("Keeping previous effects: $err")
+            settings.valid = false
+            return false
+        }
+    }
+    settings.value = candidate
+    settings.valid = true
+    true
 }

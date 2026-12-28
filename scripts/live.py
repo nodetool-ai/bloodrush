@@ -36,7 +36,7 @@ def request(directory, *words):
 
 
 def reload_game(root, old):
-    metal, shader, width, height = json.loads((old / "host.json").read_text())
+    metal, shader, width, height, effects = json.loads((old / "host.json").read_text())
     blood = os.environ.get("BLOOD_BIN") or shutil.which("blood") or Path.home() / ".blood/bin/blood"
     build = root / ("build-" + uuid.uuid4().hex)
     build.mkdir(mode=0o700)
@@ -47,6 +47,8 @@ def reload_game(root, old):
             "--width", width, "--height", height]
     if shader:
         args.extend(["--shader", shader])
+    if effects:
+        args.extend(["--effects", effects])
     with (build / "host.log").open("w") as log:
         proc = subprocess.Popen(args, start_new_session=True, stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT)
@@ -84,12 +86,11 @@ def comparable(snapshot):
     # Generation increments on restore. Mixer generations, transient event queues
     # and collision caches are not persistent gameplay state.
     result = {k: snapshot[k] for k in ("scene_id", "score", "rng_state", "behavior_states")}
+    result["contacts"] = snapshot["contacts"]
     result["gravity"] = snapshot["physics"]["gravity"]
     result["entities"] = {}
     for entity in snapshot["entities"]:
-        result["entities"][entity["authored"]["id"]] = {
-            k: v for k, v in entity.items() if k not in ("touching", "visual_override")
-        }
+        result["entities"][entity["authored"]["id"]] = entity
     return result
 
 
@@ -112,16 +113,42 @@ def difference(a, b, path=()):
         return path, a, b
 
 
+def watch(root):
+    def sources():
+        paths = [Path("workspace.blood"), Path("package.lock")]
+        for folder in ("examples/demo", "src"):
+            paths.extend(Path(folder).rglob("*.blood"))
+        return {p: p.stat().st_mtime_ns for p in paths if p.is_file()}
+
+    last = sources()
+    print("Watching Blood sources. Press Ctrl-C to stop watching.", file=sys.stderr, flush=True)
+    while True:
+        time.sleep(0.35)
+        current = sources()
+        if current == last:
+            continue
+        time.sleep(0.25)
+        last = sources()
+        pointer = root / "current"
+        active = Path(pointer.read_text()) if pointer.exists() else root
+        try:
+            print(json.dumps(reload_game(root, active)), flush=True)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(error, file=sys.stderr)
+
+
 def workflow():
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
-    parser.add_argument("action", choices=["reload", "checkpoint", "compare", "replay"])
+    parser.add_argument("action", choices=["watch", "reload", "checkpoint", "compare", "replay"])
     parser.add_argument("name", nargs="?", default="last")
     parser.add_argument("ticks", nargs="?", type=int)
     args = parser.parse_args()
     root = args.directory.resolve(strict=True)
     pointer = root / "current"
     active = Path(pointer.read_text()) if pointer.exists() else root
+    if args.action == "watch":
+        return watch(root)
     if args.action == "reload":
         return reload_game(root, active)
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.name):
@@ -160,5 +187,7 @@ def workflow():
 if __name__ == "__main__":
     try:
         print(json.dumps(workflow()))
+    except KeyboardInterrupt:
+        sys.exit(0)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

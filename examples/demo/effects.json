@@ -1,0 +1,10 @@
+{
+  "bloom": 0.85,
+  "threshold": 0.65,
+  "heat": 0.28,
+  "waterline": 0.89,
+  "shadows": 0.48,
+  "fog": 0.085,
+  "rays": 0.055,
+  "sparks": 0.65
+}
