@@ -82,6 +82,33 @@ Window mode controls: `Left`/`Right` or `A`/`D` move, `Down`/`S` stop, `Space`/`
 
 Window mode controls: `A`/`D` or `Left`/`Right` move, `W`/`Up` aim up, `S`/`Down` aim down, `Space`/`Z` jump or wall-jump, `X`/`Shift`/`K` dash, hold `R` to rewind frame-by-frame, `G` toggle ghost overlay, `1`/`2`/`3` jump to room, `Backspace` restart room, `Esc` quit.
 
+## Code-Defined Sprites & Procedural Graphics
+
+Sprites, animation sheets, beveled stone tiles, and seamless parallax backdrops are authored directly in Blood code with `game2d.render2d.Canvas`, `Palette`, `SpriteSheetBuilder`, and `SpriteBank` — zero external PNG files required. Both the deterministic software/PPM rasterizer (`render_frame`) and the native GPU window backend (`render_frame_to_view_textured`) render the same procedural `RgbaImage` atlases with 2D lighting, `SpriteFrame` animation, and `flip_x`/`flip_y`.
+
+```blood
+let pal = game2d.render2d.Palette.new()
+    .with('H', game2d.types.Color.rgb(0.32, 0.88, 0.92))
+    .with('S', game2d.types.Color.rgb(0.95, 0.25, 0.34))
+    .with('E', game2d.types.Color.rgb(0.54, 1.0, 1.0))
+
+let idle = game2d.render2d.Canvas.from_pattern([
+    "....HH...."
+    "...HHEH..."
+    "..SSSSSS.."
+], pal)
+    .with_rim_highlight(game2d.types.Color.rgb(0.7, 0.98, 1.0), 0.25)
+    .with_outline(game2d.types.Color.rgb(0.05, 0.06, 0.12))
+
+let sheet = game2d.render2d.SpriteSheetBuilder.new()
+let _ = sheet.add_frame("idle_0", idle)
+
+let bank = game2d.render2d.SpriteBank.new()
+bank.register_sheet("hero", sheet)
+```
+
+See `examples/chrono_dash/sprites.blood` and `examples/demo/sprites.blood` for full multi-frame sprite sheets, tilesets, and starfield/peak backdrops.
+
 ## WebAssembly Target
 
 Core simulation, ECS, physics, document, audio, and software rendering use zero FFI. Blood compiles Wasm targets cleanly (e.g. `blood build game2d.cli.main --target wasm32-wasip1 --emit ir`). Linking a final `.wasm` binary requires `wasm-ld`:

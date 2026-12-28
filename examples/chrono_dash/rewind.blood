@@ -254,11 +254,12 @@ pub fn GhostPlayback.inject_into_frame(p: GhostPlayback, frame: game2d.types.Fra
         transform: tr
         world_transform: tr
         sprite: .Some(game2d.types.Sprite2D {
-            width: 0.80
-            height: 1.10
+            asset_id: ASSET_GHOST
+            width: 0.96
+            height: 1.12
             layer: 4
-            tint: game2d.types.Color.rgb(0.25, 0.92, 1.0)
-            opacity: 0.48
+            tint: game2d.types.Color.rgb(0.62, 0.96, 1.0)
+            opacity: 0.62
             blend: .Additive
             unlit: true
             flip_x: sample.flip_x

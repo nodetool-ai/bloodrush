@@ -120,6 +120,7 @@ priv struct HeroState {
     hazard_flash: i64 = 0
     last_visual_mode: i64 = 0
     last_flip_x: bool = false
+    last_anim_id: i64 = 0
 }
 
 priv fn unpack_hero_state(val: game2d.types.PropValue) -> HeroState {
@@ -144,6 +145,7 @@ priv fn unpack_hero_state(val: game2d.types.PropValue) -> HeroState {
                 hazard_flash: list_int(items.view_of(), 15, 0)
                 last_visual_mode: list_int(items.view_of(), 16, 0)
                 last_flip_x: list_bool(items.view_of(), 17, false)
+                last_anim_id: list_int(items.view_of(), 18, 0)
             }
         }
         _ => HeroState {}
@@ -170,6 +172,7 @@ priv fn pack_hero_state(st: HeroState) -> game2d.types.PropValue {
         game2d.types.PropValue.Int(st.hazard_flash)
         game2d.types.PropValue.Int(st.last_visual_mode)
         game2d.types.PropValue.Bool(st.last_flip_x)
+        game2d.types.PropValue.Int(st.last_anim_id)
     ])
 }
 
@@ -195,14 +198,16 @@ priv fn make_sparkle(
         name: "Sparkle"
         transform: game2d.types.Transform2D.from_pos(x, y)
         sprite: .Some(game2d.types.Sprite2D {
+            asset_id: ASSET_SPARKLE
             width: size
             height: size
             layer: 6
             tint
-            opacity: 0.78
+            opacity: 0.90
             blend: .Additive
             unlit: true
         })
+        animator: .Some(chrono_sparkle_animator())
         gameplay: .Some(game2d.types.Gameplay { lifetime_ticks: .Some(lifetime) })
     }
 }
@@ -480,8 +485,8 @@ pub layer ChronoBehaviors: game2d.sim.BehaviorHost {
                     game2d.types.Command.SetVisual {
                         entity_id: .None
                         visual: game2d.types.VisualOverride2D {
-                            tint: .Some(game2d.types.Color.rgb(0.95, 0.40, 0.22))
-                            opacity: .Some(0.82)
+                            tint: .Some(game2d.types.Color.rgb(1.0, 0.68, 0.52))
+                            opacity: .Some(0.86)
                             rotation: .Some(0.04)
                         }
                     }
@@ -642,7 +647,7 @@ pub layer ChronoBehaviors: game2d.sim.BehaviorHost {
                         entity_id: .None
                         visual: game2d.types.VisualOverride2D {
                             opacity: .Some(1.0)
-                            tint: .Some(game2d.types.Color.rgb(0.20, 0.95, 1.0))
+                            tint: .Some(game2d.types.Color.white())
                         }
                     }
                     game2d.types.Command.Emit {
@@ -705,7 +710,7 @@ pub layer ChronoBehaviors: game2d.sim.BehaviorHost {
                         visual: game2d.types.VisualOverride2D {
                             opacity: .Some(1.0)
                             rotation: .Some(0.0)
-                            tint: .Some(game2d.types.Color.rgb(0.88, 0.58, 0.24))
+                            tint: .Some(game2d.types.Color.white())
                         }
                     }
                     game2d.types.Command.Emit {
@@ -1005,6 +1010,31 @@ pub layer ChronoBehaviors: game2d.sim.BehaviorHost {
                 })
                 st.last_visual_mode = visual_mode
                 st.last_flip_x = flip_x
+            }
+
+            // Select hero animation clip (0=idle, 1=run, 2=jump, 3=fall, 4=dash)
+            let anim_id: i64 = if st.dash_ticks > 0 {
+                4
+            } else if !grounded {
+                if vy >= 0.0 { 2 } else { 3 }
+            } else if std.f64.abs(vx) > 0.35 {
+                1
+            } else {
+                0
+            }
+            if anim_id != st.last_anim_id {
+                let clip_name = match anim_id {
+                    1 => "run"
+                    2 => "jump"
+                    3 => "fall"
+                    4 => "dash"
+                    _ => "idle"
+                }
+                cmds.push(game2d.types.Command.PlayAnimation {
+                    entity_id: .None
+                    clip: clip_name
+                })
+                st.last_anim_id = anim_id
             }
 
             st.prev_jump = ctx.input.jump

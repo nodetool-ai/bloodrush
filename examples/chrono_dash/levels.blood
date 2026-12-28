@@ -11,10 +11,12 @@ pub const ROOM_2_ID: str = "room_2"
 pub const ROOM_3_ID: str = "room_3"
 pub const CHRONO_GRAVITY_Y: f64 = -26.0
 
-pub const HERO_COLOR_READY: game2d.types.Color = game2d.types.Color { r: 0.22, g: 0.94, b: 0.86, a: 1.0 }
-pub const HERO_COLOR_SPENT: game2d.types.Color = game2d.types.Color { r: 0.96, g: 0.56, b: 0.24, a: 1.0 }
-pub const HERO_COLOR_DASHING: game2d.types.Color = game2d.types.Color { r: 0.74, g: 1.0, b: 1.0, a: 1.0 }
-pub const HERO_COLOR_HAZARD: game2d.types.Color = game2d.types.Color { r: 1.0, g: 0.22, b: 0.28, a: 1.0 }
+pub const HERO_COLOR_READY: game2d.types.Color = game2d.types.Color { r: 0.92, g: 1.0, b: 0.98, a: 1.0 }
+pub const HERO_COLOR_SPENT: game2d.types.Color = game2d.types.Color { r: 1.0, g: 0.72, b: 0.42, a: 1.0 }
+pub const HERO_COLOR_DASHING: game2d.types.Color = game2d.types.Color { r: 0.86, g: 1.0, b: 1.0, a: 1.0 }
+pub const HERO_COLOR_HAZARD: game2d.types.Color = game2d.types.Color { r: 1.0, g: 0.34, b: 0.36, a: 1.0 }
+priv const HUD_DASH_READY_COLOR: game2d.types.Color = game2d.types.Color { r: 0.22, g: 0.94, b: 0.86, a: 1.0 }
+priv const HUD_DASH_SPENT_COLOR: game2d.types.Color = game2d.types.Color { r: 0.96, g: 0.56, b: 0.24, a: 1.0 }
 
 pub fn room_number_for_scene(scene_id: str) -> u64 {
     if scene_id == ROOM_1_ID { return 1u64 }
@@ -38,11 +40,13 @@ priv fn make_hero(x: f64, y: f64) -> game2d.types.Entity2D {
         body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, gravity_scale: 1.0 })
         collider2d: .Some(game2d.types.Collider2D { width: 0.80, height: 1.10 })
         sprite: .Some(game2d.types.Sprite2D {
-            width: 0.80
-            height: 1.10
+            asset_id: ASSET_HERO
+            width: 0.96
+            height: 1.12
             layer: 5
             tint: HERO_COLOR_READY
         })
+        animator: .Some(chrono_hero_animator())
         light2d: .Some(game2d.types.EntityLight2D {
             offset: game2d.types.Vec2.new(0.0, 0.25)
             radius: 5.8
@@ -88,13 +92,15 @@ priv fn make_dash_crystal(id: str, x: f64, y: f64, respawn_ticks: i64) -> game2d
         body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
         collider2d: .Some(game2d.types.Collider2D { width: 0.95, height: 0.95, sensor: true })
         sprite: .Some(game2d.types.Sprite2D {
-            width: 0.65
+            asset_id: ASSET_CRYSTAL
+            width: 0.85
             height: 0.85
             layer: 3
-            tint: game2d.types.Color.rgb(0.20, 0.95, 1.0)
-            blend: .Additive
+            tint: game2d.types.Color.white()
+            blend: .Alpha
             unlit: true
         })
+        animator: .Some(chrono_crystal_animator())
         light2d: .Some(game2d.types.EntityLight2D {
             offset: game2d.types.Vec2.zero()
             radius: 3.8
@@ -133,10 +139,11 @@ priv fn make_crumble_platform(
         body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
         collider2d: .Some(game2d.types.Collider2D { width, height })
         sprite: .Some(game2d.types.Sprite2D {
+            asset_id: ASSET_CRUMBLE
             width
             height
             layer: 2
-            tint: game2d.types.Color.rgb(0.88, 0.58, 0.24)
+            tint: game2d.types.Color.white()
         })
         light2d: .Some(game2d.types.EntityLight2D {
             offset: game2d.types.Vec2.new(0.0, 0.15)
@@ -177,10 +184,11 @@ priv fn make_moving_platform(
         body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
         collider2d: .Some(game2d.types.Collider2D { width, height })
         sprite: .Some(game2d.types.Sprite2D {
+            asset_id: ASSET_PLATFORM
             width
             height
             layer: 2
-            tint: game2d.types.Color.rgb(0.42, 0.64, 0.88)
+            tint: game2d.types.Color.white()
         })
         light2d: .Some(game2d.types.EntityLight2D {
             offset: game2d.types.Vec2.zero()
@@ -207,10 +215,11 @@ priv fn make_spike_hazard(id: str, x: f64, y: f64, width: f64, height: f64) -> g
         body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
         collider2d: .Some(game2d.types.Collider2D { width, height, sensor: true })
         sprite: .Some(game2d.types.Sprite2D {
+            asset_id: ASSET_SPIKE
             width
             height
             layer: 3
-            tint: game2d.types.Color.rgb(0.95, 0.22, 0.34)
+            tint: game2d.types.Color.white()
             unlit: true
         })
         light2d: .Some(game2d.types.EntityLight2D {
@@ -232,10 +241,12 @@ priv fn make_portal(id: str, x: f64, y: f64, target_scene: str, is_summit: bool)
     props.insert("is_summit", game2d.types.PropValue.Bool(is_summit))
     let w = if is_summit { 1.3 } else { 1.1 }
     let h = if is_summit { 1.9 } else { 1.6 }
-    let tint = if is_summit {
-        game2d.types.Color.rgb(0.35, 1.0, 0.72)
+    let portal_asset = if is_summit { ASSET_TROPHY } else { ASSET_PORTAL }
+    let portal_anim = if is_summit { chrono_trophy_animator() } else { chrono_portal_animator() }
+    let light_color = if is_summit {
+        game2d.types.Color.rgb(1.0, 0.88, 0.36)
     } else {
-        game2d.types.Color.rgb(0.22, 0.96, 0.62)
+        game2d.types.Color.rgb(0.24, 1.0, 0.68)
     }
     let light_radius = if is_summit { 7.5 } else { 5.8 }
     let light_intensity = if is_summit { 1.15 } else { 0.92 }
@@ -246,18 +257,20 @@ priv fn make_portal(id: str, x: f64, y: f64, target_scene: str, is_summit: bool)
         body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
         collider2d: .Some(game2d.types.Collider2D { width: w, height: h, sensor: true })
         sprite: .Some(game2d.types.Sprite2D {
-            width: w * 0.85
+            asset_id: portal_asset
+            width: w * 0.95
             height: h
             layer: 3
-            tint
-            blend: .Additive
+            tint: game2d.types.Color.white()
+            blend: .Alpha
             unlit: true
         })
+        animator: .Some(move portal_anim)
         light2d: .Some(game2d.types.EntityLight2D {
             offset: game2d.types.Vec2.new(0.0, 0.35)
             radius: light_radius
             falloff: 1.25
-            color: game2d.types.Color.rgb(0.24, 1.0, 0.68)
+            color: light_color
             intensity: light_intensity
         })
         behaviors: [
@@ -278,6 +291,7 @@ priv fn build_cavern_backgrounds(
     [
         game2d.types.Background2D {
             id: "bg_deep_cavern"
+            asset_id: ASSET_BG_SKY
             width: 18.0
             height: 12.0
             layer: -30
@@ -287,10 +301,11 @@ priv fn build_cavern_backgrounds(
         }
         game2d.types.Background2D {
             id: "bg_far_arches"
-            width: 7.5
-            height: 8.5
+            asset_id: ASSET_BG_PEAKS
+            width: 12.0
+            height: 7.5
             layer: -20
-            origin: game2d.types.Vec2.new(0.0, 0.8)
+            origin: game2d.types.Vec2.new(0.0, -0.8)
             parallax: game2d.types.Vec2.new(0.32, 0.16)
             scroll_rate: game2d.types.Vec2.new(0.04, 0.0)
             mode: .RepeatX
@@ -298,10 +313,11 @@ priv fn build_cavern_backgrounds(
         }
         game2d.types.Background2D {
             id: "bg_crystal_mist"
-            width: 5.0
-            height: 3.5
+            asset_id: ASSET_BG_MIST
+            width: 8.5
+            height: 3.8
             layer: -10
-            origin: game2d.types.Vec2.new(1.5, -1.2)
+            origin: game2d.types.Vec2.new(1.5, -2.2)
             parallax: game2d.types.Vec2.new(0.55, 0.25)
             scroll_rate: game2d.types.Vec2.new(0.12, 0.0)
             mode: .RepeatX
@@ -311,29 +327,30 @@ priv fn build_cavern_backgrounds(
 }
 
 priv fn build_room_1() -> game2d.document.Scene2D {
-    let stone_dark = game2d.types.Color.rgb(0.19, 0.22, 0.34)
-    let stone_top = game2d.types.Color.rgb(0.30, 0.36, 0.52)
-    let ledge_moss = game2d.types.Color.rgb(0.24, 0.54, 0.56)
+    let f_dark: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_dark"))
+    let f_top: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_top"))
+    let f_moss: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("ledge_moss"))
+    let tint_r1: Option<game2d.types.Color> = .Some(game2d.types.Color.rgb(0.92, 0.96, 1.0))
 
     let tiles: Vec<game2d.types.Tile2D> = [
         // Left boundary wall (right face at -7.5)
-        game2d.types.Tile2D { x: -8.0, y: 1.5, width: 1.0, height: 11.0, tint: .Some(stone_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: -8.0, y: 1.5, width: 1.0, height: 11.0, frame: f_dark, tint: tint_r1, solid: .Some(true) }
         // Starting ledge (-7.5..-0.5, top at -3.0)
-        game2d.types.Tile2D { x: -4.0, y: -3.5, width: 7.0, height: 1.0, tint: .Some(stone_top), solid: .Some(true) }
+        game2d.types.Tile2D { x: -4.0, y: -3.5, width: 7.0, height: 1.0, frame: f_top, tint: tint_r1, solid: .Some(true) }
         // First pit basin (-0.5..4.5, top at -4.0)
-        game2d.types.Tile2D { x: 2.0, y: -4.5, width: 5.0, height: 1.0, tint: .Some(stone_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 2.0, y: -4.5, width: 5.0, height: 1.0, frame: f_dark, tint: tint_r1, solid: .Some(true) }
         // Mid stone island (4.5..8.5, top at -3.0)
-        game2d.types.Tile2D { x: 6.5, y: -3.5, width: 4.0, height: 1.0, tint: .Some(stone_top), solid: .Some(true) }
+        game2d.types.Tile2D { x: 6.5, y: -3.5, width: 4.0, height: 1.0, frame: f_top, tint: tint_r1, solid: .Some(true) }
         // One-way crystal ledge above mid island (4.9..8.1, top at -0.95)
-        game2d.types.Tile2D { x: 6.5, y: -1.2, width: 3.2, height: 0.5, tint: .Some(ledge_moss), solid: .Some(true), one_way: .Some(true) }
+        game2d.types.Tile2D { x: 6.5, y: -1.2, width: 3.2, height: 0.5, frame: f_moss, tint: .Some(game2d.types.Color.white()), solid: .Some(true), one_way: .Some(true) }
         // Upper bridge before shuttle (10.4..14.0, top at +0.1)
-        game2d.types.Tile2D { x: 12.2, y: -0.2, width: 3.6, height: 0.6, tint: .Some(stone_top), solid: .Some(true) }
+        game2d.types.Tile2D { x: 12.2, y: -0.2, width: 3.6, height: 0.6, frame: f_top, tint: tint_r1, solid: .Some(true) }
         // Second pit basin (8.5..20.5, top at -4.0)
-        game2d.types.Tile2D { x: 14.5, y: -4.5, width: 12.0, height: 1.0, tint: .Some(stone_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 14.5, y: -4.5, width: 12.0, height: 1.0, frame: f_dark, tint: tint_r1, solid: .Some(true) }
         // Exit plateau (19.5..24.5, top at +0.3)
-        game2d.types.Tile2D { x: 22.0, y: -0.2, width: 5.0, height: 1.0, tint: .Some(stone_top), solid: .Some(true) }
+        game2d.types.Tile2D { x: 22.0, y: -0.2, width: 5.0, height: 1.0, frame: f_top, tint: tint_r1, solid: .Some(true) }
         // Right boundary wall (left face at 24.5)
-        game2d.types.Tile2D { x: 25.0, y: 1.5, width: 1.0, height: 11.0, tint: .Some(stone_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 25.0, y: 1.5, width: 1.0, height: 11.0, frame: f_dark, tint: tint_r1, solid: .Some(true) }
     ]
 
     let terrain = game2d.types.Entity2D {
@@ -341,6 +358,7 @@ priv fn build_room_1() -> game2d.document.Scene2D {
         name: "Cavern Threshold Terrain"
         transform: game2d.types.Transform2D.identity()
         tilemap: .Some(game2d.types.Tilemap2D {
+            asset_id: ASSET_TILES
             layer: 0
             solid: true
             tiles: move tiles
@@ -349,29 +367,29 @@ priv fn build_room_1() -> game2d.document.Scene2D {
 
     let lighting = game2d.types.SceneLighting2D {
         ambient: game2d.types.AmbientLight2D {
-            color: game2d.types.Color.rgb(0.45, 0.52, 0.88)
-            intensity: 0.36
+            color: game2d.types.Color.rgb(0.68, 0.74, 0.96)
+            intensity: 0.50
         }
         points: [
             game2d.types.PointLight2D {
                 x: -4.5, y: 0.8, radius: 7.5, falloff: 1.4
-                color: game2d.types.Color.rgb(0.38, 0.55, 1.0), intensity: 0.45
+                color: game2d.types.Color.rgb(0.45, 0.62, 1.0), intensity: 0.50
             }
             game2d.types.PointLight2D {
                 x: 6.5, y: 1.2, radius: 7.0, falloff: 1.4
-                color: game2d.types.Color.rgb(0.28, 0.82, 0.88), intensity: 0.48
+                color: game2d.types.Color.rgb(0.34, 0.86, 0.92), intensity: 0.52
             }
             game2d.types.PointLight2D {
                 x: 16.5, y: 2.2, radius: 8.0, falloff: 1.4
-                color: game2d.types.Color.rgb(0.42, 0.58, 0.96), intensity: 0.45
+                color: game2d.types.Color.rgb(0.48, 0.66, 0.98), intensity: 0.50
             }
         ]
     }
 
     let bgs = build_cavern_backgrounds(
-        game2d.types.Color.rgb(0.05, 0.06, 0.14),
-        game2d.types.Color.rgba(0.11, 0.14, 0.27, 0.60),
-        game2d.types.Color.rgba(0.14, 0.26, 0.38, 0.35),
+        game2d.types.Color.rgb(0.95, 0.97, 1.0),
+        game2d.types.Color.rgb(0.90, 0.95, 1.0),
+        game2d.types.Color.rgb(0.86, 0.98, 1.0),
     )
 
     game2d.document.Scene2D {
@@ -393,32 +411,33 @@ priv fn build_room_1() -> game2d.document.Scene2D {
 }
 
 priv fn build_room_2() -> game2d.document.Scene2D {
-    let spire_dark = game2d.types.Color.rgb(0.21, 0.19, 0.34)
-    let spire_stone = game2d.types.Color.rgb(0.34, 0.32, 0.50)
-    let wall_brick = game2d.types.Color.rgb(0.38, 0.42, 0.60)
-    let ledge_moss = game2d.types.Color.rgb(0.28, 0.54, 0.58)
+    let f_dark: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_dark"))
+    let f_top: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_top"))
+    let f_wall: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("wall_brick"))
+    let f_moss: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("ledge_moss"))
+    let tint_r2: Option<game2d.types.Color> = .Some(game2d.types.Color.rgb(0.96, 0.90, 1.0))
 
     let tiles: Vec<game2d.types.Tile2D> = [
         // Left boundary wall (right face at -6.5)
-        game2d.types.Tile2D { x: -7.0, y: 4.5, width: 1.0, height: 18.0, tint: .Some(spire_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: -7.0, y: 4.5, width: 1.0, height: 18.0, frame: f_dark, tint: tint_r2, solid: .Some(true) }
         // Base landing floor (-6.5..1.5, top at -3.0)
-        game2d.types.Tile2D { x: -2.5, y: -3.5, width: 8.0, height: 1.0, tint: .Some(spire_stone), solid: .Some(true) }
+        game2d.types.Tile2D { x: -2.5, y: -3.5, width: 8.0, height: 1.0, frame: f_top, tint: tint_r2, solid: .Some(true) }
         // Lower hazard pit basin (1.5..15.5, top at -4.0)
-        game2d.types.Tile2D { x: 8.5, y: -4.5, width: 14.0, height: 1.0, tint: .Some(spire_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 8.5, y: -4.5, width: 14.0, height: 1.0, frame: f_dark, tint: tint_r2, solid: .Some(true) }
         // Wall-jump shaft floor (8.4..10.8, top at -1.4)
-        game2d.types.Tile2D { x: 9.6, y: -1.7, width: 2.4, height: 0.6, tint: .Some(spire_stone), solid: .Some(true) }
+        game2d.types.Tile2D { x: 9.6, y: -1.7, width: 2.4, height: 0.6, frame: f_top, tint: tint_r2, solid: .Some(true) }
         // Wall-jump shaft LEFT wall (x = 7.6..8.4, y = -0.2..4.0; bottom leaves gap for entering from crumble stones)
-        game2d.types.Tile2D { x: 8.0, y: 1.9, width: 0.8, height: 4.2, tint: .Some(wall_brick), solid: .Some(true) }
+        game2d.types.Tile2D { x: 8.0, y: 1.9, width: 0.8, height: 4.2, frame: f_wall, tint: .Some(game2d.types.Color.white()), solid: .Some(true) }
         // Wall-jump shaft RIGHT wall (x = 10.8..11.6, y = -2.0..5.4)
-        game2d.types.Tile2D { x: 11.2, y: 1.7, width: 0.8, height: 7.4, tint: .Some(wall_brick), solid: .Some(true) }
+        game2d.types.Tile2D { x: 11.2, y: 1.7, width: 0.8, height: 7.4, frame: f_wall, tint: .Some(game2d.types.Color.white()), solid: .Some(true) }
         // Mid-spire ledge flush with left shaft top (2.8..7.6, top at 4.0)
-        game2d.types.Tile2D { x: 5.2, y: 3.7, width: 4.8, height: 0.6, tint: .Some(spire_stone), solid: .Some(true) }
+        game2d.types.Tile2D { x: 5.2, y: 3.7, width: 4.8, height: 0.6, frame: f_top, tint: tint_r2, solid: .Some(true) }
         // One-way breather ledge leading to elevator (-0.8..2.0, top at 5.65)
-        game2d.types.Tile2D { x: 0.6, y: 5.4, width: 2.8, height: 0.5, tint: .Some(ledge_moss), solid: .Some(true), one_way: .Some(true) }
+        game2d.types.Tile2D { x: 0.6, y: 5.4, width: 2.8, height: 0.5, frame: f_moss, tint: .Some(game2d.types.Color.white()), solid: .Some(true), one_way: .Some(true) }
         // Upper exit terrace (9.0..14.0, top at 9.6)
-        game2d.types.Tile2D { x: 11.5, y: 9.2, width: 5.0, height: 0.8, tint: .Some(spire_stone), solid: .Some(true) }
+        game2d.types.Tile2D { x: 11.5, y: 9.2, width: 5.0, height: 0.8, frame: f_top, tint: tint_r2, solid: .Some(true) }
         // Right boundary wall (left face at 14.5)
-        game2d.types.Tile2D { x: 15.0, y: 4.5, width: 1.0, height: 18.0, tint: .Some(spire_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 15.0, y: 4.5, width: 1.0, height: 18.0, frame: f_dark, tint: tint_r2, solid: .Some(true) }
     ]
 
     let terrain = game2d.types.Entity2D {
@@ -426,6 +445,7 @@ priv fn build_room_2() -> game2d.document.Scene2D {
         name: "Crumble Spire Terrain"
         transform: game2d.types.Transform2D.identity()
         tilemap: .Some(game2d.types.Tilemap2D {
+            asset_id: ASSET_TILES
             layer: 0
             solid: true
             tiles: move tiles
@@ -434,29 +454,29 @@ priv fn build_room_2() -> game2d.document.Scene2D {
 
     let lighting = game2d.types.SceneLighting2D {
         ambient: game2d.types.AmbientLight2D {
-            color: game2d.types.Color.rgb(0.42, 0.42, 0.84)
-            intensity: 0.35
+            color: game2d.types.Color.rgb(0.66, 0.64, 0.94)
+            intensity: 0.48
         }
         points: [
             game2d.types.PointLight2D {
                 x: -2.0, y: 0.0, radius: 7.0, falloff: 1.4
-                color: game2d.types.Color.rgb(0.45, 0.48, 0.96), intensity: 0.45
+                color: game2d.types.Color.rgb(0.50, 0.54, 0.98), intensity: 0.50
             }
             game2d.types.PointLight2D {
                 x: 9.6, y: 1.5, radius: 6.5, falloff: 1.4
-                color: game2d.types.Color.rgb(0.32, 0.85, 0.95), intensity: 0.52
+                color: game2d.types.Color.rgb(0.36, 0.88, 0.98), intensity: 0.55
             }
             game2d.types.PointLight2D {
                 x: -1.8, y: 7.5, radius: 7.0, falloff: 1.4
-                color: game2d.types.Color.rgb(0.42, 0.65, 1.0), intensity: 0.48
+                color: game2d.types.Color.rgb(0.48, 0.70, 1.0), intensity: 0.52
             }
         ]
     }
 
     let bgs = build_cavern_backgrounds(
-        game2d.types.Color.rgb(0.06, 0.05, 0.14),
-        game2d.types.Color.rgba(0.14, 0.12, 0.28, 0.62),
-        game2d.types.Color.rgba(0.24, 0.18, 0.36, 0.34),
+        game2d.types.Color.rgb(1.0, 0.90, 1.0),
+        game2d.types.Color.rgb(0.96, 0.86, 1.0),
+        game2d.types.Color.rgb(0.95, 0.84, 1.0),
     )
 
     game2d.document.Scene2D {
@@ -481,23 +501,24 @@ priv fn build_room_2() -> game2d.document.Scene2D {
 }
 
 priv fn build_room_3() -> game2d.document.Scene2D {
-    let summit_dark = game2d.types.Color.rgb(0.16, 0.18, 0.32)
-    let summit_stone = game2d.types.Color.rgb(0.32, 0.38, 0.56)
-    let altar_stone = game2d.types.Color.rgb(0.38, 0.50, 0.66)
+    let f_dark: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_dark"))
+    let f_top: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_top"))
+    let f_altar: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("altar_stone"))
+    let tint_r3: Option<game2d.types.Color> = .Some(game2d.types.Color.rgb(0.90, 0.98, 1.0))
 
     let tiles: Vec<game2d.types.Tile2D> = [
         // Left boundary wall (right face at -7.5)
-        game2d.types.Tile2D { x: -8.0, y: 2.5, width: 1.0, height: 15.0, tint: .Some(summit_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: -8.0, y: 2.5, width: 1.0, height: 15.0, frame: f_dark, tint: tint_r3, solid: .Some(true) }
         // Starting terrace (-7.5..-1.5, top at -2.0)
-        game2d.types.Tile2D { x: -4.5, y: -2.5, width: 6.0, height: 1.0, tint: .Some(summit_stone), solid: .Some(true) }
+        game2d.types.Tile2D { x: -4.5, y: -2.5, width: 6.0, height: 1.0, frame: f_top, tint: tint_r3, solid: .Some(true) }
         // Continuous hazard pit floor (-1.5..22.5, top at -4.5)
-        game2d.types.Tile2D { x: 10.5, y: -5.0, width: 24.0, height: 1.0, tint: .Some(summit_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 10.5, y: -5.0, width: 24.0, height: 1.0, frame: f_dark, tint: tint_r3, solid: .Some(true) }
         // Mid sanctuary pillar (8.0..11.2, top at -0.8)
-        game2d.types.Tile2D { x: 9.6, y: -1.2, width: 3.2, height: 0.8, tint: .Some(summit_stone), solid: .Some(true) }
+        game2d.types.Tile2D { x: 9.6, y: -1.2, width: 3.2, height: 0.8, frame: f_top, tint: tint_r3, solid: .Some(true) }
         // Summit altar plateau (22.0..28.0, top at +2.0)
-        game2d.types.Tile2D { x: 25.0, y: 1.5, width: 6.0, height: 1.0, tint: .Some(altar_stone), solid: .Some(true) }
+        game2d.types.Tile2D { x: 25.0, y: 1.5, width: 6.0, height: 1.0, frame: f_altar, tint: .Some(game2d.types.Color.white()), solid: .Some(true) }
         // Right boundary wall (left face at 28.0)
-        game2d.types.Tile2D { x: 28.5, y: 2.5, width: 1.0, height: 15.0, tint: .Some(summit_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 28.5, y: 2.5, width: 1.0, height: 15.0, frame: f_dark, tint: tint_r3, solid: .Some(true) }
     ]
 
     let terrain = game2d.types.Entity2D {
@@ -505,6 +526,7 @@ priv fn build_room_3() -> game2d.document.Scene2D {
         name: "Summit Gauntlet Terrain"
         transform: game2d.types.Transform2D.identity()
         tilemap: .Some(game2d.types.Tilemap2D {
+            asset_id: ASSET_TILES
             layer: 0
             solid: true
             tiles: move tiles
@@ -513,29 +535,29 @@ priv fn build_room_3() -> game2d.document.Scene2D {
 
     let lighting = game2d.types.SceneLighting2D {
         ambient: game2d.types.AmbientLight2D {
-            color: game2d.types.Color.rgb(0.38, 0.44, 0.82)
-            intensity: 0.34
+            color: game2d.types.Color.rgb(0.64, 0.72, 0.96)
+            intensity: 0.48
         }
         points: [
             game2d.types.PointLight2D {
                 x: -4.0, y: 1.2, radius: 7.5, falloff: 1.4
-                color: game2d.types.Color.rgb(0.36, 0.56, 1.0), intensity: 0.45
+                color: game2d.types.Color.rgb(0.42, 0.62, 1.0), intensity: 0.50
             }
             game2d.types.PointLight2D {
                 x: 9.6, y: 2.0, radius: 7.0, falloff: 1.4
-                color: game2d.types.Color.rgb(0.28, 0.80, 0.92), intensity: 0.50
+                color: game2d.types.Color.rgb(0.32, 0.85, 0.95), intensity: 0.54
             }
             game2d.types.PointLight2D {
                 x: 17.5, y: 3.0, radius: 8.5, falloff: 1.35
-                color: game2d.types.Color.rgb(0.22, 0.92, 0.84), intensity: 0.52
+                color: game2d.types.Color.rgb(0.30, 0.95, 0.88), intensity: 0.56
             }
         ]
     }
 
     let bgs = build_cavern_backgrounds(
-        game2d.types.Color.rgb(0.04, 0.05, 0.13),
-        game2d.types.Color.rgba(0.10, 0.15, 0.29, 0.62),
-        game2d.types.Color.rgba(0.14, 0.34, 0.42, 0.36),
+        game2d.types.Color.rgb(0.92, 0.96, 1.0),
+        game2d.types.Color.rgb(0.88, 0.98, 1.0),
+        game2d.types.Color.rgb(0.84, 1.0, 0.98),
     )
 
     game2d.document.Scene2D {
@@ -642,9 +664,9 @@ pub fn build_chrono_document_starting_at(initial_scene_id: str) -> game2d.docume
         points: []
     }
     let default_bgs = build_cavern_backgrounds(
-        game2d.types.Color.rgb(0.05, 0.06, 0.14),
-        game2d.types.Color.rgba(0.11, 0.14, 0.27, 0.60),
-        game2d.types.Color.rgba(0.14, 0.26, 0.38, 0.35),
+        game2d.types.Color.rgb(0.95, 0.97, 1.0),
+        game2d.types.Color.rgb(0.90, 0.95, 1.0),
+        game2d.types.Color.rgb(0.86, 0.98, 1.0),
     )
 
     game2d.document.Document2D {
@@ -653,6 +675,7 @@ pub fn build_chrono_document_starting_at(initial_scene_id: str) -> game2d.docume
         initial_scene_id: move start_id
         gravity: game2d.types.Vec2.new(0.0, CHRONO_GRAVITY_Y)
         health_entity_id: .Some("hero")
+        assets: build_chrono_assets()
         input_actions: build_input_actions()
         camera2d: .Some(game2d.types.Camera2D { width: 16.0, height: 9.0, zoom: 1.0 })
         lighting: .Some(move default_lighting)
@@ -750,7 +773,7 @@ pub fn update_frame_hud(
                         bounds
                         value: dash_val
                         max
-                        fill_color: if dash_ready { HERO_COLOR_READY } else { HERO_COLOR_SPENT }
+                        fill_color: if dash_ready { HUD_DASH_READY_COLOR } else { HUD_DASH_SPENT_COLOR }
                         bg_color
                     }
                 }

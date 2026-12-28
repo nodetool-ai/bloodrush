@@ -15,6 +15,7 @@ priv struct DemoWindowState {
     session: game2d.sim.Session
     initial_snapshot: game2d.sim.SessionSnapshot
     clips: Map<str, game2d.audio.PcmClip>
+    textures: Map<str, game2d.render2d.RgbaImage>
     frame: game2d.types.Frame2D
     viewport: game2d.render2d.Viewport2D
     move_x: f64 = 0.0
@@ -38,7 +39,7 @@ priv fn draw_demo_window(s: DemoWindowState, mut v: ui.View<DemoMsg>) {
     v.key(.Escape, none, .Quit)
 
     try {
-        game2d.render2d.render_frame_to_view(s.frame, s.viewport, mut v)?
+        game2d.render2d.render_frame_to_view_textured(s.frame, s.viewport, s.textures, mut v)?
     } catch {
         game2d.types.GameError { message, .. } => {
             let err_style = v.style(ui.Style { color: .Some(ui.Color { r: 1.0f32, g: 0.3f32, b: 0.3f32, a: 1.0f32 }), ..ui.Style.plain() })
@@ -208,6 +209,7 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
     let clips = try { build_demo_audio_clips()? } catch {
         err => { std.sys.Stdio.eprintln("audio init failed: ${err.message}"); return 1u8 }
     }
+    let textures = build_demo_textures()
     let state = try {
         let sess = game2d.sim.Session.new(doc, 2026u32)?
         let snap = sess.snapshot()?
@@ -216,6 +218,7 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
             session: move sess
             initial_snapshot: move snap
             clips: move clips
+            textures: move textures
             frame: move frame
             viewport: game2d.render2d.Viewport2D.new(width, height)
         }

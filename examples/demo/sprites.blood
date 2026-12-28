@@ -1,0 +1,649 @@
+namespace game2d.demo
+
+// Pure-Blood procedural pixel-art sprites, animations, tiles, and parallax
+// backdrops for Ember Leap (zero external PNG files).
+
+pub const DEMO_ASSET_HERO: str = "demo_hero"
+pub const DEMO_ASSET_SENTINEL: str = "demo_sentinel"
+pub const DEMO_ASSET_EMBER: str = "demo_ember"
+pub const DEMO_ASSET_SPARKLE: str = "demo_sparkle"
+pub const DEMO_ASSET_TILES: str = "demo_tiles"
+pub const DEMO_ASSET_LIFT: str = "demo_lift"
+pub const DEMO_ASSET_BEACON: str = "demo_beacon"
+pub const DEMO_ASSET_BG_SKY: str = "demo_bg_sky"
+pub const DEMO_ASSET_BG_PILLARS: str = "demo_bg_pillars"
+
+/// Declares logical in-memory procedural image assets on the Ember Leap Document2D.
+pub fn build_demo_assets() -> Vec<game2d.types.Asset2D> {
+    [
+        game2d.types.Asset2D { id: DEMO_ASSET_HERO, kind: .Image, path: "procedural/demo_hero" }
+        game2d.types.Asset2D { id: DEMO_ASSET_SENTINEL, kind: .Image, path: "procedural/demo_sentinel" }
+        game2d.types.Asset2D { id: DEMO_ASSET_EMBER, kind: .Image, path: "procedural/demo_ember" }
+        game2d.types.Asset2D { id: DEMO_ASSET_SPARKLE, kind: .Image, path: "procedural/demo_sparkle" }
+        game2d.types.Asset2D { id: DEMO_ASSET_TILES, kind: .Image, path: "procedural/demo_tiles" }
+        game2d.types.Asset2D { id: DEMO_ASSET_LIFT, kind: .Image, path: "procedural/demo_lift" }
+        game2d.types.Asset2D { id: DEMO_ASSET_BEACON, kind: .Image, path: "procedural/demo_beacon" }
+        game2d.types.Asset2D { id: DEMO_ASSET_BG_SKY, kind: .Image, path: "procedural/demo_bg_sky" }
+        game2d.types.Asset2D { id: DEMO_ASSET_BG_PILLARS, kind: .Image, path: "procedural/demo_bg_pillars" }
+    ]
+}
+
+priv fn demo_hero_palette() -> game2d.render2d.Palette {
+    game2d.render2d.Palette.new()
+        .with('H', game2d.types.Color.rgb(0.32, 0.92, 0.68))
+        .with('h', game2d.types.Color.rgb(0.14, 0.56, 0.44))
+        .with('d', game2d.types.Color.rgb(0.08, 0.28, 0.26))
+        .with('F', game2d.types.Color.rgb(0.96, 0.82, 0.66))
+        .with('f', game2d.types.Color.rgb(0.80, 0.58, 0.42))
+        .with('E', game2d.types.Color.rgb(1.0, 0.86, 0.28))
+        .with('S', game2d.types.Color.rgb(1.0, 0.66, 0.16))
+        .with('s', game2d.types.Color.rgb(0.82, 0.34, 0.10))
+        .with('T', game2d.types.Color.rgb(0.22, 0.66, 0.54))
+        .with('t', game2d.types.Color.rgb(0.12, 0.38, 0.34))
+        .with('G', game2d.types.Color.rgb(1.0, 0.88, 0.40))
+        .with('B', game2d.types.Color.rgb(0.54, 0.36, 0.24))
+        .with('b', game2d.types.Color.rgb(0.30, 0.18, 0.12))
+}
+
+priv fn finalize_demo_hero(rows: Vec<str>, pal: game2d.render2d.Palette) -> game2d.render2d.Canvas {
+    game2d.render2d.Canvas.from_pattern(rows, pal)
+        .with_rim_highlight(game2d.types.Color.rgb(0.70, 1.0, 0.84), 0.24)
+        .with_outline(game2d.types.Color.rgb(0.05, 0.08, 0.10))
+}
+
+priv fn build_demo_hero_sheet() -> game2d.render2d.SpriteSheetBuilder {
+    let pal = demo_hero_palette()
+    let sheet = game2d.render2d.SpriteSheetBuilder.new()
+
+    let idle_0 = finalize_demo_hero([
+        "................"
+        ".....HHhh......."
+        "....Hhhhhh......"
+        "....hdddFFh....."
+        "....hdFFEfF....."
+        "...sSSfFFFh....."
+        "..sSSsSSSSs....."
+        "...ss.hTTTh....."
+        "......hTTTh....."
+        "......dGTTd....."
+        "......dtttd....."
+        "......dt.td....."
+        "......B...B....."
+        "......bB..bB...."
+        "......bb..bb...."
+        "................"
+    ], pal)
+
+    let idle_1 = finalize_demo_hero([
+        "................"
+        "................"
+        ".....HHhh......."
+        "....Hhhhhh......"
+        "..ss.dddFFh....."
+        ".sSShdFFEfF....."
+        "..sSSSfFFFh....."
+        "....ssSSSSs....."
+        "......hTTTh....."
+        "......dGTTd....."
+        "......dtttd....."
+        "......dt.td....."
+        "......B...B....."
+        "......bB..bB...."
+        "......bb..bb...."
+        "................"
+    ], pal)
+
+    let run_0 = finalize_demo_hero([
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        ".....hdddFFh...."
+        "..sS.hdFFEfF...."
+        ".sSSSsSfFFFh...."
+        "..sss.SSSSs....."
+        "......hTTTh....."
+        ".....hGTTTh....."
+        ".....dttttt....."
+        "....dt...td....."
+        "...BB.....B....."
+        "...bb.....bB...."
+        "...........bb..."
+        "................"
+        "................"
+    ], pal)
+
+    let run_1 = finalize_demo_hero([
+        "................"
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        "...s.hdddFFh...."
+        "..sSShdFFEfF...."
+        ".sSSssfFFFh....."
+        "......SSSSs....."
+        "......hTTTh....."
+        "......dGTTd....."
+        "......dtttd....."
+        "......dBtd......"
+        "......bBBb......"
+        ".......bb......."
+        "................"
+        "................"
+    ], pal)
+
+    let run_2 = finalize_demo_hero([
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        ".sSS.hdddFFh...."
+        "..sSShdFFEfF...."
+        "...sssSfFFFh...."
+        "......SSSSs....."
+        ".....hTTTTh....."
+        ".....dTGTTd....."
+        ".....dtttd......"
+        ".....dt..td....."
+        "....B.....BB...."
+        "...bB.....bb...."
+        "...bb..........."
+        "................"
+        "................"
+    ], pal)
+
+    let run_3 = finalize_demo_hero([
+        "................"
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        "..sS.hdddFFh...."
+        ".sSSShdFFEfF...."
+        "..ss.sfFFFh....."
+        "......SSSSs....."
+        "......hTTTh....."
+        "......dGTTd....."
+        "......dtttd....."
+        ".....dt.td......"
+        ".....bB.bB......"
+        ".....bb.bb......"
+        "................"
+        "................"
+    ], pal)
+
+    let jump_0 = finalize_demo_hero([
+        "................"
+        ".....HHhh......."
+        "....Hhhhhh......"
+        "....hdddFFh....."
+        "....hdFFEfF....."
+        "....sSfFFFh....."
+        "...sSSSSSSs....."
+        "..sSS.hTTTh....."
+        "..ss..dGTTd....."
+        ".....dtttd......"
+        "....dt..td......"
+        "....bB...bB....."
+        "....bb...bb....."
+        "................"
+        "................"
+        "................"
+    ], pal)
+
+    let jump_1 = finalize_demo_hero([
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        ".....hdddFFh...."
+        "....shdFFEfF...."
+        "...sSSfFFFh....."
+        "..sSSsSSSSs....."
+        "...ss.hTTTh....."
+        "......dGTTd....."
+        ".....dtttd......"
+        ".....BB.BB......"
+        ".....bb.bb......"
+        "................"
+        "................"
+        "................"
+        "................"
+    ], pal)
+
+    let _ = sheet.add_frame("idle_0", idle_0)
+    let _ = sheet.add_frame("idle_1", idle_1)
+    let _ = sheet.add_frame("run_0", run_0)
+    let _ = sheet.add_frame("run_1", run_1)
+    let _ = sheet.add_frame("run_2", run_2)
+    let _ = sheet.add_frame("run_3", run_3)
+    let _ = sheet.add_frame("jump_0", jump_0)
+    let _ = sheet.add_frame("jump_1", jump_1)
+    move sheet
+}
+
+pub fn demo_hero_animator() -> game2d.types.Animator2D {
+    let sheet = build_demo_hero_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("idle", sheet.build_clip(["idle_0", "idle_1"], 18u64, true))
+    clips.insert("run", sheet.build_clip(["run_0", "run_1", "run_2", "run_3"], 6u64, true))
+    clips.insert("jump", sheet.build_clip(["jump_0", "jump_1"], 8u64, false))
+    sheet.build_animator("idle", clips)
+}
+
+/// Patrolling armored sentinel enemy with glowing crimson visor & animated marching legs (16x16, 4 frames).
+priv fn build_sentinel_sheet() -> game2d.render2d.SpriteSheetBuilder {
+    let pal = game2d.render2d.Palette.new()
+        .with('A', game2d.types.Color.rgb(0.66, 0.72, 0.82))
+        .with('a', game2d.types.Color.rgb(0.38, 0.42, 0.54))
+        .with('d', game2d.types.Color.rgb(0.18, 0.20, 0.28))
+        .with('R', game2d.types.Color.rgb(1.0, 0.20, 0.28))
+        .with('W', game2d.types.Color.rgb(1.0, 0.76, 0.78))
+        .with('C', game2d.types.Color.rgb(0.72, 0.16, 0.24))
+        .with('G', game2d.types.Color.rgb(0.92, 0.68, 0.28))
+
+    let outline = game2d.types.Color.rgb(0.06, 0.05, 0.10)
+
+    let p0 = game2d.render2d.Canvas.from_pattern([
+        "................"
+        ".....CCCC......."
+        "....AAaaAA......"
+        "...AAaaaaAA....."
+        "...AddRWRddA...."
+        "...AddRRRddA...."
+        "..AAaaaaaaAA...."
+        "..AaaGaaGaaA...."
+        "..ddaaaaaaad...."
+        "...ddaaaaad....."
+        "....dd..dd......"
+        "...AA....aa....."
+        "...dd.....dd...."
+        "..ddd.....ddd..."
+        "................"
+        "................"
+    ], pal).with_outline(outline)
+
+    let p1 = game2d.render2d.Canvas.from_pattern([
+        "................"
+        "................"
+        ".....CCCC......."
+        "....AAaaAA......"
+        "...AAaaaaAA....."
+        "...AddRRWddA...."
+        "...AddRRRddA...."
+        "..AAaaaaaaAA...."
+        "..AaaGaaGaaA...."
+        "..ddaaaaaaad...."
+        "...ddaaaaad....."
+        ".....dAAd......."
+        ".....dddd......."
+        ".....dddd......."
+        "................"
+        "................"
+    ], pal).with_outline(outline)
+
+    let p2 = game2d.render2d.Canvas.from_pattern([
+        "................"
+        ".....CCCC......."
+        "....AAaaAA......"
+        "...AAaaaaAA....."
+        "...AddRRRddA...."
+        "...AddWRRddA...."
+        "..AAaaaaaaAA...."
+        "..AaaGaaGaaA...."
+        "..ddaaaaaaad...."
+        "...ddaaaaad....."
+        "....dd..dd......"
+        "....aa...AA....."
+        "...dd.....dd...."
+        "...ddd....ddd..."
+        "................"
+        "................"
+    ], pal).with_outline(outline)
+
+    let p3 = game2d.render2d.Canvas.from_pattern([
+        "................"
+        "................"
+        ".....CCCC......."
+        "....AAaaAA......"
+        "...AAaaaaAA....."
+        "...AddRWRddA...."
+        "...AddRRRddA...."
+        "..AAaaaaaaAA...."
+        "..AaaGaaGaaA...."
+        "..ddaaaaaaad...."
+        "...ddaaaaad....."
+        "....dd..dd......"
+        "....dd..dd......"
+        "....dd..dd......"
+        "................"
+        "................"
+    ], pal).with_outline(outline)
+
+    let sheet = game2d.render2d.SpriteSheetBuilder.new()
+    let _ = sheet.add_frame("patrol_0", p0)
+    let _ = sheet.add_frame("patrol_1", p1)
+    let _ = sheet.add_frame("patrol_2", p2)
+    let _ = sheet.add_frame("patrol_3", p3)
+    move sheet
+}
+
+pub fn demo_sentinel_animator() -> game2d.types.Animator2D {
+    let sheet = build_sentinel_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("patrol", sheet.build_clip(["patrol_0", "patrol_1", "patrol_2", "patrol_3"], 7u64, true))
+    sheet.build_animator("patrol", clips)
+}
+
+/// Flickering flame ember collectible (14x14, 4 frames).
+priv fn build_ember_frame(phase: u64) -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.new(14, 14)
+    c.radial_glow(7.0, 8.0, 6.2, game2d.types.Color.rgba(1.0, 0.62, 0.14, 0.50), 1.5, .Alpha)
+
+    let pal = game2d.render2d.Palette.new()
+        .with('W', game2d.types.Color.rgb(1.0, 1.0, 0.90))
+        .with('Y', game2d.types.Color.rgb(1.0, 0.88, 0.24))
+        .with('O', game2d.types.Color.rgb(1.0, 0.50, 0.12))
+        .with('R', game2d.types.Color.rgb(0.86, 0.20, 0.10))
+
+    let rows: Vec<str> = match phase {
+        0u64 => [
+            "......R......."
+            ".....RO......."
+            ".....ROY......"
+            "....ROYYO....."
+            "...ROYYWYO...."
+            "...OYYWWYO...."
+            "...OYWWWYOR..."
+            "...OYYWWYO...."
+            "....OYYYO....."
+            ".....OOO......"
+            "......R......."
+            ".............."
+        ]
+        1u64 => [
+            ".......R......"
+            "..Y...OR......"
+            ".....OYYR....."
+            "....OYYYO....."
+            "...OYWWYYO...."
+            "...OYWWWYOR..."
+            "...OYYWWYO...."
+            "...ROYYYO....."
+            "....ROYO......"
+            ".....OO......."
+            ".............."
+            ".............."
+        ]
+        2u64 => [
+            ".....R........"
+            ".....OR....Y.."
+            "....ROYO......"
+            "....OYYYO....."
+            "...OYWWYYO...."
+            "..ROYWWWYOR..."
+            "...OYWWWYOR..."
+            "...OYYWYYO...."
+            "....OYYYO....."
+            ".....OOO......"
+            "......R......."
+            ".............."
+        ]
+        _ => [
+            "......R......."
+            ".....OR......."
+            "....ROYO...O.."
+            "....OYYYO....."
+            "...OYYWWYO...."
+            "...OYWWWYOR..."
+            "...OYYWWYO...."
+            "....OYYYO....."
+            "....ROOO......"
+            ".....RR......."
+            ".............."
+            ".............."
+        ]
+    }
+    let flame = game2d.render2d.Canvas.from_pattern(rows, pal)
+        .with_outline(game2d.types.Color.rgb(0.32, 0.08, 0.04))
+    c.blit(flame, 0, 1)
+    move c
+}
+
+priv fn build_ember_sheet() -> game2d.render2d.SpriteSheetBuilder {
+    let sheet = game2d.render2d.SpriteSheetBuilder.new()
+    let _ = sheet.add_frame("flame_0", build_ember_frame(0u64))
+    let _ = sheet.add_frame("flame_1", build_ember_frame(1u64))
+    let _ = sheet.add_frame("flame_2", build_ember_frame(2u64))
+    let _ = sheet.add_frame("flame_3", build_ember_frame(3u64))
+    move sheet
+}
+
+pub fn demo_ember_animator() -> game2d.types.Animator2D {
+    let sheet = build_ember_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("flame", sheet.build_clip(["flame_0", "flame_1", "flame_2", "flame_3"], 6u64, true))
+    sheet.build_animator("flame", clips)
+}
+
+/// Golden burst sparkle particles (12x12, 3 frames).
+priv fn build_demo_sparkle_sheet() -> game2d.render2d.SpriteSheetBuilder {
+    let sheet = game2d.render2d.SpriteSheetBuilder.new()
+    let pal = game2d.render2d.Palette.new()
+        .with('W', game2d.types.Color.rgb(1.0, 1.0, 0.94))
+        .with('Y', game2d.types.Color.rgb(1.0, 0.88, 0.34))
+        .with('O', game2d.types.Color.rgba(1.0, 0.58, 0.16, 0.85))
+
+    let s0 = game2d.render2d.Canvas.from_pattern([
+        "............"
+        ".....O......"
+        ".....Y......"
+        "....YWY....."
+        "...YWWWY...."
+        ".OYWWWWWO..."
+        "...YWWWY...."
+        "....YWY....."
+        ".....Y......"
+        ".....O......"
+        "............"
+        "............"
+    ], pal)
+    let s1 = game2d.render2d.Canvas.from_pattern([
+        "............"
+        "............"
+        ".....Y......"
+        "...O.W.O...."
+        "....YWY....."
+        "..YWWWWWY..."
+        "....YWY....."
+        "...O.W.O...."
+        ".....Y......"
+        "............"
+        "............"
+        "............"
+    ], pal)
+    let s2 = game2d.render2d.Canvas.from_pattern([
+        "............"
+        "............"
+        "............"
+        ".....O......"
+        "....YWY....."
+        "...OYWYO...."
+        "....YWY....."
+        ".....O......"
+        "............"
+        "............"
+        "............"
+        "............"
+    ], pal)
+
+    let _ = sheet.add_frame("spark_0", s0)
+    let _ = sheet.add_frame("spark_1", s1)
+    let _ = sheet.add_frame("spark_2", s2)
+    move sheet
+}
+
+pub fn demo_sparkle_animator() -> game2d.types.Animator2D {
+    let sheet = build_demo_sparkle_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("spark", sheet.build_clip(["spark_0", "spark_1", "spark_2"], 5u64, true))
+    sheet.build_animator("spark", clips)
+}
+
+/// Cavern stone tile variants (16x16 each): dark floor, beveled stone top, mossy one-way ledge.
+priv fn build_demo_tiles_sheet() -> game2d.render2d.SpriteSheetBuilder {
+    let sheet = game2d.render2d.SpriteSheetBuilder.new()
+
+    let stone_dark = game2d.render2d.gen_stone_tile(
+        16, 16,
+        game2d.types.Color.rgb(0.24, 0.27, 0.38),
+        game2d.types.Color.rgb(0.40, 0.45, 0.58),
+        game2d.types.Color.rgb(0.13, 0.15, 0.22),
+        111u64
+    )
+
+    let stone_top = game2d.render2d.gen_stone_tile(
+        16, 16,
+        game2d.types.Color.rgb(0.36, 0.42, 0.56),
+        game2d.types.Color.rgb(0.58, 0.66, 0.80),
+        game2d.types.Color.rgb(0.20, 0.24, 0.34),
+        222u64
+    )
+    stone_top.fill_rect(0, 0, 16, 2, game2d.types.Color.rgb(0.68, 0.74, 0.84))
+
+    let ledge_moss = game2d.render2d.gen_stone_tile(
+        16, 16,
+        game2d.types.Color.rgb(0.28, 0.44, 0.42),
+        game2d.types.Color.rgb(0.42, 0.70, 0.56),
+        game2d.types.Color.rgb(0.14, 0.24, 0.24),
+        333u64
+    )
+    ledge_moss.fill_rect(0, 0, 16, 3, game2d.types.Color.rgb(0.28, 0.78, 0.52))
+    ledge_moss.fill_rect(1, 0, 14, 1, game2d.types.Color.rgb(0.58, 0.94, 0.68))
+
+    let _ = sheet.add_frame("stone_dark", stone_dark)
+    let _ = sheet.add_frame("stone_top", stone_top)
+    let _ = sheet.add_frame("ledge_moss", ledge_moss)
+    move sheet
+}
+
+pub fn demo_tile_frame(name: str) -> game2d.types.SpriteFrame {
+    let sheet = build_demo_tiles_sheet()
+    sheet.frame(name)
+}
+
+/// Riveted bronze-iron moving bridge with warm ember underside glow (24x10).
+priv fn build_demo_lift_canvas() -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.new(24, 10)
+    c.linear_gradient_v(
+        1, 1, 22, 6,
+        game2d.types.Color.rgb(0.64, 0.56, 0.46),
+        game2d.types.Color.rgb(0.32, 0.28, 0.26)
+    )
+    c.stroke_rect(0, 0, 24, 7, 1, game2d.types.Color.rgb(0.14, 0.12, 0.14))
+    c.draw_line(1, 1, 22, 1, game2d.types.Color.rgb(0.86, 0.78, 0.62))
+    let rivet = game2d.types.Color.rgb(0.95, 0.78, 0.36)
+    c.set_pixel(2, 3, rivet)
+    c.set_pixel(7, 3, rivet)
+    c.set_pixel(16, 3, rivet)
+    c.set_pixel(21, 3, rivet)
+    // Ember power core bar & bottom boosters
+    c.fill_rect(9, 3, 6, 2, game2d.types.Color.rgb(1.0, 0.66, 0.18))
+    c.fill_rect(10, 3, 4, 1, game2d.types.Color.rgb(1.0, 0.94, 0.68))
+    c.fill_rect(4, 7, 3, 2, game2d.types.Color.rgba(1.0, 0.64, 0.20, 0.85))
+    c.fill_rect(17, 7, 3, 2, game2d.types.Color.rgba(1.0, 0.64, 0.20, 0.85))
+    move c
+}
+
+/// Victory beacon shrine with stone pedestal and animated emerald-gold crystal spire (18x24, 4 frames).
+priv fn build_demo_beacon_frame(phase: u64) -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.new(18, 24)
+    let glow_a = if phase == 1u64 || phase == 2u64 { 0.68 } else { 0.46 }
+    c.radial_glow(9.0, 9.0, 8.0, game2d.types.Color.rgba(0.28, 1.0, 0.78, glow_a), 1.4, .Alpha)
+
+    // Pedestal base
+    c.fill_rect(3, 18, 12, 5, game2d.types.Color.rgb(0.32, 0.38, 0.50))
+    c.fill_rect(2, 21, 14, 2, game2d.types.Color.rgb(0.20, 0.24, 0.34))
+    c.draw_line(3, 18, 14, 18, game2d.types.Color.rgb(0.68, 0.80, 0.92))
+    c.fill_rect(7, 19, 4, 2, game2d.types.Color.rgb(0.98, 0.82, 0.34))
+
+    // Floating faceted emerald-teal crystal spire
+    let bob = if phase == 1u64 || phase == 2u64 { -1 } else { 0 }
+    let spire = game2d.render2d.Canvas.from_pattern([
+        "....W....."
+        "...WCE...."
+        "..WCCEE..."
+        ".WCCWEEE.."
+        ".CCWWEEe.."
+        "..CWEEEe.."
+        "...CEEe..."
+        "....Ee...."
+    ], game2d.render2d.Palette.new()
+        .with('W', game2d.types.Color.rgb(0.92, 1.0, 0.96))
+        .with('C', game2d.types.Color.rgb(0.38, 1.0, 0.82))
+        .with('E', game2d.types.Color.rgb(0.16, 0.78, 0.64))
+        .with('e', game2d.types.Color.rgb(0.08, 0.44, 0.42))
+    ).with_outline(game2d.types.Color.rgb(0.06, 0.20, 0.22))
+    c.blit(spire, 4, 5 + bob)
+
+    // Pulsing energy ring around spire
+    let ring_r = 4.5 + (phase % 2u64).to_f64() * 0.9
+    c.fill_ring(9.0, 10.0, ring_r, ring_r - 0.9, game2d.types.Color.rgba(0.56, 1.0, 0.86, 0.60))
+    move c
+}
+
+priv fn build_demo_beacon_sheet() -> game2d.render2d.SpriteSheetBuilder {
+    let sheet = game2d.render2d.SpriteSheetBuilder.new()
+    let _ = sheet.add_frame("beacon_0", build_demo_beacon_frame(0u64))
+    let _ = sheet.add_frame("beacon_1", build_demo_beacon_frame(1u64))
+    let _ = sheet.add_frame("beacon_2", build_demo_beacon_frame(2u64))
+    let _ = sheet.add_frame("beacon_3", build_demo_beacon_frame(3u64))
+    move sheet
+}
+
+pub fn demo_beacon_animator() -> game2d.types.Animator2D {
+    let sheet = build_demo_beacon_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("beacon", sheet.build_clip(["beacon_0", "beacon_1", "beacon_2", "beacon_3"], 8u64, true))
+    sheet.build_animator("beacon", clips)
+}
+
+priv fn build_demo_bg_sky() -> game2d.render2d.Canvas {
+    let sky = game2d.render2d.gen_starfield(
+        96, 54,
+        game2d.types.Color.rgb(0.05, 0.06, 0.14),
+        game2d.types.Color.rgb(0.14, 0.15, 0.26),
+        30u64,
+        2026u64
+    )
+    sky.fill_ellipse(30.0, 20.0, 18.0, 9.0, game2d.types.Color.rgba(0.76, 0.38, 0.14, 0.14))
+    sky.fill_ellipse(30.0, 20.0, 10.0, 5.0, game2d.types.Color.rgba(0.90, 0.50, 0.20, 0.14))
+    sky.fill_ellipse(74.0, 18.0, 16.0, 8.0, game2d.types.Color.rgba(0.18, 0.60, 0.58, 0.14))
+    sky.fill_ellipse(74.0, 18.0, 9.0, 4.5, game2d.types.Color.rgba(0.26, 0.74, 0.70, 0.14))
+    move sky
+}
+
+priv fn build_demo_bg_pillars() -> game2d.render2d.Canvas {
+    game2d.render2d.gen_mountain_silhouette(
+        96, 48,
+        game2d.types.Color.rgb(0.15, 0.17, 0.28),
+        game2d.types.Color.rgb(0.46, 0.56, 0.72),
+        4096u64
+    )
+}
+
+/// Builds the complete code-defined `SpriteBank` for Ember Leap (zero external files).
+pub fn build_demo_sprite_bank() -> game2d.render2d.SpriteBank {
+    let bank = game2d.render2d.SpriteBank.new()
+    bank.register_sheet(DEMO_ASSET_HERO, build_demo_hero_sheet())
+    bank.register_sheet(DEMO_ASSET_SENTINEL, build_sentinel_sheet())
+    bank.register_sheet(DEMO_ASSET_EMBER, build_ember_sheet())
+    bank.register_sheet(DEMO_ASSET_SPARKLE, build_demo_sparkle_sheet())
+    bank.register_sheet(DEMO_ASSET_TILES, build_demo_tiles_sheet())
+    bank.register_canvas(DEMO_ASSET_LIFT, build_demo_lift_canvas())
+    bank.register_sheet(DEMO_ASSET_BEACON, build_demo_beacon_sheet())
+    bank.register_canvas(DEMO_ASSET_BG_SKY, build_demo_bg_sky())
+    bank.register_canvas(DEMO_ASSET_BG_PILLARS, build_demo_bg_pillars())
+    move bank
+}
+
+/// Builds the ready-to-render `Map<str, RgbaImage>` texture map for Ember Leap.
+pub fn build_demo_textures() -> Map<str, game2d.render2d.RgbaImage> {
+    build_demo_sprite_bank().into_map()
+}

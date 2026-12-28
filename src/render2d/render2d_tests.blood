@@ -264,3 +264,285 @@ test "headless GPU backend compiles draw list into Blood ui triangles and HUD" {
     assert report.triangles == 10
     assert report.quads > 0
 }
+
+test "Canvas primitives draw accurately and clamp out-of-bounds safely" {
+    let c = Canvas.new(24, 24)
+    assert c.width == 24 && c.height == 24
+    // Out-of-bounds reads/writes never panic and return transparent
+    c.set_pixel(-5, -2, game2d.types.Color.white())
+    c.set_pixel(100, 100, game2d.types.Color.white())
+    assert c.get_rgba(-1, 0) == (0u8, 0u8, 0u8, 0u8)
+    assert c.get_rgba(24, 24) == (0u8, 0u8, 0u8, 0u8)
+    assert c.get_pixel(0, 0).a == 0.0
+
+    // Filled rect, stroke rect, rounded rect
+    c.fill_rect(2, 2, 6, 6, game2d.types.Color.rgb(1.0, 0.0, 0.0))
+    assert c.get_rgba(4, 4) == (255u8, 0u8, 0u8, 255u8)
+    assert c.get_rgba(1, 1) == (0u8, 0u8, 0u8, 0u8)
+    c.stroke_rect(2, 2, 6, 6, 1, game2d.types.Color.rgb(0.0, 1.0, 0.0))
+    assert c.get_rgba(2, 2) == (0u8, 255u8, 0u8, 255u8)
+    assert c.get_rgba(4, 4) == (255u8, 0u8, 0u8, 255u8)
+
+    // Alpha & additive blending
+    c.set_pixel(10, 10, game2d.types.Color.rgb(0.4, 0.2, 0.1))
+    c.blend_pixel(10, 10, game2d.types.Color.rgba(0.4, 0.6, 0.0, 0.5), .Additive)
+    let (ar, ag, _, aa) = c.get_rgba(10, 10)
+    assert aa == 255u8 && ar > 140u8 && ag > 110u8
+
+    // Circle, ellipse, ring, triangle, line, capsule
+    let shapes = Canvas.new(32, 32)
+    shapes.fill_circle(8.0, 8.0, 4.0, game2d.types.Color.rgb(0.2, 0.6, 1.0))
+    assert shapes.get_rgba(8, 8).3 == 255u8
+    shapes.fill_ellipse(24.0, 8.0, 5.0, 3.0, game2d.types.Color.rgb(1.0, 0.5, 0.2))
+    assert shapes.get_rgba(24, 8).3 == 255u8
+    shapes.fill_ring(8.0, 24.0, 5.0, 2.5, game2d.types.Color.rgb(0.9, 0.9, 0.2))
+    assert shapes.get_rgba(8, 24).3 == 0u8
+    assert shapes.get_rgba(11, 24).3 == 255u8
+    shapes.fill_triangle(18.0, 28.0, 28.0, 28.0, 23.0, 18.0, game2d.types.Color.rgb(0.8, 0.2, 0.9))
+    assert shapes.get_rgba(23, 25).3 == 255u8
+    shapes.draw_line(0, 0, 15, 0, game2d.types.Color.white())
+    assert shapes.get_rgba(7, 0) == (255u8, 255u8, 255u8, 255u8)
+    shapes.draw_capsule(2.0, 15.0, 14.0, 15.0, 2.0, game2d.types.Color.rgb(0.1, 0.9, 0.7))
+    assert shapes.get_rgba(8, 15).3 == 255u8
+
+    // Gradients & radial glow
+    let grad = Canvas.new(16, 16)
+    grad.linear_gradient_v(0, 0, 16, 8, game2d.types.Color.rgb(0.0, 0.0, 0.2), game2d.types.Color.rgb(0.0, 0.0, 1.0))
+    grad.linear_gradient_h(0, 8, 16, 8, game2d.types.Color.rgb(0.1, 0.0, 0.0), game2d.types.Color.rgb(1.0, 0.0, 0.0))
+    assert grad.get_rgba(0, 0).2 < grad.get_rgba(0, 7).2
+    assert grad.get_rgba(0, 10).0 < grad.get_rgba(15, 10).0
+    grad.radial_glow(8.0, 8.0, 5.0, game2d.types.Color.rgba(0.5, 0.5, 0.5, 0.8), 1.5, .Additive)
+    assert grad.get_rgba(8, 8).1 > grad.get_rgba(0, 0).1
+}
+
+test "blit_pattern, with_outline, with_rim_highlight, flip, scale, and tint work cleanly" {
+    let pal = Palette.new()
+        .with('R', game2d.types.Color.rgb(0.9, 0.2, 0.2))
+        .with('B', game2d.types.Color.rgb(0.2, 0.4, 0.9))
+        .with_hex('G', "#33cc66")?
+    assert pal.get('R') is .Some(_)
+
+    let rows: Vec<str> = [
+        "......"
+        "..RR.."
+        ".RBG.."
+        "..BB.."
+        "......"
+    ]
+    let base = Canvas.from_pattern(rows, pal)
+    assert base.width == 6 && base.height == 5
+    // Transparent margins stay transparent
+    assert base.get_rgba(0, 0).3 == 0u8
+    assert base.get_rgba(2, 1).0 > 200u8
+    assert base.get_rgba(2, 2).2 > 200u8
+    assert base.get_rgba(3, 2).1 > 180u8
+
+    // 4-connected outline adds dark pixels strictly adjacent to opaque pixels
+    let outlined = base.with_outline(game2d.types.Color.rgb(0.05, 0.05, 0.1))
+    assert outlined.get_rgba(2, 0).3 == 255u8
+    assert outlined.get_rgba(0, 2).3 == 255u8
+    assert outlined.get_rgba(0, 0).3 == 0u8
+    // Interior pixels preserved
+    assert outlined.get_rgba(2, 1) == base.get_rgba(2, 1)
+
+    // Top-left rim highlight brightens top exposed edge while preserving alpha
+    let rimmed = base.with_rim_highlight(game2d.types.Color.white(), 0.5)
+    assert rimmed.get_rgba(2, 1).1 > base.get_rgba(2, 1).1
+    assert rimmed.get_rgba(0, 0).3 == 0u8
+
+    // flip_x / flip_y
+    let fx = base.flip_x()
+    assert fx.get_rgba(3, 2) == base.get_rgba(2, 2)
+    assert fx.get_rgba(2, 2) == base.get_rgba(3, 2)
+    let fy = base.flip_y()
+    assert fy.get_rgba(2, 3) == base.get_rgba(2, 1)
+
+    // scale_nearest
+    let scaled = base.scale_nearest(2)
+    assert scaled.width == 12 && scaled.height == 10
+    assert scaled.get_rgba(4, 2) == base.get_rgba(2, 1)
+    assert scaled.get_rgba(5, 3) == base.get_rgba(2, 1)
+
+    // tint
+    let tinted = base.tint(game2d.types.Color.rgba(0.5, 1.0, 1.0, 1.0))
+    assert tinted.get_rgba(2, 1).0 < base.get_rgba(2, 1).0
+    assert tinted.get_rgba(0, 0).3 == 0u8
+}
+
+test "procedural generators are deterministic and produce rich multi-tone artwork" {
+    let base = game2d.types.Color.rgb(0.28, 0.32, 0.40)
+    let hi = game2d.types.Color.rgb(0.58, 0.68, 0.78)
+    let sh = game2d.types.Color.rgb(0.12, 0.14, 0.20)
+
+    let s1 = gen_stone_tile(16, 16, base, hi, sh, 42u64)
+    let s2 = gen_stone_tile(16, 16, base, hi, sh, 42u64)
+    let s3 = gen_stone_tile(16, 16, base, hi, sh, 99u64)
+    assert s1 == s2
+    assert s1 != s3
+
+    let c1 = gen_crystal_tile(16, 16, game2d.types.Color.rgb(0.15, 0.65, 0.85), game2d.types.Color.rgb(0.7, 0.95, 1.0), game2d.types.Color.rgb(0.05, 0.2, 0.35), 7u64)
+    let c2 = gen_crystal_tile(16, 16, game2d.types.Color.rgb(0.15, 0.65, 0.85), game2d.types.Color.rgb(0.7, 0.95, 1.0), game2d.types.Color.rgb(0.05, 0.2, 0.35), 7u64)
+    assert c1 == c2
+    assert c1.get_rgba(0, 0) != c1.get_rgba(15, 15)
+
+    let sky1 = gen_starfield(64, 36, game2d.types.Color.rgb(0.04, 0.06, 0.14), game2d.types.Color.rgb(0.12, 0.18, 0.32), 25, 123u64)
+    let sky2 = gen_starfield(64, 36, game2d.types.Color.rgb(0.04, 0.06, 0.14), game2d.types.Color.rgb(0.12, 0.18, 0.32), 25, 123u64)
+    assert sky1 == sky2
+
+    let mtn1 = gen_mountain_silhouette(64, 32, game2d.types.Color.rgb(0.14, 0.18, 0.28), game2d.types.Color.rgb(0.45, 0.65, 0.85), 555u64)
+    let mtn2 = gen_mountain_silhouette(64, 32, game2d.types.Color.rgb(0.14, 0.18, 0.28), game2d.types.Color.rgb(0.45, 0.65, 0.85), 555u64)
+    assert mtn1 == mtn2
+    // Sky above ridge is transparent; ground at bottom is opaque
+    assert mtn1.get_rgba(0, 0).3 == 0u8
+    assert mtn1.get_rgba(0, 31).3 == 255u8
+}
+
+test "SpriteSheetBuilder packs non-overlapping frames and SpriteBank registers textures" {
+    let f1 = Canvas.filled(8, 8, game2d.types.Color.rgb(1.0, 0.0, 0.0))
+    let f2 = Canvas.filled(10, 12, game2d.types.Color.rgb(0.0, 1.0, 0.0))
+    let f3 = Canvas.filled(6, 6, game2d.types.Color.rgb(0.0, 0.0, 1.0))
+
+    let sheet = SpriteSheetBuilder.new()
+    let r1 = sheet.add_frame("idle", f1)
+    let r2 = sheet.add_frame("run", f2)
+    let r3 = sheet.add_frame("dash", f3)
+
+    assert sheet.frame_count() == 3
+    assert sheet.has_frame("run")
+    assert sheet.frame("idle") == r1
+    assert r1.x == 0 && r1.width == 8 && r1.height == 8
+    // 1px default padding between frames -> non-overlapping
+    assert r2.x == 9 && r2.width == 10 && r2.height == 12
+    assert r3.x == 20 && r3.width == 6 && r3.height == 6
+
+    let (aw, ah) = sheet.dimensions()
+    assert aw == 26 && ah == 12
+    let atlas = sheet.build_image()
+    assert atlas.width == 26 && atlas.height == 12
+    assert RgbaImage.get_rgba(atlas, 4, 4) == (255u8, 0u8, 0u8, 255u8)
+    assert RgbaImage.get_rgba(atlas, 8, 4) == (0u8, 0u8, 0u8, 0u8)
+    assert RgbaImage.get_rgba(atlas, 12, 6) == (0u8, 255u8, 0u8, 255u8)
+    assert RgbaImage.get_rgba(atlas, 22, 2) == (0u8, 0u8, 255u8, 255u8)
+
+    let clip = sheet.build_clip(["idle", "run", "dash"], 4, true)
+    assert clip.frames.len() == 3
+    assert clip.ticks_per_frame == 4
+    assert clip.loop_clip
+
+    let bank = SpriteBank.new()
+    bank.register_sheet("hero_sheet", sheet)
+    bank.register_canvas("stone", gen_stone_tile(8, 8, game2d.types.Color.rgb(0.3, 0.3, 0.4), game2d.types.Color.white(), game2d.types.Color.black(), 1u64))
+    assert bank.len() == 2
+    assert bank.contains("hero_sheet")
+    assert bank.contains("stone")
+    let map = bank.into_map()
+    assert map.contains("hero_sheet")
+}
+
+test "textured software and GPU renderers match on atlas frames, flip_x, and lighting" {
+    // 4x2 asymmetric sprite: left 2 cols red, right 2 cols blue (transparent border on frame 2)
+    let pal = Palette.new()
+        .with('R', game2d.types.Color.rgb(1.0, 0.0, 0.0))
+        .with('B', game2d.types.Color.rgb(0.0, 0.0, 1.0))
+        .with('G', game2d.types.Color.rgb(0.0, 1.0, 0.0))
+    let f_normal = Canvas.from_pattern(["RRBB", "RRBB"], pal)
+    let f_alt = Canvas.from_pattern(["..GG", "GG.."], pal)
+
+    let sheet = SpriteSheetBuilder.new()
+    let rect_normal = sheet.add_frame("normal", f_normal)
+    let rect_alt = sheet.add_frame("alt", f_alt)
+
+    let bank = SpriteBank.new()
+    bank.register_sheet("hero", sheet)
+    let textures = bank.to_map()
+
+    // Entity 1: normal unlit on left; Entity 2: flip_x unlit on right; Entity 3: lit alt frame center
+    let e_left = game2d.types.FrameEntity2D {
+        id: "left"
+        authored_order: 1
+        world_transform: game2d.types.Transform2D.from_pos(-4.0, 0.0)
+        sprite: .Some(game2d.types.Sprite2D {
+            asset_id: "hero"
+            width: 4.0
+            height: 2.0
+            layer: 0
+            frame: .Some(rect_normal)
+            unlit: true
+            flip_x: false
+        })
+    }
+    let e_right = game2d.types.FrameEntity2D {
+        id: "right"
+        authored_order: 2
+        world_transform: game2d.types.Transform2D.from_pos(4.0, 0.0)
+        sprite: .Some(game2d.types.Sprite2D {
+            asset_id: "hero"
+            width: 4.0
+            height: 2.0
+            layer: 0
+            frame: .Some(rect_normal)
+            unlit: true
+            flip_x: true
+        })
+    }
+    let e_mid = game2d.types.FrameEntity2D {
+        id: "mid"
+        authored_order: 3
+        world_transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        sprite: .Some(game2d.types.Sprite2D {
+            asset_id: "hero"
+            width: 2.0
+            height: 2.0
+            layer: 1
+            frame: .Some(rect_alt)
+            unlit: false
+        })
+    }
+    let frame = game2d.types.Frame2D {
+        camera: game2d.types.Camera2D { x: 0.0, y: 0.0, width: 16.0, height: 9.0, zoom: 1.0 }
+        lighting: game2d.types.SceneLighting2D {
+            ambient: game2d.types.AmbientLight2D { color: game2d.types.Color.white(), intensity: 0.5 }
+            points: []
+        }
+        entities: [move e_left, move e_right, move e_mid]
+    }
+    let vp = Viewport2D.new(160, 90)
+    let dl = compile_frame(frame, vp)?
+
+    // Software path verification:
+    // e_left spans world x in [-6, -2] -> screen x in [20, 60]. Left half (x=30) = RED, right half (x=50) = BLUE.
+    // e_right (flip_x=true) spans world x in [2, 6] -> screen x in [100, 140]. Left half (x=110) = BLUE, right half (x=130) = RED.
+    let sw = render_frame(frame, vp, textures)?
+    let (lr, _, lb, _) = Framebuffer.get_rgba(sw.fb, 30, 45)
+    assert lr == 255u8 && lb == 0u8
+    let (rr, _, rb, _) = Framebuffer.get_rgba(sw.fb, 50, 45)
+    assert rr == 0u8 && rb == 255u8
+    let (flr, _, flb, _) = Framebuffer.get_rgba(sw.fb, 110, 45)
+    assert flr == 0u8 && flb == 255u8
+    let (frr, _, frb, _) = Framebuffer.get_rgba(sw.fb, 130, 45)
+    assert frr == 255u8 && frb == 0u8
+
+    // GPU greedy-meshed triangles verification:
+    // Each of e_left, e_right, e_mid greedy-meshes into exactly 2 rectangles (4 triangles each) = 12 triangles total!
+    let tris = draw_list_to_tris_textured(dl, textures)
+    assert tris.len() == 12
+
+    // Verify flip_x swapped X coordinates of RED/BLUE runs on e_right vs e_left:
+    // e_left: first rect (RED) is on the left (ax < 40.0), second rect (BLUE) on the right (ax >= 40.0)
+    assert std.simd.f32x2.lane(tris[0].a, 0) < 40.0f32
+    assert std.simd.f32x2.lane(tris[2].a, 0) >= 40.0f32
+    // e_right (flip_x=true): first rect (RED, lx=0..2) maps to right side (>= 120.0), second rect (BLUE) maps to left side (< 120.0)
+    assert std.simd.f32x2.lane(tris[4].a, 0) >= 120.0f32
+    assert std.simd.f32x2.lane(tris[6].a, 0) < 120.0f32
+
+    // Verify lighting modulated e_mid (ambient 0.5) while e_left stayed unlit (1.0):
+    let unlit_r = std.simd.f32x4.lane(std.simd.f16x4.to_f32(tris[0].ink_a), 0)
+    let lit_g = std.simd.f32x4.lane(std.simd.f16x4.to_f32(tris[8].ink_a), 1)
+    assert unlit_r > 0.9f32
+    assert lit_g > 0.4f32 && lit_g < 0.6f32
+
+    // Verify headless ui.FakeShell presentation works with textured GPU path
+    let gpu_rep = verify_gpu_headless_textured(dl, textures)
+    assert gpu_rep.presented >= 1
+    assert gpu_rep.triangles == 12
+}

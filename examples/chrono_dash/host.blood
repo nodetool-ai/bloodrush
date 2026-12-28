@@ -250,9 +250,11 @@ priv fn run_single_room_headless(
         true
     )
     let ghost_injected = frame_has_entity(display_frame, "chrono_ghost")
-    let rendered = game2d.render2d.render_frame_solid(
+    let textures = build_chrono_textures()
+    let rendered = game2d.render2d.render_frame(
         display_frame,
-        game2d.render2d.Viewport2D.new(width, height)
+        game2d.render2d.Viewport2D.new(width, height),
+        textures
     )?
     let gpu_rep = verify_chrono_gpu_headless(width, height)?
 
@@ -346,9 +348,11 @@ pub fn run_chrono_headless(
         true
     )
     let ghost_injected = frame_has_entity(display_frame, "chrono_ghost")
-    let rendered = game2d.render2d.render_frame_solid(
+    let textures = build_chrono_textures()
+    let rendered = game2d.render2d.render_frame(
         display_frame,
-        game2d.render2d.Viewport2D.new(width, height)
+        game2d.render2d.Viewport2D.new(width, height),
+        textures
     )?
     let gpu_rep = verify_chrono_gpu_headless(width, height)?
 
@@ -405,6 +409,7 @@ priv enum ChronoMsg {
 priv struct ChronoWindowState {
     session: game2d.sim.Session
     clips: Map<str, game2d.audio.PcmClip>
+    textures: Map<str, game2d.render2d.RgbaImage>
     rewind_buf: RewindBuffer
     recorder: GhostRecorder
     ghost: GhostPlayback
@@ -470,6 +475,7 @@ priv fn build_window_state(
     }
     let doc = build_chrono_document_starting_at(start_room)
     let clips = build_chrono_audio_clips()?
+    let textures = build_chrono_textures()
     let sess = game2d.sim.Session.new(doc, CHRONO_DEFAULT_SEED)?
     let raw = sess.frame()?
     let ghost = if with_reference_ghost {
@@ -480,6 +486,7 @@ priv fn build_window_state(
     let st = ChronoWindowState {
         session: move sess
         clips: move clips
+        textures: move textures
         rewind_buf: RewindBuffer.default_buffer()
         recorder: GhostRecorder.new(CHRONO_DEFAULT_SEED)
         ghost: move ghost
@@ -582,7 +589,7 @@ priv fn draw_chrono_window(s: ChronoWindowState, mut v: ui.View<ChronoMsg>) {
     v.key(.Escape, shift, .Quit)
 
     try {
-        game2d.render2d.render_frame_to_view(s.frame, s.viewport, mut v)?
+        game2d.render2d.render_frame_to_view_textured(s.frame, s.viewport, s.textures, mut v)?
     } catch {
         game2d.types.GameError { message, .. } => {
             let err_style = v.style(ui.Style {
@@ -765,7 +772,7 @@ pub fn verify_chrono_gpu_headless(
     refresh_window_frame(mut state, raw)
 
     let dl = game2d.render2d.compile_frame(state.frame, state.viewport)?
-    let tri_count = dl.quads.len() * 2u64
+    let tri_count = game2d.render2d.draw_list_to_tris_textured(dl, state.textures).len()
     let vw = width.to_f32()
     let vh = height.to_f32()
     let scene: ui.Scene<ChronoMsg> = ui.Scene.open(256, vw, vh)

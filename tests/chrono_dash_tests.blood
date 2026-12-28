@@ -89,13 +89,19 @@ priv fn chrono_approx(a: f64, b: f64, eps: f64) -> bool {
 // Invariant 1: Document validation, zero external asset URIs, zero coupling
 // ============================================================================
 
-test "chrono_dash invariant 1: all 3 rooms validate with zero external assets and zero engine coupling" {
+test "chrono_dash invariant 1: all 3 rooms validate with pure procedural assets and zero engine coupling" {
+    let bank = game2d.chrono_dash.build_chrono_sprite_bank()
     let doc = game2d.chrono_dash.build_chrono_document()
     let validated = game2d.document.validate_document(doc)?
     assert validated.id == "chrono_dash"
     assert validated.initial_scene_id == game2d.chrono_dash.ROOM_1_ID
     assert validated.scenes.len() == 3u64
-    assert validated.assets.len() == 0u64
+    assert validated.assets.len() == bank.len()
+    for a in validated.assets {
+        assert a.kind == .Image
+        assert chrono_starts_with(a.path, "procedural/")
+        assert bank.contains(a.id)
+    }
 
     // Every individual starting room validates cleanly
     let room_ids: Vec<str> = [
@@ -108,7 +114,12 @@ test "chrono_dash invariant 1: all 3 rooms validate with zero external assets an
         let rdoc = game2d.chrono_dash.build_chrono_document_starting_at(rid)
         let rval = game2d.document.validate_document(rdoc)?
         assert rval.initial_scene_id == rid
-        assert rval.assets.len() == 0u64
+        assert rval.assets.len() == bank.len()
+        for a in rval.assets {
+            assert a.kind == .Image
+            assert chrono_starts_with(a.path, "procedural/")
+            assert bank.contains(a.id)
+        }
 
         // Scene has required lighting (within MAX_LIGHTS_2D), backgrounds, hero, camera, tilemap
         let .Some(sc) = game2d.document.find_scene(rval, rid) else {
@@ -120,13 +131,29 @@ test "chrono_dash invariant 1: all 3 rooms validate with zero external assets an
             assert lit.points.len() <= game2d.types.MAX_LIGHTS_2D
         }
         assert sc.backgrounds.is_some()
+        if sc.backgrounds is .Some(bgs) {
+            for bg in bgs {
+                if !bg.asset_id.is_empty() {
+                    assert bank.contains(bg.asset_id)
+                }
+            }
+        }
         let has_hero = false
         let has_camera = false
         let has_tilemap = false
         for ent in sc.entities {
-            assert ent.asset_ids.len() == 0u64
+            for aid in ent.asset_ids {
+                assert bank.contains(aid)
+            }
             if ent.sprite is .Some(sp) {
-                assert sp.asset_id.is_empty()
+                if !sp.asset_id.is_empty() {
+                    assert bank.contains(sp.asset_id)
+                }
+            }
+            if ent.tilemap is .Some(tm) {
+                if !tm.asset_id.is_empty() {
+                    assert bank.contains(tm.asset_id)
+                }
             }
             if ent.id == "hero" { has_hero = true }
             if ent.id == "camera" { has_camera = true }

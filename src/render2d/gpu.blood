@@ -33,6 +33,199 @@ priv fn lit_vertex_color(
     }
 }
 
+priv fn lit_texel_color(
+    q: DrawQuad
+    lighting: ResolvedLighting2D
+    tr: f64
+    tg: f64
+    tb: f64
+    ta: f64
+    wx: f64
+    wy: f64
+) -> ui.Color {
+    let br = tr * q.tint.r
+    let bg = tg * q.tint.g
+    let bb = tb * q.tint.b
+    let ba = ta * q.opacity
+    if q.unlit {
+        return ui.Color {
+            r: br.to_f32()
+            g: bg.to_f32()
+            b: bb.to_f32()
+            a: ba.to_f32()
+        }
+    }
+    let (lr, lg, lb) = eval_lighting(lighting, wx, wy)
+    ui.Color {
+        r: (br * lr).to_f32()
+        g: (bg * lg).to_f32()
+        b: (bb * lb).to_f32()
+        a: ba.to_f32()
+    }
+}
+
+priv fn pixel_matches(img: RgbaImage, x: u64, y: u64, r: u8, g: u8, b: u8, a: u8) -> bool {
+    let idx = (y * img.width + x) * 4
+    img.pixels[idx] == r
+        && img.pixels[idx + 1] == g
+        && img.pixels[idx + 2] == b
+        && img.pixels[idx + 3] == a
+}
+
+priv fn emit_textured_quad(
+    q: DrawQuad
+    lighting: ResolvedLighting2D
+    img: RgbaImage
+    mut tris: Vec<ui.engine.TriInst>
+) {
+    let (rx, ry, rw, rh) = resolve_sprite_rect(img, q.frame)
+    if rw == 0 || rh == 0 { return }
+
+    let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    let rwf = rw.to_f64()
+    let rhf = rh.to_f64()
+
+    // Affine basis vectors along quad U (TL->TR) and V (TL->BL) in screen and world space.
+    let dsx_u = q.sx3 - q.sx0
+    let dsy_u = q.sy3 - q.sy0
+    let dsx_v = q.sx1 - q.sx0
+    let dsy_v = q.sy1 - q.sy0
+    let dwx_u = q.wx3 - q.wx0
+    let dwy_u = q.wy3 - q.wy0
+    let dwx_v = q.wx1 - q.wx0
+    let dwy_v = q.wy1 - q.wy0
+
+    let visited = Vec.filled<bool>(rw * rh, false)
+    for ly in 0..rh {
+        for lx in 0..rw {
+            let v_idx = ly * rw + lx
+            if visited[v_idx] { continue }
+            let px_idx = ((ry + ly) * img.width + (rx + lx)) * 4
+            let a = img.pixels[px_idx + 3]
+            if a == 0u8 {
+                visited[v_idx] = true
+                continue
+            }
+            let r = img.pixels[px_idx]
+            let g = img.pixels[px_idx + 1]
+            let b = img.pixels[px_idx + 2]
+
+            // Greedy horizontal span expansion.
+            let mw: u64 = 1
+            while lx + mw < rw {
+                if visited[ly * rw + (lx + mw)] { break }
+                if !pixel_matches(img, rx + lx + mw, ry + ly, r, g, b, a) { break }
+                mw = mw + 1
+            }
+
+            // Greedy vertical span expansion.
+            let mh: u64 = 1
+            while ly + mh < rh {
+                let row_ok = for dx in 0..mw {
+                    if visited[(ly + mh) * rw + (lx + dx)] {
+                        break false
+                    }
+                    if !pixel_matches(img, rx + lx + dx, ry + ly + mh, r, g, b, a) {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                if !row_ok { break }
+                mh = mh + 1
+            }
+
+            for dy in 0..mh {
+                let row_off = (ly + dy) * rw + lx
+                for dx in 0..mw {
+                    visited[row_off + dx] = true
+                }
+            }
+
+            let tr = r.to_f64() / 255.0
+            let tg = g.to_f64() / 255.0
+            let tb = b.to_f64() / 255.0
+            let ta = a.to_f64() / 255.0
+            if ta * q.opacity <= 0.0 { continue }
+
+            // Map texel rect [lx, lx+mw) x [ly, ly+mh) into quad (s, t), honoring flip_x/flip_y
+            // while keeping consistent triangle winding (s0 < s1, t0 < t1).
+            let s0 = if q.flip_x { (rw - (lx + mw)).to_f64() / rwf } else { lx.to_f64() / rwf }
+            let s1 = if q.flip_x { (rw - lx).to_f64() / rwf } else { (lx + mw).to_f64() / rwf }
+            let t0 = if q.flip_y { (rh - (ly + mh)).to_f64() / rhf } else { ly.to_f64() / rhf }
+            let t1 = if q.flip_y { (rh - ly).to_f64() / rhf } else { (ly + mh).to_f64() / rhf }
+
+            // Screen corners: TL (s0,t0), BL (s0,t1), BR (s1,t1), TR (s1,t0)
+            let p0x = (q.sx0 + dsx_u * s0 + dsx_v * t0).to_f32()
+            let p0y = (q.sy0 + dsy_u * s0 + dsy_v * t0).to_f32()
+            let p1x = (q.sx0 + dsx_u * s0 + dsx_v * t1).to_f32()
+            let p1y = (q.sy0 + dsy_u * s0 + dsy_v * t1).to_f32()
+            let p2x = (q.sx0 + dsx_u * s1 + dsx_v * t1).to_f32()
+            let p2y = (q.sy0 + dsy_u * s1 + dsy_v * t1).to_f32()
+            let p3x = (q.sx0 + dsx_u * s1 + dsx_v * t0).to_f32()
+            let p3y = (q.sy0 + dsy_u * s1 + dsy_v * t0).to_f32()
+
+            let wx0 = q.wx0 + dwx_u * s0 + dwx_v * t0
+            let wy0 = q.wy0 + dwy_u * s0 + dwy_v * t0
+            let wx1 = q.wx0 + dwx_u * s0 + dwx_v * t1
+            let wy1 = q.wy0 + dwy_u * s0 + dwy_v * t1
+            let wx2 = q.wx0 + dwx_u * s1 + dwx_v * t1
+            let wy2 = q.wy0 + dwy_u * s1 + dwy_v * t1
+            let wx3 = q.wx0 + dwx_u * s1 + dwx_v * t0
+            let wy3 = q.wy0 + dwy_u * s1 + dwy_v * t0
+
+            let c0 = lit_texel_color(q, lighting, tr, tg, tb, ta, wx0, wy0)
+            let c1 = lit_texel_color(q, lighting, tr, tg, tb, ta, wx1, wy1)
+            let c2 = lit_texel_color(q, lighting, tr, tg, tb, ta, wx2, wy2)
+            let c3 = lit_texel_color(q, lighting, tr, tg, tb, ta, wx3, wy3)
+
+            tris.push(ui.engine.tri_inst(
+                p0x, p0y, p1x, p1y, p2x, p2y,
+                c0, c1, c2, 1.0f32, ui.engine.NO_CLIP, sharp
+            ))
+            tris.push(ui.engine.tri_inst(
+                p0x, p0y, p2x, p2y, p3x, p3y,
+                c0, c2, c3, 1.0f32, ui.engine.NO_CLIP, sharp
+            ))
+        }
+    }
+}
+
+/// Compiles every quad in a DrawList into Gouraud-shaded GPU `ui.engine.TriInst` triangles,
+/// greedy-meshing matching non-transparent pixels from `textures` (with `SpriteFrame`, `flip_x`,
+/// `flip_y`, rotation, tint, opacity, and per-vertex 2D lighting).
+pub fn draw_list_to_tris_textured(
+    dl: DrawList
+    textures: Map<str, RgbaImage>
+) -> Vec<ui.engine.TriInst> {
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(dl.quads.len() * 2)
+    for q in dl.quads {
+        if !q.asset_id.is_empty() {
+            if textures.get_view(q.asset_id) is .Some(img) {
+                emit_textured_quad(q, dl.lighting, img, mut tris)
+                continue
+            }
+        }
+        let c0 = lit_vertex_color(q, dl.lighting, q.wx0, q.wy0)
+        let c1 = lit_vertex_color(q, dl.lighting, q.wx1, q.wy1)
+        let c2 = lit_vertex_color(q, dl.lighting, q.wx2, q.wy2)
+        let c3 = lit_vertex_color(q, dl.lighting, q.wx3, q.wy3)
+        tris.push(ui.engine.tri_inst(
+            q.sx0.to_f32(), q.sy0.to_f32(),
+            q.sx1.to_f32(), q.sy1.to_f32(),
+            q.sx2.to_f32(), q.sy2.to_f32(),
+            c0, c1, c2, 1.0f32, ui.engine.NO_CLIP, 0u32
+        ))
+        tris.push(ui.engine.tri_inst(
+            q.sx0.to_f32(), q.sy0.to_f32(),
+            q.sx2.to_f32(), q.sy2.to_f32(),
+            q.sx3.to_f32(), q.sy3.to_f32(),
+            c0, c2, c3, 1.0f32, ui.engine.NO_CLIP, 0u32
+        ))
+    }
+    move tris
+}
+
 /// Compiles every quad in a DrawList into Gouraud-shaded GPU `ui.engine.TriInst` triangles.
 pub fn draw_list_to_tris(dl: DrawList) -> Vec<ui.engine.TriInst> {
     let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(dl.quads.len() * 2)
@@ -187,6 +380,51 @@ pub fn render_frame_to_view<Msg>(
     draw_list_to_view(dl, mut v)
 }
 
+/// Paints a compiled DrawList with procedural `RgbaImage` textures onto a Blood native GPU `ui.View<Msg>`.
+pub fn draw_list_to_view_textured<Msg>(
+    dl: DrawList
+    textures: Map<str, RgbaImage>
+    mut v: ui.View<Msg>
+) {
+    let vw = dl.viewport.width.to_f32()
+    let vh = dl.viewport.height.to_f32()
+    let bg_style = v.style(ui.Style {
+        bg: .Some(to_ui_color(dl.clear_color))
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let hud_style = v.style(ui.Style {
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let tris = draw_list_to_tris_textured(dl, textures)
+    v.stack("game2d_viewport", ui.Box {
+        w: .Fixed { pt: vw }
+        h: .Fixed { pt: vh }
+        style: bg_style
+    }) { mut v =>
+        v.tris(tris)
+        v.stack("game2d_hud", ui.Box {
+            w: .Fixed { pt: vw }
+            h: .Fixed { pt: vh }
+            style: hud_style
+        }) { mut v =>
+            paint_hud_to_view(dl.hud, mut v)
+        }
+    }
+}
+
+/// Compiles a Frame2D and paints it with procedural `RgbaImage` textures onto a Blood GPU `ui.View<Msg>`.
+pub fn render_frame_to_view_textured<Msg>(
+    frame: game2d.types.Frame2D
+    viewport: Viewport2D
+    textures: Map<str, RgbaImage>
+    mut v: ui.View<Msg>
+) fails { game2d.types.GameError } {
+    let dl = compile_frame(frame, viewport)?
+    draw_list_to_view_textured(dl, textures, mut v)
+}
+
 @derive(Copy, Eq, Show)
 pub struct HeadlessGpuReport {
     pub presented: u64 = 0
@@ -198,6 +436,11 @@ pub struct HeadlessGpuReport {
 @derive(Copy, Eq)
 priv enum NoopMsg { None }
 
+priv struct TexturedGpuState {
+    dl: DrawList
+    textures: Map<str, RgbaImage>
+}
+
 /// Steps the Blood `ui` GPU encoder headlessly against `ui.FakeShell` (no display server required).
 pub fn verify_gpu_headless(dl: DrawList) -> HeadlessGpuReport {
     let vw = dl.viewport.width.to_f32()
@@ -207,6 +450,29 @@ pub fn verify_gpu_headless(dl: DrawList) -> HeadlessGpuReport {
     let shell = ui.FakeShell {}
     let _ = scene.step_outline_with(dl, mut shell, ui.OutlineText {}, { state, mut v =>
         draw_list_to_view(state, mut v)
+    })
+    scene.close()
+    HeadlessGpuReport {
+        presented: shell.presented
+        quads: shell.quads
+        runs: shell.runs
+        triangles: tri_count
+    }
+}
+
+/// Steps the textured Blood `ui` GPU encoder headlessly against `ui.FakeShell`.
+pub fn verify_gpu_headless_textured(
+    dl: DrawList
+    textures: Map<str, RgbaImage>
+) -> HeadlessGpuReport {
+    let vw = dl.viewport.width.to_f32()
+    let vh = dl.viewport.height.to_f32()
+    let tri_count = draw_list_to_tris_textured(dl, textures).len()
+    let state = TexturedGpuState { dl: dl.clone(), textures: textures.clone() }
+    let scene: ui.Scene<NoopMsg> = ui.Scene.open(256, vw, vh)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline_with(state, mut shell, ui.OutlineText {}, { st, mut v =>
+        draw_list_to_view_textured(st.dl, st.textures, mut v)
     })
     scene.close()
     HeadlessGpuReport {

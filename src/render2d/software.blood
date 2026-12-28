@@ -24,6 +24,36 @@ pub fn RgbaImage.solid(width: u64, height: u64, color: game2d.types.Color) -> Rg
     RgbaImage { width, height, pixels: move pixels }
 }
 
+/// Reads pixel `(x, y)` from an `RgbaImage`, returning `(0, 0, 0, 0)` when out of bounds.
+pub fn RgbaImage.get_rgba(img: RgbaImage, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    if x >= img.width || y >= img.height { return (0u8, 0u8, 0u8, 0u8) }
+    let idx = (y * img.width + x) * 4
+    (img.pixels[idx], img.pixels[idx + 1], img.pixels[idx + 2], img.pixels[idx + 3])
+}
+
+/// Resolves an optional `SpriteFrame` into a clamped `(x, y, width, height)` pixel sub-rect
+/// guaranteed to lie within `img` bounds (shared by both software and GPU renderers).
+pub fn resolve_sprite_rect(
+    img: RgbaImage
+    frame: Option<game2d.types.SpriteFrame>
+) -> (u64, u64, u64, u64) {
+    if img.width == 0 || img.height == 0 { return (0u64, 0u64, 0u64, 0u64) }
+    if frame is .Some(fr) {
+        if fr.width > 0 && fr.height > 0 {
+            let x0 = if fr.x < 0 { 0u64 } else if fr.x.to_u64() >= img.width { img.width } else { fr.x.to_u64() }
+            let y0 = if fr.y < 0 { 0u64 } else if fr.y.to_u64() >= img.height { img.height } else { fr.y.to_u64() }
+            let x1_i = fr.x + fr.width
+            let y1_i = fr.y + fr.height
+            let x1 = if x1_i < 0 { 0u64 } else if x1_i.to_u64() > img.width { img.width } else { x1_i.to_u64() }
+            let y1 = if y1_i < 0 { 0u64 } else if y1_i.to_u64() > img.height { img.height } else { y1_i.to_u64() }
+            let rw = if x1 > x0 { x1 - x0 } else { 0u64 }
+            let rh = if y1 > y0 { y1 - y0 } else { 0u64 }
+            return (x0, y0, rw, rh)
+        }
+    }
+    (0u64, 0u64, img.width, img.height)
+}
+
 /// Deterministic software RGBA8 framebuffer (zero FFI, Wasm & CI safe).
 @derive(Eq, Show)
 pub struct Framebuffer {
@@ -113,22 +143,14 @@ priv fn sample_texture(
         return (1.0, 1.0, 1.0, 1.0)
     }
     if img.width == 0 || img.height == 0 { return (1.0, 1.0, 1.0, 1.0) }
-    let fx: f64 = 0.0
-    let fy: f64 = 0.0
-    let fw: f64 = img.width.to_f64()
-    let fh: f64 = img.height.to_f64()
-    if frame is .Some(fr) {
-        if fr.width > 0 && fr.height > 0 {
-            fx = fr.x.to_f64()
-            fy = fr.y.to_f64()
-            fw = fr.width.to_f64()
-            fh = fr.height.to_f64()
-        }
-    }
-    let tx = std.f64.floor(fx + sclamp(u, 0.0, 0.999999) * fw).to_i64()
-    let ty = std.f64.floor(fy + sclamp(v, 0.0, 0.999999) * fh).to_i64()
-    let ix = if tx < 0 { 0u64 } else if tx.to_u64() >= img.width { img.width - 1 } else { tx.to_u64() }
-    let iy = if ty < 0 { 0u64 } else if ty.to_u64() >= img.height { img.height - 1 } else { ty.to_u64() }
+    let (rx, ry, rw, rh) = resolve_sprite_rect(img, frame)
+    if rw == 0 || rh == 0 { return (0.0, 0.0, 0.0, 0.0) }
+    let lx_raw = std.f64.floor(sclamp(u, 0.0, 0.999999) * rw.to_f64()).to_i64()
+    let ly_raw = std.f64.floor(sclamp(v, 0.0, 0.999999) * rh.to_f64()).to_i64()
+    let lx = if lx_raw < 0 { 0u64 } else if lx_raw.to_u64() >= rw { rw - 1 } else { lx_raw.to_u64() }
+    let ly = if ly_raw < 0 { 0u64 } else if ly_raw.to_u64() >= rh { rh - 1 } else { ly_raw.to_u64() }
+    let ix = rx + lx
+    let iy = ry + ly
     let idx = (iy * img.width + ix) * 4
     (
         img.pixels[idx].to_f64() / 255.0,
