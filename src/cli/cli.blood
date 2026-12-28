@@ -1,0 +1,450 @@
+namespace game2d.cli
+
+@derive(Eq, Show, std.Json)
+pub struct CheckReport {
+    pub valid: bool = true
+    pub id: str = ""
+    pub title: str = ""
+    pub initial_scene_id: str = ""
+    pub scenes: u64 = 0
+    pub prefabs: u64 = 0
+    pub assets: u64 = 0
+    pub estimated_bytes: u64 = 0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ReplayReport {
+    pub ticks: u64 = 0
+    pub seed: u32 = 1u32
+    pub scene_id: str = ""
+    pub score: f64 = 0.0
+    pub health: f64 = 100.0
+    pub entities: u64 = 0
+    pub frame_digest: str = ""
+    pub audio_digest: str = ""
+    pub render_digest: str = ""
+    pub audio_samples: u64 = 0
+    pub snapshot_verified: bool = false
+    pub ppm_written: Option<str> = .None
+    pub wav_written: Option<str> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RunReport {
+    pub ticks: u64 = 0
+    pub seed: u32 = 1u32
+    pub scene_id: str = ""
+    pub score: f64 = 0.0
+    pub health: f64 = 100.0
+    pub entities: u64 = 0
+    pub frame_digest: str = ""
+    pub audio_digest: str = ""
+    pub render_digest: str = ""
+    pub ppm_written: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub enum CliCommand {
+    Help
+    Check {
+        doc_path: str
+    }
+    Replay {
+        doc_path: str
+        trace_path: Option<str>
+        ticks: u64
+        seed: Option<u32>
+        width: u64
+        height: u64
+        ppm_out: Option<str>
+        wav_out: Option<str>
+        verify_snapshot: bool
+    }
+    Run {
+        doc_path: str
+        ticks: u64
+        seed: u32
+        width: u64
+        height: u64
+        headless: bool
+        ppm_out: Option<str>
+    }
+}
+
+pub fn usage_text() -> str {
+    "blood-game2d CLI\n\nUsage:\n  cli check <doc.json>\n  cli replay <doc.json> [<trace.json>] [--ticks N] [--seed S] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav] [--verify-snapshot]\n  cli run <doc.json> [--headless] [--ticks N] [--seed S] [--width W] [--height H] [--ppm out.ppm]\n  cli --help\n"
+}
+
+priv fn parse_u64_flag(flag: str, val: str) -> u64 fails { game2d.types.GameError } {
+    try {
+        std.num.parse_u64(val)?
+    } catch {
+        _ => fail game2d.types.GameError.validation("invalid integer for $flag: $val", .Some(flag.clone()))
+    }
+}
+
+priv fn parse_u32_flag(flag: str, val: str) -> u32 fails { game2d.types.GameError } {
+    try {
+        std.num.parse_u32(val)?
+    } catch {
+        _ => fail game2d.types.GameError.validation("invalid u32 for $flag: $val", .Some(flag.clone()))
+    }
+}
+
+pub fn parse_args(args: Vec<str>) -> CliCommand fails { game2d.types.GameError } {
+    if args.len() == 0 {
+        return .Help
+    }
+    let sub = args[0]
+    if sub == "--help" || sub == "-h" || sub == "help" {
+        return .Help
+    }
+    if sub == "check" {
+        if args.len() != 2 {
+            fail game2d.types.GameError.validation("check requires exactly one <doc.json> path", .Some("args"))
+        }
+        return .Check { doc_path: args[1].clone() }
+    }
+    if sub == "replay" {
+        if args.len() < 2 {
+            fail game2d.types.GameError.validation("replay requires <doc.json>", .Some("args"))
+        }
+        let doc_path = args[1].clone()
+        let trace_path: Option<str> = .None
+        let ticks: u64 = 60
+        let seed: Option<u32> = .None
+        let width: u64 = 320
+        let height: u64 = 180
+        let ppm_out: Option<str> = .None
+        let wav_out: Option<str> = .None
+        let verify_snapshot = false
+
+        let i: u64 = 2
+        while i < args.len() {
+            let arg = args[i]
+            if arg == "--ticks" && i + 1 < args.len() {
+                ticks = parse_u64_flag("--ticks", args[i + 1])?
+                i = i + 2
+            } else if arg == "--seed" && i + 1 < args.len() {
+                seed = .Some(parse_u32_flag("--seed", args[i + 1])?)
+                i = i + 2
+            } else if arg == "--width" && i + 1 < args.len() {
+                width = parse_u64_flag("--width", args[i + 1])?
+                i = i + 2
+            } else if arg == "--height" && i + 1 < args.len() {
+                height = parse_u64_flag("--height", args[i + 1])?
+                i = i + 2
+            } else if arg == "--ppm" && i + 1 < args.len() {
+                ppm_out = .Some(args[i + 1].clone())
+                i = i + 2
+            } else if arg == "--wav" && i + 1 < args.len() {
+                wav_out = .Some(args[i + 1].clone())
+                i = i + 2
+            } else if arg == "--verify-snapshot" {
+                verify_snapshot = true
+                i = i + 1
+            } else if !arg.starts_with("-") && trace_path is .None {
+                trace_path = .Some(arg.clone())
+                i = i + 1
+            } else {
+                fail game2d.types.GameError.validation("unknown or incomplete replay argument: $arg", .Some("args"))
+            }
+        }
+        return .Replay {
+            doc_path: move doc_path
+            trace_path: move trace_path
+            ticks
+            seed
+            width
+            height
+            ppm_out: move ppm_out
+            wav_out: move wav_out
+            verify_snapshot
+        }
+    }
+    if sub == "run" {
+        if args.len() < 2 {
+            fail game2d.types.GameError.validation("run requires <doc.json>", .Some("args"))
+        }
+        let doc_path = args[1].clone()
+        let ticks: u64 = 60
+        let seed: u32 = 1u32
+        let width: u64 = 640
+        let height: u64 = 360
+        let headless = false
+        let ppm_out: Option<str> = .None
+
+        let i: u64 = 2
+        while i < args.len() {
+            let arg = args[i]
+            if arg == "--headless" {
+                headless = true
+                i = i + 1
+            } else if arg == "--ticks" && i + 1 < args.len() {
+                ticks = parse_u64_flag("--ticks", args[i + 1])?
+                headless = true
+                i = i + 2
+            } else if arg == "--seed" && i + 1 < args.len() {
+                seed = parse_u32_flag("--seed", args[i + 1])?
+                i = i + 2
+            } else if arg == "--width" && i + 1 < args.len() {
+                width = parse_u64_flag("--width", args[i + 1])?
+                i = i + 2
+            } else if arg == "--height" && i + 1 < args.len() {
+                height = parse_u64_flag("--height", args[i + 1])?
+                i = i + 2
+            } else if arg == "--ppm" && i + 1 < args.len() {
+                ppm_out = .Some(args[i + 1].clone())
+                headless = true
+                i = i + 2
+            } else {
+                fail game2d.types.GameError.validation("unknown or incomplete run argument: $arg", .Some("args"))
+            }
+        }
+        return .Run {
+            doc_path: move doc_path
+            ticks
+            seed
+            width
+            height
+            headless
+            ppm_out: move ppm_out
+        }
+    }
+    fail game2d.types.GameError.validation("unknown command: $sub", .Some("args"))
+}
+
+/// Validates a 2D document JSON string and returns a structured CheckReport.
+pub fn check_document_text(json_text: str) -> CheckReport fails { game2d.types.GameError } {
+    let doc = game2d.document.decode_document_json(json_text)?
+    let estimated_bytes = game2d.document.estimate_document_bytes(doc)
+    CheckReport {
+        valid: true
+        id: doc.id.clone()
+        title: doc.title.clone()
+        initial_scene_id: doc.initial_scene_id.clone()
+        scenes: doc.scenes.len()
+        prefabs: doc.prefabs.len()
+        assets: doc.assets.len()
+        estimated_bytes
+    }
+}
+
+/// Decodes a ReplayTrace JSON string.
+pub fn decode_trace_json(text: str) -> game2d.sim.ReplayTrace fails { game2d.types.GameError } {
+    try {
+        std.json.decode<game2d.sim.ReplayTrace>(text)?
+    } catch {
+        err => fail game2d.types.GameError.validation(err.format(), err.path())
+    }
+}
+
+/// Builds an empty-input ReplayTrace of length `ticks`.
+pub fn make_idle_trace(seed: u32, ticks: u64) -> game2d.sim.ReplayTrace {
+    let inputs: Vec<game2d.types.TickInput> = Vec.with_capacity(ticks)
+    for _ in 0..ticks {
+        inputs.push(game2d.types.TickInput.empty())
+    }
+    game2d.sim.ReplayTrace { seed, inputs: move inputs }
+}
+
+/// Normalizes session generation counters (which increment on restore/reload)
+/// so midpoint snapshot/restore frames can be compared for exact simulation parity.
+pub fn normalize_frame_generation(frame: game2d.types.Frame2D) -> game2d.types.Frame2D {
+    let out = frame.clone()
+    out.generation = 0u64
+    for i in 0..out.audio_events.len() {
+        out.audio_events[i].generation = 0u64
+    }
+    out
+}
+
+/// Runs a deterministic replay, optionally verifying midpoint snapshot/restore parity,
+/// and renders the final frame through the deterministic software renderer.
+pub fn execute_replay(
+    doc: game2d.document.Document2D
+    trace: game2d.sim.ReplayTrace
+    width: u64
+    height: u64
+    verify_snapshot: bool
+) -> (ReplayReport, game2d.render2d.Framebuffer, Vec<f32>) needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets } fails { game2d.types.GameError } {
+    let res = game2d.sim.run_replay(doc, trace)?
+    let snapshot_ok = false
+    if verify_snapshot && trace.inputs.len() >= 2 {
+        let mid = trace.inputs.len() / 2
+        let sess = game2d.sim.Session.new(doc, trace.seed)?
+        let snap: Option<game2d.sim.SessionSnapshot> = .None
+        let tail_frames: Vec<game2d.types.Frame2D> = []
+        let tail_pcm: Vec<f32> = []
+        for i in 0..trace.inputs.len() {
+            let f = sess.step(trace.inputs[i])?
+            if i + 1 == mid {
+                snap = .Some(sess.snapshot()?)
+            } else if i + 1 > mid {
+                tail_frames.push(normalize_frame_generation(f))
+                let tp = sess.last_audio_pcm()
+                for si in 0..tp.len() { tail_pcm.push(tp[si]) }
+            }
+        }
+        let .Some(saved) = snap else {
+            fail game2d.types.GameError.snapshot("failed to capture midpoint snapshot")
+        }
+        sess.restore(saved)?
+        let replayed_tail: Vec<game2d.types.Frame2D> = []
+        let replayed_pcm: Vec<f32> = []
+        for i in mid..trace.inputs.len() {
+            let f = sess.step(trace.inputs[i])?
+            replayed_tail.push(normalize_frame_generation(f))
+            let tp = sess.last_audio_pcm()
+            for si in 0..tp.len() { replayed_pcm.push(tp[si]) }
+        }
+        if game2d.sim.digest_frames(tail_frames) != game2d.sim.digest_frames(replayed_tail) {
+            fail game2d.types.GameError.snapshot("midpoint snapshot restore frame digest mismatch")
+        }
+        if game2d.sim.digest_pcm(tail_pcm) != game2d.sim.digest_pcm(replayed_pcm) {
+            fail game2d.types.GameError.snapshot("midpoint snapshot restore audio digest mismatch")
+        }
+        snapshot_ok = true
+    }
+
+    let final_frame = if res.frames.len() > 0 {
+        res.frames[res.frames.len() - 1].clone()
+    } else {
+        let sess = game2d.sim.Session.new(doc, trace.seed)?
+        sess.frame()?
+    }
+
+    let rendered = game2d.render2d.render_frame_solid(final_frame, game2d.render2d.Viewport2D.new(width, height))?
+    let report = ReplayReport {
+        ticks: trace.inputs.len()
+        seed: trace.seed
+        scene_id: final_frame.scene_id.clone()
+        score: final_frame.score
+        health: final_frame.health
+        entities: final_frame.entities.len()
+        frame_digest: game2d.sim.format_digest_hex(res.frame_digest)
+        audio_digest: game2d.sim.format_digest_hex(res.audio_digest)
+        render_digest: rendered.digest
+        audio_samples: res.pcm_samples.len()
+        snapshot_verified: snapshot_ok
+        ppm_written: .None
+        wav_written: .None
+    }
+    (move report, move rendered.fb, move res.pcm_samples)
+}
+
+/// Runs a document headlessly for `ticks` ticks and renders the final frame.
+pub fn execute_run_headless(
+    doc: game2d.document.Document2D
+    seed: u32
+    ticks: u64
+    width: u64
+    height: u64
+) -> (RunReport, game2d.render2d.Framebuffer) needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets } fails { game2d.types.GameError } {
+    let trace = make_idle_trace(seed, ticks)
+    let (rep, fb, _) = execute_replay(doc, trace, width, height, false)?
+    let out = RunReport {
+        ticks: rep.ticks
+        seed: rep.seed
+        scene_id: rep.scene_id
+        score: rep.score
+        health: rep.health
+        entities: rep.entities
+        frame_digest: rep.frame_digest
+        audio_digest: rep.audio_digest
+        render_digest: rep.render_digest
+        ppm_written: .None
+    }
+    (move out, move fb)
+}
+
+// --- Interactive native GPU window runner for `cli run <doc.json>` ---
+
+@derive(Copy, Eq)
+pub enum WindowMsg {
+    Tick
+    MoveLeft
+    MoveRight
+    Jump
+    StopX
+    Reset
+    Quit
+}
+
+pub struct LiveWindowState {
+    pub session: game2d.sim.Session
+    pub initial_snapshot: game2d.sim.SessionSnapshot
+    pub frame: game2d.types.Frame2D
+    pub viewport: game2d.render2d.Viewport2D
+    pub move_x: f64 = 0.0
+    pub jump_queued: bool = false
+    pub ticker_started: bool = false
+    pub last_error: Option<str> = .None
+}
+
+pub fn draw_live_window(s: LiveWindowState, mut v: ui.View<WindowMsg>) {
+    let none = ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }
+    v.key(.Left, none, .MoveLeft)
+    v.key(.Right, none, .MoveRight)
+    v.key(.Char { ch: 97u32 }, none, .MoveLeft)   // 'a'
+    v.key(.Char { ch: 100u32 }, none, .MoveRight) // 'd'
+    v.key(.Up, none, .Jump)
+    v.key(.Space, none, .Jump)
+    v.key(.Char { ch: 119u32 }, none, .Jump)      // 'w'
+    v.key(.Down, none, .StopX)
+    v.key(.Char { ch: 115u32 }, none, .StopX)     // 's'
+    v.key(.Char { ch: 114u32 }, none, .Reset)     // 'r'
+    v.key(.Escape, none, .Quit)
+
+    try {
+        game2d.render2d.render_frame_to_view(s.frame, s.viewport, mut v)?
+    } catch {
+        game2d.types.GameError { message, .. } => {
+            let err_style = v.style(ui.Style { color: .Some(ui.Color { r: 1.0f32, g: 0.3f32, b: 0.3f32, a: 1.0f32 }), ..ui.Style.plain() })
+            v.text("render_error", "Render error: $message", err_style)
+        }
+    }
+}
+
+pub fn on_live_window(
+    mut s: LiveWindowState
+    move msg: WindowMsg
+    mut cmds: ui.Cmds<WindowMsg>
+) needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets } {
+    if !s.ticker_started {
+        s.ticker_started = true
+        cmds.after(std.time.Duration { ns: 16666667i64 }, .Tick)
+    }
+    match move msg {
+        .MoveLeft => { s.move_x = -1.0 }
+        .MoveRight => { s.move_x = 1.0 }
+        .StopX => { s.move_x = 0.0 }
+        .Jump => { s.jump_queued = true }
+        .Reset => {
+            s.move_x = 0.0
+            s.jump_queued = false
+            s.last_error = .None
+            try {
+                s.session.restore(s.initial_snapshot)?
+                s.frame = s.session.frame()?
+            } catch {
+                game2d.types.GameError { message, .. } => { s.last_error = .Some(message) }
+            }
+        }
+        .Quit => { cmds.quit() }
+        .Tick => {
+            let input = game2d.types.TickInput {
+                move_vec: .Some(game2d.types.Vec2.new(s.move_x, 0.0))
+                jump: s.jump_queued
+            }
+            s.jump_queued = false
+            try {
+                s.frame = s.session.step(input)?
+                s.last_error = .None
+            } catch {
+                game2d.types.GameError { message, .. } => { s.last_error = .Some(message) }
+            }
+            cmds.after(std.time.Duration { ns: 16666667i64 }, .Tick)
+        }
+    }
+}

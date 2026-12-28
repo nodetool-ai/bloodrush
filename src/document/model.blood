@@ -1,0 +1,233 @@
+namespace game2d.document
+
+pub const DOCUMENT_SCHEMA_VERSION: u64 = 5
+pub const MAX_DOCUMENT_BYTES: u64 = 4194304
+pub const MAX_EXPANSION_BYTES: u64 = 16777216
+pub const MAX_ENTITIES_2D: u64 = 20000
+pub const MAX_SCENES: u64 = 1024
+pub const MAX_PREFABS: u64 = 10000
+pub const MAX_ASSETS: u64 = 100000
+pub const MAX_INPUT_ACTIONS: u64 = 256
+pub const MAX_HUD_WIDGETS: u64 = 256
+pub const MAX_BACKGROUNDS: u64 = 128
+pub const MAX_BEHAVIORS_PER_ENTITY: u64 = 128
+pub const MAX_ASSET_REFS_PER_ENTITY: u64 = 128
+pub const MAX_PREFAB_OVERRIDES: u64 = 10000
+pub const MAX_PREFAB_ENTITIES: u64 = 10000
+pub const MAX_OPERATIONS_PER_TX: u64 = 1024
+pub const MAX_HISTORY_ENTRIES: u64 = 64
+pub const MAX_HISTORY_BYTES: u64 = 8388608
+pub const MAX_SAFE_REVISION: u64 = 9007199254740991
+
+@derive(Eq, Show, std.Json)
+pub struct Scene2D {
+    pub id: str
+    pub name: str = "Scene"
+    pub gravity: Option<game2d.types.Vec2> = .None
+    pub lighting: Option<game2d.types.SceneLighting2D> = .None
+    pub backgrounds: Option<Vec<game2d.types.Background2D>> = .None
+    pub entities: Vec<game2d.types.Entity2D> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Prefab2D {
+    pub id: str
+    pub name: str = "Prefab"
+    pub entities: Vec<game2d.types.Entity2D> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Document2D {
+    pub schema_version: u64 = 5
+    pub id: str
+    pub title: str
+    pub revision: u64 = 0
+    pub initial_scene_id: str
+    pub gravity: game2d.types.Vec2 = game2d.types.Vec2 { x: 0.0, y: -9.81 }
+    pub health_entity_id: Option<str> = .None
+    pub scenes: Vec<Scene2D> = []
+    pub prefabs: Vec<Prefab2D> = []
+    pub assets: Vec<game2d.types.Asset2D> = []
+    pub input_actions: Vec<game2d.types.InputAction> = []
+    pub camera2d: Option<game2d.types.Camera2D> = .None
+    pub lighting: Option<game2d.types.SceneLighting2D> = .None
+    pub backgrounds: Vec<game2d.types.Background2D> = []
+    pub hud: Vec<game2d.types.HudWidget> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub enum Operation2D {
+    AddScene { scene: Scene2D }
+    RemoveScene { scene_id: str }
+    AddEntity { scene_id: str, entity: game2d.types.Entity2D }
+    UpdateEntity { scene_id: str, entity: game2d.types.Entity2D }
+    RemoveEntity { scene_id: str, entity_id: str }
+    CloneEntity { scene_id: str, entity_id: str, new_id: str }
+    AddPrefab { prefab: Prefab2D }
+    RemovePrefab { prefab_id: str }
+    SetAsset { asset: game2d.types.Asset2D }
+    RemoveAsset { asset_id: str }
+    SetInputActions { input_actions: Vec<game2d.types.InputAction> }
+    SetTitle { title: str }
+    SetGravity { gravity: game2d.types.Vec2 }
+    ReplaceDocument { document: Document2D }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Transaction2D {
+    pub request_id: str
+    pub expected_revision: u64
+    pub operations: Vec<Operation2D>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TransactionResult {
+    pub document: Document2D
+    pub revision: u64
+    pub operations: Vec<Operation2D>
+    pub inverse_operations: Vec<Operation2D>
+}
+
+pub fn Document2D.minimal(id: str, title: str, scene_id: str) -> Document2D {
+    Document2D {
+        id: id.clone()
+        title: title.clone()
+        initial_scene_id: scene_id.clone()
+        scenes: [Scene2D { id: scene_id.clone(), name: "Main" }]
+    }
+}
+
+/// Compares two documents for exact content equality ignoring `revision`.
+pub fn documents_same_content(a: Document2D, b: Document2D) -> bool {
+    let na = a.clone()
+    let nb = b.clone()
+    na.revision = 0
+    nb.revision = 0
+    na == nb
+}
+
+priv fn estimate_prop_value_bytes(val: game2d.types.PropValue) -> u64 {
+    match val {
+        .Null => 4
+        .Bool(_) => 5
+        .Int(_) => 16
+        .Float(_) => 24
+        .Str(s) => s.len() + 8
+        .List(items) => {
+            let total: u64 = 16
+            for item in items {
+                total = total + estimate_prop_value_bytes(item)
+            }
+            total
+        }
+        .Map(entries) => {
+            let total: u64 = 16
+            entries.for_each { k, v =>
+                total = total + k.len() + estimate_prop_value_bytes(v) + 8
+            }
+            total
+        }
+    }
+}
+
+priv fn estimate_props_bytes(props: Map<str, game2d.types.PropValue>) -> u64 {
+    let total: u64 = 0
+    props.for_each { k, v =>
+        total = total + k.len() + estimate_prop_value_bytes(v) + 8
+    }
+    total
+}
+
+priv fn estimate_behaviors_bytes(behaviors: [game2d.types.BehaviorBinding]) -> u64 {
+    let total: u64 = 0
+    for b in behaviors {
+        total = total + 64 + b.id.len() + b.behavior_id.len() + estimate_props_bytes(b.props)
+    }
+    total
+}
+
+priv fn estimate_overrides_bytes(overrides: [game2d.types.PrefabOverride2D]) -> u64 {
+    let total: u64 = 0
+    for ov in overrides {
+        total = total + 32 + ov.entity_id.len()
+        if ov.name is .Some(n) { total = total + n.len() }
+        if ov.transform is .Some(_) { total = total + 64 }
+        if ov.props is .Some(p) { total = total + estimate_props_bytes(p) }
+        if ov.behaviors is .Some(bs) { total = total + estimate_behaviors_bytes(bs.view_of()) }
+        if ov.asset_ids is .Some(ids) {
+            for aid in ids { total = total + aid.len() + 4 }
+        }
+    }
+    total
+}
+
+pub fn estimate_entity_bytes(entity: game2d.types.Entity2D) -> u64 {
+    let total: u64 = 128 + entity.id.len() + entity.name.len()
+    if entity.parent_id is .Some(pid) { total = total + pid.len() + 12 }
+    if entity.prefab_id is .Some(pfid) { total = total + pfid.len() + 12 }
+    total = total + estimate_overrides_bytes(entity.prefab_overrides.view_of())
+    total = total + estimate_props_bytes(entity.props)
+    for aid in entity.asset_ids { total = total + aid.len() + 4 }
+    total = total + estimate_behaviors_bytes(entity.behaviors.view_of())
+    if entity.body2d is .Some(_) { total = total + 48 }
+    if entity.collider2d is .Some(_) { total = total + 48 }
+    if entity.sprite is .Some(sp) { total = total + 64 + sp.asset_id.len() }
+    if entity.animator is .Some(anim) {
+        total = total + 64 + anim.frames.len() * 32
+        anim.clips.for_each { k, clip =>
+            total = total + 32 + k.len() + clip.frames.len() * 32
+        }
+    }
+    if entity.tilemap is .Some(tm) {
+        total = total + 64 + tm.asset_id.len() + tm.tiles.len() * 64
+    }
+    if entity.camera2d is .Some(_) { total = total + 48 }
+    if entity.light2d is .Some(_) { total = total + 64 }
+    if entity.gameplay is .Some(_) { total = total + 48 }
+    total
+}
+
+priv fn estimate_hud_bytes(hud: [game2d.types.HudWidget]) -> u64 {
+    let total: u64 = 0
+    for w in hud {
+        match w {
+            .Panel { id, .. } => { total = total + 96 + id.len() }
+            .Text { id, text, .. } => { total = total + 96 + id.len() + text.len() }
+            .Bar { id, .. } => { total = total + 96 + id.len() }
+            .Button { id, text, action, .. } => { total = total + 96 + id.len() + text.len() + action.len() }
+        }
+    }
+    total
+}
+
+pub fn estimate_document_bytes(doc: Document2D) -> u64 {
+    let total: u64 = 192 + doc.id.len() + doc.title.len() + doc.initial_scene_id.len()
+    if doc.health_entity_id is .Some(hid) { total = total + hid.len() + 12 }
+    for action in doc.input_actions {
+        total = total + 32 + action.id.len()
+        for b in action.bindings { total = total + b.len() + 4 }
+    }
+    total = total + estimate_hud_bytes(doc.hud.view_of())
+    for asset in doc.assets {
+        total = total + 128 + asset.id.len() + asset.digest.len() + asset.path.len()
+    }
+    for bg in doc.backgrounds {
+        total = total + 96 + bg.id.len() + bg.asset_id.len()
+    }
+    if doc.lighting is .Some(l) {
+        total = total + 64 + l.points.len() * 64
+    }
+    for scene in doc.scenes {
+        total = total + 64 + scene.id.len() + scene.name.len()
+        if scene.lighting is .Some(l) { total = total + 64 + l.points.len() * 64 }
+        if scene.backgrounds is .Some(bgs) {
+            for bg in bgs { total = total + 96 + bg.id.len() + bg.asset_id.len() }
+        }
+        for e in scene.entities { total = total + estimate_entity_bytes(e) }
+    }
+    for prefab in doc.prefabs {
+        total = total + 48 + prefab.id.len() + prefab.name.len()
+        for e in prefab.entities { total = total + estimate_entity_bytes(e) }
+    }
+    total
+}

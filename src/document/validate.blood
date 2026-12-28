@@ -1,0 +1,1155 @@
+namespace game2d.document
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+/// Validates canonical game identifiers: `^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,127}$`.
+pub fn is_valid_game_id(id: str) -> bool {
+    let bytes: [u8] = id
+    if bytes.len() == 0 || bytes.len() > 128 {
+        return false
+    }
+    if !is_ascii_alnum(bytes[0]) {
+        return false
+    }
+    for i in 1..bytes.len() {
+        let ch = bytes[i]
+        if !is_ascii_alnum(ch) && ch != ':' && ch != '_' && ch != '-' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_valid_sha256_or_empty(digest: str) -> bool {
+    let bytes: [u8] = digest
+    if bytes.len() == 0 {
+        return true
+    }
+    if bytes.len() != 64 {
+        return false
+    }
+    for i in 0..bytes.len() {
+        let ch = bytes[i]
+        if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+            return false
+        }
+    }
+    true
+}
+
+/// Validates workspace-relative asset paths (rejects absolute paths, `..`, `.`, `\\`, and external URI schemes).
+pub fn validate_asset_path(path: str) fails { game2d.types.GameError } {
+    let bytes: [u8] = path
+    if bytes.len() == 0 || bytes.len() > 4096 {
+        fail game2d.types.GameError.validation("asset path must be workspace-relative", .Some("/assets"))
+    }
+    if bytes[0] == '/' {
+        fail game2d.types.GameError.validation("asset path must be workspace-relative", .Some("/assets"))
+    }
+    let seg_start: u64 = 0
+    for i in 0..=bytes.len() {
+        let at_end = i == bytes.len()
+        if !at_end {
+            let ch = bytes[i]
+            if ch == '\\' || ch == ':' {
+                fail game2d.types.GameError.validation("asset path must be workspace-relative without URI scheme", .Some("/assets"))
+            }
+        }
+        if at_end || bytes[i] == '/' {
+            let seg_len = i - seg_start
+            if seg_len == 1 && bytes[seg_start] == '.' {
+                fail game2d.types.GameError.validation("asset path contains traversal", .Some("/assets"))
+            }
+            if seg_len == 2 && bytes[seg_start] == '.' && bytes[seg_start + 1] == '.' {
+                fail game2d.types.GameError.validation("asset path contains traversal", .Some("/assets"))
+            }
+            seg_start = i + 1
+        }
+    }
+}
+
+priv fn check_finite(value: f64, path: str) fails { game2d.types.GameError } {
+    if !std.f64.is_finite(value) {
+        fail game2d.types.GameError.validation("number must be finite", .Some(path.clone()))
+    }
+}
+
+priv fn check_range(value: f64, lo: f64, hi: f64, path: str) fails { game2d.types.GameError } {
+    if !std.f64.is_finite(value) || value < lo || value > hi {
+        fail game2d.types.GameError.validation("number out of range", .Some(path.clone()))
+    }
+}
+
+priv fn check_positive(value: f64, path: str) fails { game2d.types.GameError } {
+    if !std.f64.is_finite(value) || value <= 0.0 {
+        fail game2d.types.GameError.validation("number must be positive", .Some(path.clone()))
+    }
+}
+
+priv fn check_color(c: game2d.types.Color, path: str) fails { game2d.types.GameError } {
+    check_range(c.r, 0.0, 1.0, path)?
+    check_range(c.g, 0.0, 1.0, path)?
+    check_range(c.b, 0.0, 1.0, path)?
+    check_range(c.a, 0.0, 1.0, path)?
+}
+
+priv fn validate_sprite_frame(frame: game2d.types.SpriteFrame, path: str) fails { game2d.types.GameError } {
+    if frame.x < 0 || frame.y < 0 || frame.width <= 0 || frame.height <= 0 {
+        fail game2d.types.GameError.validation("invalid sprite frame", .Some(path.clone()))
+    }
+}
+
+priv fn validate_camera_2d(cam: game2d.types.Camera2D, path: str) fails { game2d.types.GameError } {
+    check_finite(cam.x, "$path/x")?
+    check_finite(cam.y, "$path/y")?
+    check_positive(cam.zoom, "$path/zoom")?
+    check_positive(cam.width, "$path/width")?
+    check_positive(cam.height, "$path/height")?
+}
+
+priv fn validate_lighting_2d(lighting: game2d.types.SceneLighting2D, path: str) fails { game2d.types.GameError } {
+    check_color(lighting.ambient.color, "$path/ambient/color")?
+    check_range(lighting.ambient.intensity, 0.0, 1.0, "$path/ambient/intensity")?
+    if lighting.points.len() > game2d.types.MAX_LIGHTS_2D {
+        fail game2d.types.GameError.validation("too many 2D point lights", .Some("$path/points"))
+    }
+    for i in 0..lighting.points.len() {
+        let pt = lighting.points[i]
+        let p_path = "$path/points/$i"
+        check_finite(pt.x, "$p_path/x")?
+        check_finite(pt.y, "$p_path/y")?
+        check_color(pt.color, "$p_path/color")?
+        check_range(pt.intensity, 0.0, 4.0, "$p_path/intensity")?
+        check_positive(pt.radius, "$p_path/radius")?
+        check_range(pt.falloff, 0.5, 4.0, "$p_path/falloff")?
+    }
+}
+
+priv fn validate_background_2d(
+    bg: game2d.types.Background2D,
+    asset_kinds: Map<str, game2d.types.AssetKind2D>,
+    path: str,
+) fails { game2d.types.GameError } {
+    if bg.id.len() == 0 {
+        fail game2d.types.GameError.validation("invalid background id", .Some("$path/id"))
+    }
+    if bg.asset_id.len() > 0 {
+        match asset_kinds.get_cloned(bg.asset_id) {
+            .Some(k) => {
+                if k != .Image {
+                    fail game2d.types.GameError.validation("2D visual requires an image asset", .Some("/assets"))
+                }
+            }
+            .None => fail game2d.types.GameError.validation("2D visual requires an image asset", .Some("/assets"))
+        }
+    }
+    check_positive(bg.width, "$path/width")?
+    check_positive(bg.height, "$path/height")?
+    check_finite(bg.origin.x, "$path/origin/x")?
+    check_finite(bg.origin.y, "$path/origin/y")?
+    check_range(bg.parallax.x, 0.0, 1.0, "$path/parallax/x")?
+    check_range(bg.parallax.y, 0.0, 1.0, "$path/parallax/y")?
+    check_finite(bg.scroll_rate.x, "$path/scroll_rate/x")?
+    check_finite(bg.scroll_rate.y, "$path/scroll_rate/y")?
+    check_color(bg.tint, "$path/tint")?
+    if bg.frame is .Some(fr) {
+        validate_sprite_frame(fr, "$path/frame")?
+    }
+}
+
+priv fn validate_gameplay(g: game2d.types.Gameplay, path: str) fails { game2d.types.GameError } {
+    check_range(g.health, 0.0, 1000000.0, "$path/health")?
+    check_range(g.score_value, -1000000.0, 1000000.0, "$path/score_value")?
+    if g.lifetime_ticks is .Some(lt) {
+        if lt < 1 || lt > 1000000 {
+            fail game2d.types.GameError.validation("lifetime_ticks out of range", .Some("$path/lifetime_ticks"))
+        }
+    }
+}
+
+priv fn validate_props_keys(props: Map<str, game2d.types.PropValue>, path: str) fails { game2d.types.GameError } {
+    let keys = props.keys()
+    for k in keys {
+        if k.len() > 128 {
+            fail game2d.types.GameError.validation("prop key exceeds 128 bytes", .Some(path.clone()))
+        }
+    }
+}
+
+priv fn validate_behaviors(behaviors: [game2d.types.BehaviorBinding], path: str) fails { game2d.types.GameError } {
+    if behaviors.len() > MAX_BEHAVIORS_PER_ENTITY {
+        fail game2d.types.GameError.validation("too many behaviors", .Some(path.clone()))
+    }
+    let seen: Set<str> = Set.new()
+    for i in 0..behaviors.len() {
+        let b = behaviors[i]
+        let b_path = "$path/$i"
+        if !is_valid_game_id(b.id) {
+            fail game2d.types.GameError.validation("invalid behavior id: ${b.id}", .Some("$b_path/id"))
+        }
+        if seen.contains(b.id) {
+            fail game2d.types.GameError.validation("duplicate id: ${b.id}", .Some("$b_path/id"))
+        }
+        let _ = seen.insert(b.id.clone())
+        if !is_valid_game_id(b.behavior_id) {
+            fail game2d.types.GameError.validation("invalid behavior_id: ${b.behavior_id}", .Some("$b_path/behavior_id"))
+        }
+        validate_props_keys(b.props, "$b_path/props")?
+        if b.max_commands < 1u32 || b.max_commands > 1024u32 {
+            fail game2d.types.GameError.validation("max_commands out of range", .Some("$b_path/max_commands"))
+        }
+        if b.max_timers > 128u32 {
+            fail game2d.types.GameError.validation("max_timers out of range", .Some("$b_path/max_timers"))
+        }
+    }
+}
+
+priv fn validate_input_actions(actions: [game2d.types.InputAction]) fails { game2d.types.GameError } {
+    if actions.len() > MAX_INPUT_ACTIONS {
+        fail game2d.types.GameError.validation("too many input actions", .Some("/input_actions"))
+    }
+    let seen: Set<str> = Set.new()
+    for i in 0..actions.len() {
+        let a = actions[i]
+        let a_path = "/input_actions/$i"
+        if !is_valid_game_id(a.id) {
+            fail game2d.types.GameError.validation("invalid input action id", .Some("$a_path/id"))
+        }
+        if seen.contains(a.id) {
+            fail game2d.types.GameError.validation("duplicate id: ${a.id}", .Some("$a_path/id"))
+        }
+        let _ = seen.insert(a.id.clone())
+        if a.bindings.len() > 32 {
+            fail game2d.types.GameError.validation("too many input bindings", .Some("$a_path/bindings"))
+        }
+        for bind in a.bindings {
+            if bind.len() == 0 || bind.len() > 128 {
+                fail game2d.types.GameError.validation("invalid input binding", .Some("$a_path/bindings"))
+            }
+        }
+    }
+}
+
+priv fn validate_hud_bounds(b: game2d.types.HudBounds, path: str) fails { game2d.types.GameError } {
+    check_range(b.x, 0.0, 1.0, "$path/x")?
+    check_range(b.y, 0.0, 1.0, "$path/y")?
+    check_range(b.width, 0.0, 1.0, "$path/width")?
+    check_range(b.height, 0.0, 1.0, "$path/height")?
+}
+
+priv fn validate_hud_widgets(hud: [game2d.types.HudWidget]) fails { game2d.types.GameError } {
+    if hud.len() > MAX_HUD_WIDGETS {
+        fail game2d.types.GameError.validation("too many HUD widgets", .Some("/hud"))
+    }
+    for i in 0..hud.len() {
+        let h_path = "/hud/$i"
+        match hud[i] {
+            .Panel { id, bounds, color, border_color } => {
+                if !is_valid_game_id(id) {
+                    fail game2d.types.GameError.validation("invalid HUD widget id", .Some("$h_path/id"))
+                }
+                validate_hud_bounds(bounds, "$h_path/bounds")?
+                check_color(color, "$h_path/color")?
+                if border_color is .Some(bc) { check_color(bc, "$h_path/border_color")? }
+            }
+            .Text { id, bounds, text, color } => {
+                if !is_valid_game_id(id) {
+                    fail game2d.types.GameError.validation("invalid HUD widget id", .Some("$h_path/id"))
+                }
+                validate_hud_bounds(bounds, "$h_path/bounds")?
+                if text.len() > 4096 {
+                    fail game2d.types.GameError.validation("HUD text too long", .Some("$h_path/text"))
+                }
+                check_color(color, "$h_path/color")?
+            }
+            .Bar { id, bounds, value, max, fill_color, bg_color } => {
+                if !is_valid_game_id(id) {
+                    fail game2d.types.GameError.validation("invalid HUD widget id", .Some("$h_path/id"))
+                }
+                validate_hud_bounds(bounds, "$h_path/bounds")?
+                check_range(value, 0.0, 1000000000.0, "$h_path/value")?
+                check_positive(max, "$h_path/max")?
+                check_color(fill_color, "$h_path/fill_color")?
+                check_color(bg_color, "$h_path/bg_color")?
+            }
+            .Button { id, bounds, text, action } => {
+                if !is_valid_game_id(id) {
+                    fail game2d.types.GameError.validation("invalid HUD widget id", .Some("$h_path/id"))
+                }
+                validate_hud_bounds(bounds, "$h_path/bounds")?
+                if text.len() > 256 {
+                    fail game2d.types.GameError.validation("HUD button text too long", .Some("$h_path/text"))
+                }
+                if !is_valid_game_id(action) {
+                    fail game2d.types.GameError.validation("invalid HUD button action", .Some("$h_path/action"))
+                }
+            }
+        }
+    }
+}
+
+priv fn validate_assets_2d(assets: [game2d.types.Asset2D]) -> Map<str, game2d.types.AssetKind2D> fails { game2d.types.GameError } {
+    if assets.len() > MAX_ASSETS {
+        fail game2d.types.GameError.validation("too many assets", .Some("/assets"))
+    }
+    let kinds: Map<str, game2d.types.AssetKind2D> = Map.new()
+    for i in 0..assets.len() {
+        let a = assets[i]
+        let a_path = "/assets/$i"
+        if !is_valid_game_id(a.id) {
+            fail game2d.types.GameError.validation("invalid asset id", .Some("$a_path/id"))
+        }
+        if kinds.contains(a.id) {
+            fail game2d.types.GameError.validation("duplicate id: ${a.id}", .Some("$a_path/id"))
+        }
+        if !is_valid_sha256_or_empty(a.digest) {
+            fail game2d.types.GameError.validation("invalid asset digest", .Some("$a_path/digest"))
+        }
+        validate_asset_path(a.path)?
+        if a.size > 2147483647 {
+            fail game2d.types.GameError.validation("asset size out of range", .Some("$a_path/size"))
+        }
+        if a.pivot is .Some(pv) {
+            check_range(pv.x, 0.0, 1.0, "$a_path/pivot/x")?
+            check_range(pv.y, 0.0, 1.0, "$a_path/pivot/y")?
+        }
+        if a.trim is .Some(tr) {
+            if tr.source_width == 0 || tr.source_height == 0 {
+                fail game2d.types.GameError.validation("invalid asset trim", .Some("$a_path/trim"))
+            }
+        }
+        kinds.insert(a.id.clone(), a.kind)
+    }
+    kinds
+}
+
+priv fn is_transformed_2d(t: game2d.types.Transform2D) -> bool {
+    t.rotation != 0.0 || t.scale_x != 1.0 || t.scale_y != 1.0
+}
+
+priv fn is_moving_2d(e: game2d.types.Entity2D) -> bool {
+    match e.body2d {
+        .Some(b) => b.body_type == .Kinematic || b.velocity.x != 0.0 || b.velocity.y != 0.0
+        .None => false
+    }
+}
+
+/// Iterative 3-color DFS cycle detector on a directed adjacency list (`0=unvisited, 1=visiting, 2=done`).
+priv fn check_acyclic(edges: Map<str, Vec<str>>, label: str) fails { game2d.types.GameError } {
+    let color: Map<str, u8> = Map.new()
+    let keys = edges.keys()
+    for start in keys {
+        if color.get_cloned(start) == .Some(2u8) {
+            continue
+        }
+        let stack: Vec<(str, bool)> = [(start.clone(), false)]
+        while stack.len() > 0 {
+            let pair = try { stack.pop()? } catch { NotFound => break }
+            let (node, leaving) = pair
+            if leaving {
+                color.insert(node.clone(), 2u8)
+                continue
+            }
+            let c = color.get_cloned(node)
+            if c == .Some(1u8) {
+                fail game2d.types.GameError.validation("$label cycle at $node", .None)
+            }
+            if c == .Some(2u8) {
+                continue
+            }
+            color.insert(node.clone(), 1u8)
+            stack.push((node.clone(), true))
+            if edges.get_view(node) is .Some(nexts) {
+                for nxt in nexts {
+                    stack.push((nxt.clone(), false))
+                }
+            }
+        }
+    }
+}
+
+priv fn validate_entity_2d_components(
+    entity: game2d.types.Entity2D,
+    asset_kinds: Map<str, game2d.types.AssetKind2D>,
+    entity_path: str,
+) fails { game2d.types.GameError } {
+    let t = entity.transform
+    check_finite(t.x, "$entity_path/transform/x")?
+    check_finite(t.y, "$entity_path/transform/y")?
+    check_finite(t.rotation, "$entity_path/transform/rotation")?
+    check_positive(t.scale_x, "$entity_path/transform/scale_x")?
+    check_positive(t.scale_y, "$entity_path/transform/scale_y")?
+    if std.f64.abs(t.x) > 1000000.0 || std.f64.abs(t.y) > 1000000.0 {
+        fail game2d.types.GameError.validation("physics coordinate exceeds supported range", .Some("$entity_path/transform"))
+    }
+
+    if entity.body2d is .Some(b) {
+        check_finite(b.velocity.x, "$entity_path/body2d/velocity/x")?
+        check_finite(b.velocity.y, "$entity_path/body2d/velocity/y")?
+        check_finite(b.gravity_scale, "$entity_path/body2d/gravity_scale")?
+    }
+    if entity.collider2d is .Some(c) {
+        check_positive(c.width, "$entity_path/collider2d/width")?
+        check_positive(c.height, "$entity_path/collider2d/height")?
+    }
+    if entity.sprite is .Some(sp) {
+        check_positive(sp.width, "$entity_path/sprite/width")?
+        check_positive(sp.height, "$entity_path/sprite/height")?
+        check_color(sp.tint, "$entity_path/sprite/tint")?
+        check_range(sp.opacity, 0.0, 1.0, "$entity_path/sprite/opacity")?
+        if sp.frame is .Some(fr) {
+            validate_sprite_frame(fr, "$entity_path/sprite/frame")?
+        }
+        if sp.asset_id.len() > 0 {
+            match asset_kinds.get_cloned(sp.asset_id) {
+                .Some(k) => {
+                    if k != .Image {
+                        fail game2d.types.GameError.validation("2D visual requires an image asset", .Some("$entity_path/sprite/asset_id"))
+                    }
+                }
+                .None => fail game2d.types.GameError.validation("2D visual requires an image asset", .Some("$entity_path/sprite/asset_id"))
+            }
+        }
+    }
+    if entity.animator is .Some(anim) {
+        let a_path = "$entity_path/animator"
+        if anim.frames.len() == 0 {
+            fail game2d.types.GameError.validation("animator requires at least one frame", .Some("$a_path/frames"))
+        }
+        for fr in anim.frames {
+            validate_sprite_frame(fr, "$a_path/frames")?
+        }
+        if anim.ticks_per_frame == 0 {
+            fail game2d.types.GameError.validation("animator ticks_per_frame must be positive", .Some("$a_path/ticks_per_frame"))
+        }
+        let clip_entries = anim.clips.entries()
+        for pair in clip_entries {
+            let (clip_name, clip) = pair
+            if clip_name.len() == 0 || clip.frames.len() == 0 || clip.ticks_per_frame == 0 {
+                fail game2d.types.GameError.validation("invalid 2D animator clip", .Some("$a_path/clips"))
+            }
+            for fr in clip.frames {
+                validate_sprite_frame(fr, "$a_path/clips")?
+            }
+        }
+    }
+    if entity.tilemap is .Some(tm) {
+        let t_path = "$entity_path/tilemap"
+        if tm.asset_id.len() > 0 {
+            match asset_kinds.get_cloned(tm.asset_id) {
+                .Some(k) => {
+                    if k != .Image {
+                        fail game2d.types.GameError.validation("2D visual requires an image asset", .Some("$t_path/asset_id"))
+                    }
+                }
+                .None => fail game2d.types.GameError.validation("2D visual requires an image asset", .Some("$t_path/asset_id"))
+            }
+        }
+        for tile in tm.tiles {
+            check_finite(tile.x, "$t_path/tiles")?
+            check_finite(tile.y, "$t_path/tiles")?
+            check_positive(tile.width, "$t_path/tiles")?
+            check_positive(tile.height, "$t_path/tiles")?
+            if tile.frame is .Some(fr) {
+                validate_sprite_frame(fr, "$t_path/tiles")?
+            }
+            if tile.tint is .Some(tc) {
+                check_color(tc, "$t_path/tiles")?
+            }
+        }
+    }
+    if entity.camera2d is .Some(cam) {
+        validate_camera_2d(cam, "$entity_path/camera2d")?
+    }
+    if entity.light2d is .Some(lt) {
+        let l_path = "$entity_path/light2d"
+        check_finite(lt.offset.x, "$l_path/offset/x")?
+        check_finite(lt.offset.y, "$l_path/offset/y")?
+        check_color(lt.color, "$l_path/color")?
+        check_range(lt.intensity, 0.0, 4.0, "$l_path/intensity")?
+        check_positive(lt.radius, "$l_path/radius")?
+        check_range(lt.falloff, 0.5, 4.0, "$l_path/falloff")?
+    }
+    if entity.gameplay is .Some(gp) {
+        validate_gameplay(gp, "$entity_path/gameplay")?
+    }
+}
+
+priv fn validate_physics_2d(
+    entities: [game2d.types.Entity2D],
+    ids: Map<str, u64>,
+    path: str,
+) fails { game2d.types.GameError } {
+    let n = entities.len()
+    let visited = Vec.filled<bool>(n, false)
+    let blocked = Vec.filled<bool>(n, false)
+    let moving = Vec.filled<bool>(n, false)
+
+    for start_idx in 0..n {
+        if visited[start_idx] {
+            continue
+        }
+        let chain: Vec<u64> = []
+        let cursor = start_idx
+        while !visited[cursor] {
+            chain.push(cursor)
+            let ent = entities[cursor]
+            match ent.parent_id {
+                .Some(pid) => {
+                    match ids.get_cloned(pid) {
+                        .Some(pidx) => { cursor = pidx }
+                        .None => break
+                    }
+                }
+                .None => break
+            }
+        }
+        let anc_blocked = if visited[cursor] { blocked[cursor] } else { false }
+        let anc_moving = if visited[cursor] { moving[cursor] } else { false }
+
+        let k = chain.len()
+        while k > 0 {
+            k = k - 1
+            let idx = chain[k]
+            let ent = entities[idx]
+            let transformed = is_transformed_2d(ent.transform)
+            let spatial = (ent.body2d is .Some(_)) || (ent.collider2d is .Some(_)) || (ent.tilemap is .Some(_))
+            if spatial && anc_moving {
+                fail game2d.types.GameError.validation("2D physics ancestors must be fixed", .Some(path.clone()))
+            }
+            if spatial && (anc_blocked || transformed) {
+                fail game2d.types.GameError.validation("2D physics cannot be rotated or scaled", .Some(path.clone()))
+            }
+            if ((ent.collider2d is .Some(_)) || (ent.tilemap is .Some(_)) || (ent.camera2d is .Some(_)))
+                && (anc_blocked || transformed) {
+                fail game2d.types.GameError.validation("2D collider, tilemap or camera cannot be rotated or scaled", .Some(path.clone()))
+            }
+            anc_blocked = anc_blocked || transformed
+            anc_moving = anc_moving || is_moving_2d(ent)
+            visited[idx] = true
+            blocked[idx] = anc_blocked
+            moving[idx] = anc_moving
+        }
+    }
+}
+
+priv fn apply_override(entity: game2d.types.Entity2D, ov: game2d.types.PrefabOverride2D) -> game2d.types.Entity2D {
+    let out = entity.clone()
+    if ov.name is .Some(n) { out.name = n.clone() }
+    if ov.transform is .Some(t) { out.transform = t }
+    if ov.props is .Some(p) {
+        p.for_each { k, v =>
+            out.props.insert(k.clone(), v.clone())
+        }
+    }
+    if ov.behaviors is .Some(bs) { out.behaviors = bs.clone() }
+    if ov.asset_ids is .Some(aids) { out.asset_ids = aids.clone() }
+    out
+}
+
+priv fn validate_entities_2d(
+    entities: [game2d.types.Entity2D],
+    prefab_ids: Set<str>,
+    asset_kinds: Map<str, game2d.types.AssetKind2D>,
+    path: str,
+) fails { game2d.types.GameError } {
+    let ids: Map<str, u64> = Map.new()
+    for i in 0..entities.len() {
+        let id = entities[i].id
+        if !is_valid_game_id(id) {
+            fail game2d.types.GameError.validation("invalid entity id: $id", .Some("$path/$i/id"))
+        }
+        if ids.contains(id) {
+            fail game2d.types.GameError.validation("duplicate id: $id", .Some("$path/$i/id"))
+        }
+        ids.insert(id.clone(), i)
+    }
+
+    let parents: Map<str, Vec<str>> = Map.new()
+    for i in 0..entities.len() {
+        let ent = entities[i]
+        let e_path = "$path/$i"
+        if ent.name.len() > 256 {
+            fail game2d.types.GameError.validation("entity name exceeds limit", .Some("$e_path/name"))
+        }
+        if ent.parent_id is .Some(pid) {
+            if !is_valid_game_id(pid) || !ids.contains(pid) {
+                fail game2d.types.GameError.validation("parent does not exist: $pid", .Some("$e_path/parent_id"))
+            }
+            parents.insert(ent.id.clone(), [pid.clone()])
+        }
+        if ent.prefab_id is .Some(pfid) {
+            if !is_valid_game_id(pfid) || !prefab_ids.contains(pfid) {
+                fail game2d.types.GameError.validation("prefab does not exist: $pfid", .Some("$e_path/prefab_id"))
+            }
+        }
+        if ent.prefab_overrides.len() > MAX_PREFAB_OVERRIDES {
+            fail game2d.types.GameError.validation("too many prefab overrides", .Some("$e_path/prefab_overrides"))
+        }
+        validate_props_keys(ent.props, "$e_path/props")?
+        validate_behaviors(ent.behaviors.view_of(), "$e_path/behaviors")?
+        if ent.asset_ids.len() > MAX_ASSET_REFS_PER_ENTITY {
+            fail game2d.types.GameError.validation("too many asset references", .Some("$e_path/asset_ids"))
+        }
+        for aid in ent.asset_ids {
+            if !is_valid_game_id(aid) || !asset_kinds.contains(aid) {
+                fail game2d.types.GameError.validation("asset does not exist: $aid", .Some("$e_path/asset_ids"))
+            }
+        }
+        validate_entity_2d_components(ent, asset_kinds, e_path)?
+    }
+
+    check_acyclic(parents, "entity hierarchy")?
+    validate_physics_2d(entities, ids, path)?
+}
+
+priv fn validate_overrides_for_entities(
+    doc: Document2D,
+    entities: [game2d.types.Entity2D],
+    prefab_index: Map<str, u64>,
+    prefab_ids: Set<str>,
+    asset_kinds: Map<str, game2d.types.AssetKind2D>,
+    path: str,
+) fails { game2d.types.GameError } {
+    for ent in entities {
+        if ent.prefab_overrides.len() == 0 {
+            continue
+        }
+        let pfid = match ent.prefab_id {
+            .Some(id) => id
+            .None => fail game2d.types.GameError.validation("overrides require a prefab instance", .Some(path.clone()))
+        }
+        let pidx = match prefab_index.get_cloned(pfid) {
+            .Some(idx) => idx
+            .None => fail game2d.types.GameError.validation("prefab does not exist: $pfid", .Some(path.clone()))
+        }
+        let template_entities = doc.prefabs[pidx].entities
+        let template_map: Map<str, u64> = Map.new()
+        for j in 0..template_entities.len() {
+            template_map.insert(template_entities[j].id.clone(), j)
+        }
+        let seen_targets: Set<str> = Set.new()
+        for ov in ent.prefab_overrides {
+            if !is_valid_game_id(ov.entity_id) || !template_map.contains(ov.entity_id) {
+                fail game2d.types.GameError.validation("override target does not exist: ${ov.entity_id}", .Some(path.clone()))
+            }
+            if seen_targets.contains(ov.entity_id) {
+                fail game2d.types.GameError.validation("duplicate override target: ${ov.entity_id}", .Some(path.clone()))
+            }
+            let _ = seen_targets.insert(ov.entity_id.clone())
+            let tidx = match template_map.get_cloned(ov.entity_id) {
+                .Some(idx) => idx
+                .None => fail game2d.types.GameError.validation("override target does not exist", .Some(path.clone()))
+            }
+            let candidate = apply_override(template_entities[tidx], ov)
+            candidate.parent_id = .None
+            candidate.prefab_overrides = []
+            let single: Vec<game2d.types.Entity2D> = [move candidate]
+            validate_entities_2d(single.view_of(), prefab_ids, asset_kinds, path)?
+        }
+    }
+}
+
+/// Checks whether a scene with `scene_id` exists in `doc`.
+pub fn scene_exists(doc: Document2D, scene_id: str) -> bool {
+    for s in doc.scenes {
+        if s.id == scene_id {
+            return true
+        }
+    }
+    false
+}
+
+/// Finds and clones a scene by ID.
+pub fn find_scene(doc: Document2D, scene_id: str) -> Option<Scene2D> {
+    for s in doc.scenes {
+        if s.id == scene_id {
+            return .Some(s.clone())
+        }
+    }
+    .None
+}
+
+/// Expands all prefab instances in `scene_id` via iterative DFS, preserving authored order and rejecting cycles.
+pub fn resolve_prefabs(doc: Document2D, scene_id: str) -> Vec<game2d.types.Entity2D> fails { game2d.types.GameError } {
+    let selected_idx: Option<u64> = .None
+    for i in 0..doc.scenes.len() {
+        if doc.scenes[i].id == scene_id {
+            selected_idx = .Some(i)
+            break
+        }
+    }
+    let sidx = match selected_idx {
+        .Some(i) => i
+        .None => fail game2d.types.GameError.validation("scene does not exist: $scene_id", .Some("/scenes"))
+    }
+
+    let prefab_index: Map<str, u64> = Map.new()
+    let dependencies: Map<str, Vec<str>> = Map.new()
+    for i in 0..doc.prefabs.len() {
+        let pf = doc.prefabs[i]
+        prefab_index.insert(pf.id.clone(), i)
+        let deps: Vec<str> = []
+        for e in pf.entities {
+            if e.prefab_id is .Some(ref_id) {
+                deps.push(ref_id.clone())
+            }
+        }
+        dependencies.insert(pf.id.clone(), move deps)
+    }
+    check_acyclic(dependencies, "prefab dependency")?
+
+    let scene = doc.scenes[sidx]
+    let result: Vec<game2d.types.Entity2D> = Vec.with_capacity(scene.entities.len())
+    let pending: Vec<(game2d.types.Entity2D, u64)> = Vec.with_capacity(scene.entities.len())
+    let ids: Set<str> = Set.new()
+    let bytes: u64 = 0
+    let pending_bytes: u64 = 0
+
+    let ri = scene.entities.len()
+    while ri > 0 {
+        ri = ri - 1
+        let child = scene.entities[ri].clone()
+        let sz = estimate_entity_bytes(child)
+        if sz > MAX_EXPANSION_BYTES - pending_bytes {
+            fail game2d.types.GameError.resource_limit("prefab expansion work exceeds 16 MiB budget")
+        }
+        pending_bytes = pending_bytes + sz
+        pending.push((move child, sz))
+    }
+
+    while pending.len() > 0 {
+        let item = try { pending.pop()? } catch { NotFound => break }
+        let (entity, item_bytes) = item
+        pending_bytes = pending_bytes - item_bytes
+
+        if result.len() >= MAX_ENTITIES_2D {
+            fail game2d.types.GameError.resource_limit("expanded scene exceeds entity budget")
+        }
+        let id = entity.id.clone()
+        if ids.contains(id) {
+            fail game2d.types.GameError.validation("expanded prefab identity collision: $id", .None)
+        }
+        let _ = ids.insert(id.clone())
+
+        if entity.prefab_id is .Some(pfid) {
+            let pidx = match prefab_index.get_cloned(pfid) {
+                .Some(idx) => idx
+                .None => fail game2d.types.GameError.validation("prefab does not exist: $pfid", .None)
+            }
+            let prefab = doc.prefabs[pidx]
+            let ov_map: Map<str, u64> = Map.new()
+            for oi in 0..entity.prefab_overrides.len() {
+                ov_map.insert(entity.prefab_overrides[oi].entity_id.clone(), oi)
+            }
+            if prefab.entities.len() > MAX_ENTITIES_2D - result.len() - pending.len() - 1 {
+                fail game2d.types.GameError.resource_limit("expanded scene exceeds entity budget")
+            }
+            let pi = prefab.entities.len()
+            while pi > 0 {
+                pi = pi - 1
+                let tmpl = prefab.entities[pi]
+                let child = match ov_map.get_cloned(tmpl.id) {
+                    .Some(oi) => apply_override(tmpl, entity.prefab_overrides[oi])
+                    .None => tmpl.clone()
+                }
+                let child_id = "$id:${child.id}"
+                let child_parent = match child.parent_id {
+                    .Some(cpid) => "$id:$cpid"
+                    .None => id.clone()
+                }
+                child.id = move child_id
+                child.parent_id = .Some(move child_parent)
+                let sz = estimate_entity_bytes(child)
+                if sz > MAX_EXPANSION_BYTES - pending_bytes {
+                    fail game2d.types.GameError.resource_limit("prefab expansion work exceeds 16 MiB budget")
+                }
+                pending_bytes = pending_bytes + sz
+                pending.push((move child, sz))
+            }
+            entity.prefab_id = .None
+            entity.prefab_overrides = []
+        }
+
+        let entity_bytes = estimate_entity_bytes(entity)
+        if entity_bytes > MAX_EXPANSION_BYTES - bytes {
+            fail game2d.types.GameError.resource_limit("expanded scene exceeds 16 MiB budget")
+        }
+        bytes = bytes + entity_bytes
+        result.push(move entity)
+    }
+
+    result
+}
+
+/// Expands all prefabs in `scene_id` and wraps them as `RuntimeEntity2D` entries.
+pub fn resolve_prefabs_runtime(doc: Document2D, scene_id: str) -> Vec<game2d.types.RuntimeEntity2D> fails { game2d.types.GameError } {
+    let expanded = resolve_prefabs(doc, scene_id)?
+    let out: Vec<game2d.types.RuntimeEntity2D> = Vec.with_capacity(expanded.len())
+    for e in move expanded {
+        out.push(game2d.types.RuntimeEntity2D { authored: move e })
+    }
+    out
+}
+
+/// Validates a full 2D document including schemas, asset paths, prefab acyclicity, physics constraints, and expansion proofs.
+pub fn validate_document(doc: Document2D) -> Document2D fails { game2d.types.GameError } {
+    let _ = validate_document_with_size(doc)?
+    doc.clone()
+}
+
+pub fn validate_document_with_size(doc: Document2D) -> u64 fails { game2d.types.GameError } {
+    if doc.schema_version != DOCUMENT_SCHEMA_VERSION {
+        fail game2d.types.GameError.validation("unexpected schema version", .Some("/schema_version"))
+    }
+    if !is_valid_game_id(doc.id) {
+        fail game2d.types.GameError.validation("invalid document id", .Some("/id"))
+    }
+    if doc.title.len() == 0 || doc.title.len() > 256 {
+        fail game2d.types.GameError.validation("invalid document title", .Some("/title"))
+    }
+    if doc.revision > MAX_SAFE_REVISION {
+        fail game2d.types.GameError.validation("revision out of range", .Some("/revision"))
+    }
+    if !is_valid_game_id(doc.initial_scene_id) {
+        fail game2d.types.GameError.validation("invalid initial_scene_id", .Some("/initial_scene_id"))
+    }
+    check_finite(doc.gravity.x, "/gravity/x")?
+    check_finite(doc.gravity.y, "/gravity/y")?
+    if doc.health_entity_id is .Some(hid) {
+        if !is_valid_game_id(hid) {
+            fail game2d.types.GameError.validation("invalid health_entity_id", .Some("/health_entity_id"))
+        }
+    }
+    if doc.scenes.len() == 0 || doc.scenes.len() > MAX_SCENES {
+        fail game2d.types.GameError.validation("invalid scenes count", .Some("/scenes"))
+    }
+    if doc.prefabs.len() > MAX_PREFABS {
+        fail game2d.types.GameError.validation("too many prefabs", .Some("/prefabs"))
+    }
+    if doc.backgrounds.len() > MAX_BACKGROUNDS {
+        fail game2d.types.GameError.validation("too many backgrounds", .Some("/backgrounds"))
+    }
+
+    for i in 0..doc.scenes.len() {
+        if doc.scenes[i].entities.len() > MAX_ENTITIES_2D {
+            fail game2d.types.GameError.resource_limit("2D entity capacity exceeded")
+        }
+    }
+
+    let approx_bytes = estimate_document_bytes(doc)
+    if approx_bytes > MAX_DOCUMENT_BYTES {
+        fail game2d.types.GameError.resource_limit("normalized document exceeds 4 MiB budget")
+    }
+
+    let scene_ids: Set<str> = Set.new()
+    for i in 0..doc.scenes.len() {
+        let s = doc.scenes[i]
+        let s_path = "/scenes/$i"
+        if !is_valid_game_id(s.id) {
+            fail game2d.types.GameError.validation("invalid scene id", .Some("$s_path/id"))
+        }
+        if scene_ids.contains(s.id) {
+            fail game2d.types.GameError.validation("duplicate id: ${s.id}", .Some("$s_path/id"))
+        }
+        let _ = scene_ids.insert(s.id.clone())
+        if s.name.len() > 256 {
+            fail game2d.types.GameError.validation("scene name exceeds limit", .Some("$s_path/name"))
+        }
+        if s.gravity is .Some(g) {
+            check_finite(g.x, "$s_path/gravity/x")?
+            check_finite(g.y, "$s_path/gravity/y")?
+        }
+        if s.lighting is .Some(l) {
+            validate_lighting_2d(l, "$s_path/lighting")?
+        }
+        if s.backgrounds is .Some(bgs) {
+            if bgs.len() > MAX_BACKGROUNDS {
+                fail game2d.types.GameError.validation("too many scene backgrounds", .Some("$s_path/backgrounds"))
+            }
+        }
+    }
+
+    let prefab_index: Map<str, u64> = Map.new()
+    let prefab_ids: Set<str> = Set.new()
+    for i in 0..doc.prefabs.len() {
+        let pf = doc.prefabs[i]
+        let p_path = "/prefabs/$i"
+        if !is_valid_game_id(pf.id) {
+            fail game2d.types.GameError.validation("invalid prefab id", .Some("$p_path/id"))
+        }
+        if prefab_ids.contains(pf.id) {
+            fail game2d.types.GameError.validation("duplicate id: ${pf.id}", .Some("$p_path/id"))
+        }
+        let _ = prefab_ids.insert(pf.id.clone())
+        prefab_index.insert(pf.id.clone(), i)
+        if pf.name.len() > 256 {
+            fail game2d.types.GameError.validation("prefab name exceeds limit", .Some("$p_path/name"))
+        }
+        if pf.entities.len() == 0 || pf.entities.len() > MAX_PREFAB_ENTITIES {
+            fail game2d.types.GameError.validation("invalid prefab entities count", .Some("$p_path/entities"))
+        }
+    }
+
+    let asset_kinds = validate_assets_2d(doc.assets.view_of())?
+    validate_input_actions(doc.input_actions.view_of())?
+    validate_hud_widgets(doc.hud.view_of())?
+
+    if doc.camera2d is .Some(cam) {
+        validate_camera_2d(cam, "/camera2d")?
+    }
+    if doc.lighting is .Some(l) {
+        validate_lighting_2d(l, "/lighting")?
+    }
+    if !scene_ids.contains(doc.initial_scene_id) {
+        fail game2d.types.GameError.validation("initial scene does not exist", .Some("/initial_scene_id"))
+    }
+
+    let dependencies: Map<str, Vec<str>> = Map.new()
+    for i in 0..doc.prefabs.len() {
+        let pf = doc.prefabs[i]
+        validate_entities_2d(pf.entities.view_of(), prefab_ids, asset_kinds, "/prefabs/$i/entities")?
+        let deps: Vec<str> = []
+        for e in pf.entities {
+            if e.prefab_id is .Some(ref_id) {
+                deps.push(ref_id.clone())
+            }
+        }
+        dependencies.insert(pf.id.clone(), move deps)
+    }
+    check_acyclic(dependencies, "prefab dependency")?
+
+    for pf in doc.prefabs {
+        validate_overrides_for_entities(doc, pf.entities.view_of(), prefab_index, prefab_ids, asset_kinds, "/prefabs")?
+    }
+    for s in doc.scenes {
+        validate_overrides_for_entities(doc, s.entities.view_of(), prefab_index, prefab_ids, asset_kinds, "/scenes")?
+    }
+    for i in 0..doc.scenes.len() {
+        validate_entities_2d(doc.scenes[i].entities.view_of(), prefab_ids, asset_kinds, "/scenes/$i/entities")?
+    }
+
+    for i in 0..doc.backgrounds.len() {
+        validate_background_2d(doc.backgrounds[i], asset_kinds, "/backgrounds/$i")?
+    }
+    for si in 0..doc.scenes.len() {
+        if doc.scenes[si].backgrounds is .Some(bgs) {
+            for bi in 0..bgs.len() {
+                validate_background_2d(bgs[bi], asset_kinds, "/scenes/$si/backgrounds/$bi")?
+            }
+        }
+    }
+
+    let health_target_found = match doc.health_entity_id {
+        .Some(_) => false
+        .None => true
+    }
+
+    for scene in doc.scenes {
+        let expanded = resolve_prefabs(doc, scene.id)?
+        if expanded.len() > MAX_ENTITIES_2D {
+            fail game2d.types.GameError.resource_limit("2D entity capacity exceeded")
+        }
+        let ids: Map<str, u64> = Map.new()
+        for i in 0..expanded.len() {
+            let eid = expanded[i].id
+            if ids.contains(eid) {
+                fail game2d.types.GameError.validation("duplicate id: $eid", .Some("/scenes/expanded/$i/id"))
+            }
+            ids.insert(eid.clone(), i)
+            if doc.health_entity_id is .Some(ht) {
+                if eid == ht {
+                    health_target_found = true
+                }
+            }
+        }
+        validate_physics_2d(expanded.view_of(), ids, "/scenes/expanded")?
+    }
+
+    if !health_target_found {
+        fail game2d.types.GameError.validation("health entity does not exist", .Some("/health_entity_id"))
+    }
+
+    approx_bytes
+}
+
+priv fn chain_contains(chain: [str], target: str) -> bool {
+    for item in chain {
+        if item == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Validates and expands a runtime `spawn` entity (including nested prefabs, overrides, parent checks, and budgets).
+pub fn validate_and_expand_spawn(
+    doc: Document2D,
+    live_entities: [game2d.types.Entity2D],
+    spawn_entity: game2d.types.Entity2D,
+) -> Vec<game2d.types.Entity2D> fails { game2d.types.GameError } {
+    if !is_valid_game_id(spawn_entity.id) {
+        fail game2d.types.GameError.validation("invalid entity id: ${spawn_entity.id}", .Some("/spawn/id"))
+    }
+    if spawn_entity.name.len() > 256 {
+        fail game2d.types.GameError.validation("entity name exceeds limit", .Some("/spawn/name"))
+    }
+    if spawn_entity.parent_id is .Some(pid) {
+        if !is_valid_game_id(pid) {
+            fail game2d.types.GameError.validation("invalid parent id: $pid", .Some("/spawn/parent_id"))
+        }
+    }
+    if spawn_entity.prefab_id is .Some(pfid) {
+        if !is_valid_game_id(pfid) {
+            fail game2d.types.GameError.validation("invalid prefab id: $pfid", .Some("/spawn/prefab_id"))
+        }
+    }
+    if spawn_entity.prefab_overrides.len() > 0 && !(spawn_entity.prefab_id is .Some(_)) {
+        fail game2d.types.GameError.validation("overrides require a prefab instance", .Some("/spawn/prefab_overrides"))
+    }
+
+    let prefab_index: Map<str, u64> = Map.new()
+    for i in 0..doc.prefabs.len() {
+        prefab_index.insert(doc.prefabs[i].id.clone(), i)
+    }
+
+    let asset_kinds: Map<str, game2d.types.AssetKind2D> = Map.new()
+    for a in doc.assets {
+        asset_kinds.insert(a.id.clone(), a.kind)
+    }
+
+    let live_ids: Set<str> = Set.new()
+    for live in live_entities {
+        let _ = live_ids.insert(live.id.clone())
+    }
+
+    let created: Vec<game2d.types.Entity2D> = []
+    let created_ids: Set<str> = Set.new()
+    let pending: Vec<(game2d.types.Entity2D, u64, Vec<str>)> = []
+    let bytes: u64 = 0
+    let pending_bytes: u64 = 0
+
+    let root_sz = estimate_entity_bytes(spawn_entity)
+    if root_sz > MAX_EXPANSION_BYTES {
+        fail game2d.types.GameError.resource_limit("prefab expansion work exceeds 16 MiB budget")
+    }
+    pending_bytes = root_sz
+    pending.push((spawn_entity.clone(), root_sz, []))
+
+    while pending.len() > 0 {
+        let item = try { pending.pop()? } catch { NotFound => break }
+        let (current, item_bytes, chain) = item
+        pending_bytes = pending_bytes - item_bytes
+
+        if live_entities.len() + created.len() >= MAX_ENTITIES_2D {
+            fail game2d.types.GameError.resource_limit("expanded scene exceeds entity budget")
+        }
+        let id = current.id.clone()
+        if !is_valid_game_id(id) {
+            fail game2d.types.GameError.validation("invalid entity id: $id", .Some("/spawn/id"))
+        }
+        if live_ids.contains(id) || created_ids.contains(id) {
+            fail game2d.types.GameError.validation("expanded prefab identity collision: $id", .Some("/spawn/id"))
+        }
+        let _ = created_ids.insert(id.clone())
+
+        if current.name.len() > 256 {
+            fail game2d.types.GameError.validation("entity name exceeds limit", .Some("/spawn/name"))
+        }
+        if current.parent_id is .Some(pid) {
+            if pid == id {
+                fail game2d.types.GameError.validation("entity hierarchy cycle at $id", .Some("/spawn/parent_id"))
+            }
+            if !live_ids.contains(pid) && !created_ids.contains(pid) {
+                fail game2d.types.GameError.validation("parent does not exist: $pid", .Some("/spawn/parent_id"))
+            }
+        }
+        if current.prefab_overrides.len() > 0 && !(current.prefab_id is .Some(_)) {
+            fail game2d.types.GameError.validation("overrides require a prefab instance", .Some("/spawn/prefab_overrides"))
+        }
+        validate_props_keys(current.props, "/spawn/props")?
+        validate_behaviors(current.behaviors.view_of(), "/spawn/behaviors")?
+        if current.asset_ids.len() > MAX_ASSET_REFS_PER_ENTITY {
+            fail game2d.types.GameError.validation("too many asset references", .Some("/spawn/asset_ids"))
+        }
+        for aid in current.asset_ids {
+            if !asset_kinds.contains(aid) {
+                fail game2d.types.GameError.validation("asset does not exist: $aid", .Some("/spawn/asset_ids"))
+            }
+        }
+        validate_entity_2d_components(current, asset_kinds, "/spawn")?
+
+        let transformed = is_transformed_2d(current.transform)
+        let spatial = (current.body2d is .Some(_)) || (current.collider2d is .Some(_)) || (current.tilemap is .Some(_))
+        if (spatial || (current.camera2d is .Some(_))) && transformed {
+            fail game2d.types.GameError.validation("2D physics cannot be rotated or scaled", .Some("/spawn/transform"))
+        }
+
+        if current.prefab_id is .Some(pfid) {
+            if chain_contains(chain.view_of(), pfid) {
+                fail game2d.types.GameError.validation("prefab dependency cycle at $pfid", .Some("/spawn/prefab_id"))
+            }
+            let pidx = match prefab_index.get_cloned(pfid) {
+                .Some(idx) => idx
+                .None => fail game2d.types.GameError.validation("prefab does not exist: $pfid", .Some("/spawn/prefab_id"))
+            }
+            let prefab = doc.prefabs[pidx]
+            let template_ids: Set<str> = Set.new()
+            for pe in prefab.entities {
+                let _ = template_ids.insert(pe.id.clone())
+            }
+            let ov_map: Map<str, u64> = Map.new()
+            for oi in 0..current.prefab_overrides.len() {
+                let target = current.prefab_overrides[oi].entity_id
+                if !template_ids.contains(target) {
+                    fail game2d.types.GameError.validation("override target does not exist: $target", .Some("/spawn/prefab_overrides"))
+                }
+                if ov_map.contains(target) {
+                    fail game2d.types.GameError.validation("duplicate override target: $target", .Some("/spawn/prefab_overrides"))
+                }
+                ov_map.insert(target.clone(), oi)
+            }
+            if prefab.entities.len() > MAX_ENTITIES_2D - live_entities.len() - created.len() - pending.len() - 1 {
+                fail game2d.types.GameError.resource_limit("expanded scene exceeds entity budget")
+            }
+            let child_chain = chain.clone()
+            child_chain.push(prefab.id.clone())
+
+            let pi = prefab.entities.len()
+            while pi > 0 {
+                pi = pi - 1
+                let tmpl = prefab.entities[pi]
+                let child = match ov_map.get_cloned(tmpl.id) {
+                    .Some(oi) => apply_override(tmpl, current.prefab_overrides[oi])
+                    .None => tmpl.clone()
+                }
+                let child_id = "$id:${child.id}"
+                let child_parent = match child.parent_id {
+                    .Some(cpid) => "$id:$cpid"
+                    .None => id.clone()
+                }
+                child.id = move child_id
+                child.parent_id = .Some(move child_parent)
+                let sz = estimate_entity_bytes(child)
+                if sz > MAX_EXPANSION_BYTES - pending_bytes {
+                    fail game2d.types.GameError.resource_limit("prefab expansion work exceeds 16 MiB budget")
+                }
+                pending_bytes = pending_bytes + sz
+                pending.push((move child, sz, child_chain.clone()))
+            }
+            current.prefab_id = .None
+            current.prefab_overrides = []
+        }
+
+        let entity_bytes = estimate_entity_bytes(current)
+        if entity_bytes > MAX_EXPANSION_BYTES - bytes {
+            fail game2d.types.GameError.resource_limit("expanded scene exceeds 16 MiB budget")
+        }
+        bytes = bytes + entity_bytes
+        created.push(move current)
+    }
+
+    created
+}

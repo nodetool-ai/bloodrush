@@ -1,0 +1,867 @@
+namespace game2d.demo
+
+// "Ember Leap" — Pure standalone Blood 2D platformer demo.
+// Demonstrates swept-AABB physics, contacts, repeating timers, collectibles,
+// dynamic spawn + lifetime despawn, moving platforms, 2D lighting, parallax,
+// procedural 48 kHz stereo PCM audio, atomic rollback safety, deterministic replay,
+// software PPM rendering, and native Blood GPU windowing — with zero external assets.
+
+pub const HERO_SPEED: f64 = 6.2
+pub const HERO_JUMP_SPEED: f64 = 10.6
+
+priv fn make_ember(id: str, x: f64, y: f64) -> game2d.types.Entity2D {
+    game2d.types.Entity2D {
+        id: id.clone()
+        name: id.clone()
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 0.75, height: 0.75, sensor: true })
+        sprite: .Some(game2d.types.Sprite2D {
+            width: 0.65
+            height: 0.65
+            layer: 3
+            tint: game2d.types.Color.rgb(1.0, 0.78, 0.18)
+            blend: .Additive
+            unlit: true
+        })
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.zero()
+            radius: 3.5
+            falloff: 1.5
+            color: game2d.types.Color.rgb(1.0, 0.72, 0.22)
+            intensity: 0.75
+        })
+        gameplay: .Some(game2d.types.Gameplay { health: 1.0, score_value: 10.0, collectible: false })
+        behaviors: [
+            game2d.types.BehaviorBinding { id: "b_$id", behavior_id: "ember" }
+        ]
+    }
+}
+
+/// Builds the standalone "Ember Leap" Document2D (zero external assets required).
+pub fn build_demo_document() -> game2d.document.Document2D {
+    let stone_dark = game2d.types.Color.rgb(0.24, 0.27, 0.36)
+    let stone_top = game2d.types.Color.rgb(0.36, 0.42, 0.54)
+    let ledge_moss = game2d.types.Color.rgb(0.28, 0.52, 0.44)
+
+    let tiles: Vec<game2d.types.Tile2D> = [
+        // Main cavern floor (x = -6..18, y = -3.5)
+        game2d.types.Tile2D { x: -4.0, y: -3.5, width: 8.0, height: 1.0, tint: .Some(stone_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 4.0, y: -3.5, width: 8.0, height: 1.0, tint: .Some(stone_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 12.0, y: -3.5, width: 8.0, height: 1.0, tint: .Some(stone_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 20.0, y: -3.5, width: 8.0, height: 1.0, tint: .Some(stone_dark), solid: .Some(true) }
+        // Stepped stone ledges
+        game2d.types.Tile2D { x: 3.5, y: -1.4, width: 3.0, height: 0.6, tint: .Some(stone_top), solid: .Some(true) }
+        game2d.types.Tile2D { x: 8.5, y: 0.2, width: 3.2, height: 0.6, tint: .Some(ledge_moss), solid: .Some(true), one_way: .Some(true) }
+        game2d.types.Tile2D { x: 14.2, y: -0.8, width: 3.6, height: 0.6, tint: .Some(stone_top), solid: .Some(true) }
+        // Boundary walls
+        game2d.types.Tile2D { x: -7.5, y: 1.0, width: 1.0, height: 10.0, tint: .Some(stone_dark), solid: .Some(true) }
+        game2d.types.Tile2D { x: 23.5, y: 1.0, width: 1.0, height: 10.0, tint: .Some(stone_dark), solid: .Some(true) }
+    ]
+
+    let terrain = game2d.types.Entity2D {
+        id: "cavern_tiles"
+        name: "Cavern Tiles"
+        transform: game2d.types.Transform2D.identity()
+        tilemap: .Some(game2d.types.Tilemap2D {
+            layer: 0
+            solid: true
+            tiles: move tiles
+        })
+    }
+
+    let lift = game2d.types.Entity2D {
+        id: "lift_1"
+        name: "Stone Lift"
+        transform: game2d.types.Transform2D.from_pos(11.4, -1.8)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 2.2, height: 0.5 })
+        sprite: .Some(game2d.types.Sprite2D {
+            width: 2.2
+            height: 0.5
+            layer: 1
+            tint: game2d.types.Color.rgb(0.48, 0.56, 0.72)
+        })
+        behaviors: [
+            game2d.types.BehaviorBinding { id: "b_lift", behavior_id: "moving_platform" }
+        ]
+    }
+
+    let hero = game2d.types.Entity2D {
+        id: "hero"
+        name: "Ember Runner"
+        transform: game2d.types.Transform2D.from_pos(-3.0, -2.2)
+        body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, gravity_scale: 1.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 0.85, height: 1.15 })
+        sprite: .Some(game2d.types.Sprite2D {
+            width: 0.85
+            height: 1.15
+            layer: 5
+            tint: game2d.types.Color.rgb(0.20, 0.86, 0.68)
+        })
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.new(0.0, 0.3)
+            radius: 5.5
+            falloff: 1.3
+            color: game2d.types.Color.rgb(0.95, 0.90, 0.75)
+            intensity: 0.85
+        })
+        gameplay: .Some(game2d.types.Gameplay { health: 100.0 })
+        behaviors: [
+            game2d.types.BehaviorBinding { id: "b_hero", behavior_id: "hero" }
+        ]
+    }
+
+    let sentinel = game2d.types.Entity2D {
+        id: "sentinel_1"
+        name: "Cavern Sentinel"
+        transform: game2d.types.Transform2D.from_pos(6.5, -2.5)
+        body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, gravity_scale: 1.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 0.9, height: 0.9 })
+        sprite: .Some(game2d.types.Sprite2D {
+            width: 0.9
+            height: 0.9
+            layer: 4
+            tint: game2d.types.Color.rgb(0.92, 0.26, 0.34)
+        })
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.zero()
+            radius: 2.8
+            falloff: 1.5
+            color: game2d.types.Color.rgb(1.0, 0.25, 0.3)
+            intensity: 0.55
+        })
+        gameplay: .Some(game2d.types.Gameplay { health: 20.0, score_value: 25.0 })
+        behaviors: [
+            game2d.types.BehaviorBinding { id: "b_sentinel", behavior_id: "sentinel" }
+        ]
+    }
+
+    let beacon = game2d.types.Entity2D {
+        id: "beacon"
+        name: "Victory Beacon"
+        transform: game2d.types.Transform2D.from_pos(15.2, 0.25)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 1.0, height: 1.4, sensor: true })
+        sprite: .Some(game2d.types.Sprite2D {
+            width: 0.9
+            height: 1.4
+            layer: 3
+            tint: game2d.types.Color.rgb(0.35, 0.95, 0.78)
+            unlit: true
+        })
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.new(0.0, 0.4)
+            radius: 6.0
+            falloff: 1.2
+            color: game2d.types.Color.rgb(0.35, 1.0, 0.8)
+            intensity: 0.9
+        })
+        behaviors: [
+            game2d.types.BehaviorBinding { id: "b_beacon", behavior_id: "beacon" }
+        ]
+    }
+
+    let camera = game2d.types.Entity2D {
+        id: "camera"
+        name: "Follow Camera"
+        transform: game2d.types.Transform2D.from_pos(0.0, -0.5)
+        camera2d: .Some(game2d.types.Camera2D { width: 16.0, height: 9.0, zoom: 1.0 })
+        behaviors: [
+            game2d.types.BehaviorBinding { id: "b_camera", behavior_id: "follow_camera" }
+        ]
+    }
+
+    let sky_bg = game2d.types.Background2D {
+        id: "bg_cavern"
+        width: 16.0
+        height: 9.0
+        layer: -20
+        parallax: game2d.types.Vec2.new(0.15, 0.1)
+        mode: .RepeatX
+        tint: game2d.types.Color.rgb(0.07, 0.09, 0.16)
+    }
+
+    let pillar_bg = game2d.types.Background2D {
+        id: "bg_pillars"
+        width: 6.0
+        height: 7.0
+        layer: -10
+        origin: game2d.types.Vec2.new(0.0, 0.5)
+        parallax: game2d.types.Vec2.new(0.45, 0.2)
+        scroll_rate: game2d.types.Vec2.new(0.05, 0.0)
+        mode: .RepeatX
+        tint: game2d.types.Color.rgba(0.13, 0.16, 0.26, 0.55)
+    }
+
+    let lighting = game2d.types.SceneLighting2D {
+        ambient: game2d.types.AmbientLight2D {
+            color: game2d.types.Color.rgb(0.75, 0.82, 1.0)
+            intensity: 0.42
+        }
+        points: [
+            game2d.types.PointLight2D {
+                x: -3.0, y: 1.5, radius: 7.0, falloff: 1.4
+                color: game2d.types.Color.rgb(0.4, 0.65, 1.0), intensity: 0.45
+            }
+            game2d.types.PointLight2D {
+                x: 8.5, y: 2.5, radius: 7.5, falloff: 1.4
+                color: game2d.types.Color.rgb(0.35, 0.85, 0.75), intensity: 0.45
+            }
+        ]
+    }
+
+    let hud: Vec<game2d.types.HudWidget> = [
+        game2d.types.HudWidget.Panel {
+            id: "hud_panel"
+            bounds: game2d.types.HudBounds { x: 0.02, y: 0.02, width: 0.96, height: 0.11 }
+            color: game2d.types.Color.rgba(0.05, 0.07, 0.13, 0.82)
+            border_color: .Some(game2d.types.Color.rgba(0.32, 0.52, 0.78, 0.9))
+        }
+        game2d.types.HudWidget.Text {
+            id: "hud_status"
+            bounds: game2d.types.HudBounds { x: 0.04, y: 0.04, width: 0.58, height: 0.07 }
+            text: "EMBER LEAP  SCORE:{score}  HP:{health}  T:{tick}"
+            color: game2d.types.Color.rgb(0.95, 0.97, 1.0)
+        }
+        game2d.types.HudWidget.Bar {
+            id: "hud_hp_bar"
+            bounds: game2d.types.HudBounds { x: 0.68, y: 0.045, width: 0.27, height: 0.06 }
+            value: 100.0
+            max: 100.0
+            fill_color: game2d.types.Color.rgb(0.22, 0.88, 0.52)
+            bg_color: game2d.types.Color.rgb(0.26, 0.10, 0.14)
+        }
+    ]
+
+    game2d.document.Document2D {
+        id: "ember_leap"
+        title: "Ember Leap — Blood Game2D Demo"
+        initial_scene_id: "ember_cavern"
+        gravity: game2d.types.Vec2.new(0.0, -22.0)
+        health_entity_id: .Some("hero")
+        camera2d: .Some(game2d.types.Camera2D { width: 16.0, height: 9.0, zoom: 1.0 })
+        lighting: .Some(move lighting)
+        backgrounds: [move sky_bg, move pillar_bg]
+        hud: move hud
+        scenes: [
+            game2d.document.Scene2D {
+                id: "ember_cavern"
+                name: "Ember Cavern"
+                entities: [
+                    move terrain
+                    move lift
+                    move hero
+                    make_ember("ember_1", -0.2, -2.4)
+                    make_ember("ember_2", 3.5, -0.4)
+                    make_ember("ember_3", 8.5, 1.2)
+                    make_ember("ember_4", 14.0, 0.2)
+                    move sentinel
+                    move beacon
+                    move camera
+                ]
+            }
+        ]
+    }
+}
+
+/// Synthesizes all demo audio clips procedurally at 48 kHz (zero external WAV files).
+pub fn build_demo_audio_clips() -> Map<str, game2d.audio.PcmClip> fails { game2d.types.GameError } {
+    let sr = game2d.types.AUDIO_SAMPLE_RATE.to_u32()
+    let clips: Map<str, game2d.audio.PcmClip> = Map.new()
+    clips.insert("sfx_jump", game2d.audio.generate_sine_clip(520.0, 0.08, sr, 0.35f32)?)
+    clips.insert("sfx_collect", game2d.audio.generate_sine_clip(880.0, 0.10, sr, 0.45f32)?)
+    clips.insert("sfx_stomp", game2d.audio.generate_sine_clip(340.0, 0.10, sr, 0.40f32)?)
+    clips.insert("sfx_hurt", game2d.audio.generate_sine_clip(160.0, 0.14, sr, 0.45f32)?)
+    clips.insert("sfx_victory", game2d.audio.generate_sine_clip(660.0, 0.25, sr, 0.50f32)?)
+    clips.insert("bgm_cavern", game2d.audio.generate_sine_clip(220.0, 1.0, sr, 0.12f32)?)
+    move clips
+}
+
+// --- Typed Blood Behaviors (pure: WorldView + PropValue -> Vec<Command>) ---
+
+priv fn prop_int_or(val: game2d.types.PropValue, fallback: i64) -> i64 {
+    match val {
+        .Int(n) => n
+        _ => fallback
+    }
+}
+
+priv fn make_sparkle_entity(id: str, x: f64, y: f64) -> game2d.types.Entity2D {
+    game2d.types.Entity2D {
+        id: id.clone()
+        name: "Sparkle"
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        sprite: .Some(game2d.types.Sprite2D {
+            width: 0.45
+            height: 0.45
+            layer: 6
+            tint: game2d.types.Color.rgb(1.0, 0.95, 0.5)
+            blend: .Additive
+            unlit: true
+        })
+        gameplay: .Some(game2d.types.Gameplay { lifetime_ticks: .Some(18) })
+    }
+}
+
+pub layer DemoBehaviors: game2d.sim.BehaviorHost {
+    fn hooks(behavior_id: str) -> game2d.sim.BehaviorHooks {
+        if behavior_id == "hero" {
+            return game2d.sim.BehaviorHooks {
+                on_start: true
+                on_scene_enter: true
+                on_contact: false
+                on_event: false
+                on_timer: false
+                on_fixed_update: true
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        if behavior_id == "ember" || behavior_id == "beacon" {
+            return game2d.sim.BehaviorHooks {
+                on_start: false
+                on_scene_enter: false
+                on_contact: true
+                on_event: false
+                on_timer: false
+                on_fixed_update: false
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        if behavior_id == "sentinel" {
+            return game2d.sim.BehaviorHooks {
+                on_start: true
+                on_scene_enter: false
+                on_contact: true
+                on_event: false
+                on_timer: true
+                on_fixed_update: true
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        if behavior_id == "moving_platform" {
+            return game2d.sim.BehaviorHooks {
+                on_start: true
+                on_scene_enter: false
+                on_contact: false
+                on_event: false
+                on_timer: true
+                on_fixed_update: true
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        if behavior_id == "follow_camera" {
+            return game2d.sim.BehaviorHooks {
+                on_start: false
+                on_scene_enter: false
+                on_contact: false
+                on_event: false
+                on_timer: false
+                on_fixed_update: false
+                on_late_update: true
+                on_destroy: false
+            }
+        }
+        if behavior_id == "fault_probe" {
+            return game2d.sim.BehaviorHooks {
+                on_start: false
+                on_scene_enter: false
+                on_contact: false
+                on_event: false
+                on_timer: false
+                on_fixed_update: true
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        game2d.sim.BehaviorHooks.none()
+    }
+
+    fn on_start(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "sentinel" {
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(1),
+                [game2d.types.Command.SetTimer { name: "patrol_flip", ticks: 45, repeat: true }]
+            )
+        }
+        if ctx.behavior_id == "moving_platform" {
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(1),
+                [game2d.types.Command.SetTimer { name: "lift_flip", ticks: 60, repeat: true }]
+            )
+        }
+        if ctx.behavior_id == "hero" {
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(0),
+                [
+                    game2d.types.Command.PlayAudio {
+                        id: "bgm_main"
+                        entity_id: .None
+                        asset_id: "bgm_cavern"
+                        bus: "music"
+                        volume: 0.45f32
+                        loop_audio: true
+                        music: true
+                        position: .None
+                    }
+                ]
+            )
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_scene_enter(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_contact(
+        ctx: game2d.sim.BehaviorContext
+        contact: game2d.types.ContactEvent
+        state: game2d.types.PropValue
+    ) -> game2d.sim.BehaviorOutput {
+        if contact.phase != .Enter {
+            return game2d.sim.BehaviorOutput.unchanged(state)
+        }
+        let other = if contact.a == ctx.entity_id { contact.b } else { contact.a }
+
+        if ctx.behavior_id == "ember" && other == "hero" {
+            if prop_int_or(state, 0) == 1 {
+                return game2d.sim.BehaviorOutput.unchanged(state)
+            }
+            let pos = if ctx.world.get(ctx.entity_id) is .Some(ent) {
+                game2d.types.Transform2D.position(ent.authored.transform)
+            } else {
+                game2d.types.Vec2.zero()
+            }
+            let sparkle_id = "spark_${ctx.entity_id}_${ctx.tick}"
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(1),
+                [
+                    game2d.types.Command.Score { delta: 10.0 }
+                    game2d.types.Command.Emit {
+                        name: "ember_collected"
+                        data: game2d.types.PropValue.Str(ctx.entity_id.clone())
+                        entity_id: .Some(ctx.entity_id.clone())
+                    }
+                    game2d.types.Command.PlayAudio {
+                        id: "sfx_col_${ctx.entity_id}"
+                        entity_id: .None
+                        asset_id: "sfx_collect"
+                        bus: "sfx"
+                        volume: 0.8f32
+                        loop_audio: false
+                        music: false
+                        position: .Some(pos)
+                    }
+                    game2d.types.Command.Spawn { entity: make_sparkle_entity(sparkle_id, pos.x, pos.y + 0.25) }
+                    game2d.types.Command.Despawn { entity_id: .None }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "beacon" && other == "hero" {
+            if prop_int_or(state, 0) == 1 {
+                return game2d.sim.BehaviorOutput.unchanged(state)
+            }
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(1),
+                [
+                    game2d.types.Command.Score { delta: 50.0 }
+                    game2d.types.Command.Emit {
+                        name: "victory"
+                        data: game2d.types.PropValue.Int(ctx.tick.to_i64())
+                        entity_id: .Some("hero")
+                    }
+                    game2d.types.Command.PlayAudio {
+                        id: "sfx_win_${ctx.tick}"
+                        entity_id: .None
+                        asset_id: "sfx_victory"
+                        bus: "sfx"
+                        volume: 0.9f32
+                        loop_audio: false
+                        music: false
+                        position: .None
+                    }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "sentinel" && other == "hero" {
+            // Check if hero stomped from above
+            let hero_above = if ctx.world.get("hero") is .Some(h) && ctx.world.get(ctx.entity_id) is .Some(s) {
+                h.authored.transform.y > s.authored.transform.y + 0.55
+            } else {
+                false
+            }
+            if hero_above {
+                return game2d.sim.BehaviorOutput.with_commands(
+                    state.clone(),
+                    [
+                        game2d.types.Command.SetVelocity { entity_id: .Some("hero"), velocity: game2d.types.Vec2.new(0.0, 9.0) }
+                        game2d.types.Command.Score { delta: 25.0 }
+                        game2d.types.Command.PlayAudio {
+                            id: "sfx_stomp_${ctx.tick}"
+                            entity_id: .None
+                            asset_id: "sfx_stomp"
+                            bus: "sfx"
+                            volume: 0.85f32
+                            loop_audio: false
+                            music: false
+                            position: .None
+                        }
+                        game2d.types.Command.Despawn { entity_id: .None }
+                    ]
+                )
+            }
+            return game2d.sim.BehaviorOutput.with_commands(
+                state.clone(),
+                [
+                    game2d.types.Command.Health { entity_id: .Some("hero"), delta: -20.0 }
+                    game2d.types.Command.PlayAudio {
+                        id: "sfx_hurt_${ctx.tick}"
+                        entity_id: .None
+                        asset_id: "sfx_hurt"
+                        bus: "sfx"
+                        volume: 0.8f32
+                        loop_audio: false
+                        music: false
+                        position: .None
+                    }
+                ]
+            )
+        }
+
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_event(_ctx: game2d.sim.BehaviorContext, _event: game2d.types.GameEvent, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_timer(ctx: game2d.sim.BehaviorContext, timer_name: str, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "sentinel" && timer_name == "patrol_flip" {
+            let dir = prop_int_or(state, 1)
+            let next_dir = -dir
+            let tint = if next_dir > 0 {
+                game2d.types.Color.rgb(0.95, 0.28, 0.34)
+            } else {
+                game2d.types.Color.rgb(0.95, 0.48, 0.18)
+            }
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(next_dir),
+                [
+                    game2d.types.Command.SetVisual {
+                        entity_id: .None
+                        visual: game2d.types.VisualOverride2D {
+                            tint: .Some(tint)
+                            flip_x: .Some(next_dir < 0)
+                        }
+                    }
+                ]
+            )
+        }
+        if ctx.behavior_id == "moving_platform" && timer_name == "lift_flip" {
+            let dir = prop_int_or(state, 1)
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(-dir),
+                []
+            )
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_fixed_update(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "hero" {
+            let input_x = match ctx.input.move_vec {
+                .Some(v) => v.x
+                .None => 0.0
+            }
+            let cur_vy: f64 = 0.0
+            let grounded = false
+            if ctx.world.get("hero") is .Some(h) {
+                if h.velocity is .Some(v) { cur_vy = v.y }
+                if h.touching is .Some(t) { grounded = t.down }
+            }
+            let vx = input_x * HERO_SPEED
+            let do_jump = ctx.input.jump && grounded
+            let vy = if do_jump { HERO_JUMP_SPEED } else { cur_vy }
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Move {
+                    entity_id: .None
+                    delta: game2d.types.Vec2.new(vx, vy)
+                    jump: do_jump
+                }
+            ]
+            if do_jump {
+                cmds.push(game2d.types.Command.PlayAudio {
+                    id: "sfx_jump_${ctx.tick}"
+                    entity_id: .None
+                    asset_id: "sfx_jump"
+                    bus: "sfx"
+                    volume: 0.65f32
+                    loop_audio: false
+                    music: false
+                    position: .None
+                })
+            }
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+
+        if ctx.behavior_id == "sentinel" {
+            let dir = prop_int_or(state, 1)
+            let cur_vy: f64 = 0.0
+            if ctx.world.get(ctx.entity_id) is .Some(s) {
+                if s.velocity is .Some(v) { cur_vy = v.y }
+            }
+            return game2d.sim.BehaviorOutput.with_commands(
+                state.clone(),
+                [
+                    game2d.types.Command.Move {
+                        entity_id: .None
+                        delta: game2d.types.Vec2.new(dir.to_f64() * 2.2, cur_vy)
+                        jump: false
+                    }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "moving_platform" {
+            let dir = prop_int_or(state, 1)
+            return game2d.sim.BehaviorOutput.with_commands(
+                state.clone(),
+                [
+                    game2d.types.Command.SetVelocity {
+                        entity_id: .None
+                        velocity: game2d.types.Vec2.new(0.0, dir.to_f64() * 1.4)
+                    }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "fault_probe" {
+            // Deliberately emits a missing-parent spawn to prove atomic tick rollback
+            return game2d.sim.BehaviorOutput.with_commands(
+                state.clone(),
+                [
+                    game2d.types.Command.Score { delta: 999.0 }
+                    game2d.types.Command.Spawn {
+                        entity: game2d.types.Entity2D {
+                            id: "orphan_bad"
+                            parent_id: .Some("does_not_exist")
+                        }
+                    }
+                ]
+            )
+        }
+
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_late_update(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "follow_camera" {
+            if ctx.world.get("hero") is .Some(h) {
+                let target_x = h.authored.transform.x
+                let clamped_x = if target_x < 0.0 { 0.0 } else if target_x > 14.0 { 14.0 } else { target_x }
+                let target_y = h.authored.transform.y + 1.0
+                let clamped_y = if target_y < -0.5 { -0.5 } else if target_y > 2.5 { 2.5 } else { target_y }
+                return game2d.sim.BehaviorOutput.with_commands(
+                    state.clone(),
+                    [
+                        game2d.types.Command.SetPosition {
+                            entity_id: .None
+                            position: game2d.types.Vec2.new(clamped_x, clamped_y)
+                        }
+                    ]
+                )
+            }
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_destroy(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+}
+
+/// Builds a deterministic 240-tick (4.0s @ 60 Hz) showcase trace for Ember Leap.
+pub fn demo_completion_trace() -> game2d.sim.ReplayTrace {
+    let inputs: Vec<game2d.types.TickInput> = Vec.with_capacity(240)
+    for t in 0..240u64 {
+        let jump = t == 42 || t == 92 || t == 145 || t == 195
+        let move_x = if t < 220 { 1.0 } else { 0.0 }
+        inputs.push(game2d.types.TickInput {
+            move_vec: .Some(game2d.types.Vec2.new(move_x, 0.0))
+            jump
+        })
+    }
+    game2d.sim.ReplayTrace { seed: 2026u32, inputs: move inputs }
+}
+
+/// Demonstrates and verifies atomic tick rollback on a bad command + recovery via snapshot/restore.
+pub fn verify_demo_rollback() -> bool fails { game2d.types.GameError } {
+    let clips = build_demo_audio_clips()?
+    let doc = build_demo_document()
+    // Add a fault-probe entity that tries to add +999 score and spawn an entity with a missing parent
+    doc.scenes[0].entities.push(game2d.types.Entity2D {
+        id: "rollback_probe"
+        name: "Rollback Probe"
+        behaviors: [
+            game2d.types.BehaviorBinding { id: "b_fault", behavior_id: "fault_probe" }
+        ]
+    })
+    provide { DemoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let sess = game2d.sim.Session.new(doc, 7u32)?
+        let pre_snap = sess.snapshot()?
+        let pre_score = sess.score()
+        let failed = try {
+            let _ = sess.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { .. } => true
+        }
+        if !failed { return false }
+        if !sess.is_faulted() { return false }
+        // Atomic rollback: score and tick must remain unchanged despite +999 Score before the bad Spawn
+        if sess.score() != pre_score || sess.tick() != 0 { return false }
+        // Restore clears faulted state and matches pre-tick snapshot
+        sess.restore(pre_snap)?
+        if sess.is_faulted() { return false }
+        true
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct DemoRunSummary {
+    pub title: str = "Ember Leap"
+    pub ticks: u64 = 0
+    pub score: f64 = 0.0
+    pub health: f64 = 100.0
+    pub embers_collected: u64 = 0
+    pub audio_samples: u64 = 0
+    pub non_zero_audio_samples: u64 = 0
+    pub frame_digest: str = ""
+    pub audio_digest: str = ""
+    pub render_digest: str = ""
+    pub replay_verified: bool = false
+    pub rollback_verified: bool = false
+    pub ppm_written: Option<str> = .None
+    pub wav_written: Option<str> = .None
+}
+
+priv fn normalize_demo_frame(frame: game2d.types.Frame2D) -> game2d.types.Frame2D {
+    let out = frame.clone()
+    out.generation = 0u64
+    for i in 0..out.audio_events.len() {
+        out.audio_events[i].generation = 0u64
+    }
+    out
+}
+
+/// Executes the standalone demo headlessly, verifying replay determinism, midpoint snapshot parity,
+/// atomic rollback safety, synthesized audio mixing, and software PPM rendering.
+pub fn run_demo_headless(
+    ticks_override: Option<u64>
+    width: u64
+    height: u64
+) -> (DemoRunSummary, game2d.render2d.Framebuffer, Vec<f32>) fails { game2d.types.GameError } {
+    let doc = build_demo_document()
+    let clips = build_demo_audio_clips()?
+    let full_trace = demo_completion_trace()
+    let trace = if ticks_override is .Some(n) {
+        let cut: Vec<game2d.types.TickInput> = []
+        let limit = if n < full_trace.inputs.len() { n } else { full_trace.inputs.len() }
+        for i in 0..limit {
+            cut.push(full_trace.inputs[i].clone())
+        }
+        game2d.sim.ReplayTrace { seed: full_trace.seed, inputs: move cut }
+    } else {
+        move full_trace
+    }
+
+    let rollback_ok = verify_demo_rollback()?
+
+    let res = provide { DemoBehaviors, game2d.sim.GameAssets.Memory(clips.clone()) } {
+        let r1 = game2d.sim.run_replay(doc, trace)?
+        let r2 = game2d.sim.run_replay(doc, trace)?
+        if r1.frame_digest != r2.frame_digest || r1.audio_digest != r2.audio_digest {
+            fail game2d.types.GameError.snapshot("demo replay determinism check failed")
+        }
+        // Verify midpoint snapshot & restore parity (normalizing generation bump on restore)
+        let mid = trace.inputs.len() / 2
+        let sess = game2d.sim.Session.new(doc, trace.seed)?
+        let snap: Option<game2d.sim.SessionSnapshot> = .None
+        let tail_a: Vec<game2d.types.Frame2D> = []
+        let pcm_a: Vec<f32> = []
+        for i in 0..trace.inputs.len() {
+            let f = sess.step(trace.inputs[i])?
+            if i + 1 == mid {
+                snap = .Some(sess.snapshot()?)
+            } else if i + 1 > mid {
+                tail_a.push(normalize_demo_frame(f))
+                let tp = sess.last_audio_pcm()
+                for si in 0..tp.len() { pcm_a.push(tp[si]) }
+            }
+        }
+        if snap is .Some(saved) {
+            sess.restore(saved)?
+            let tail_b: Vec<game2d.types.Frame2D> = []
+            let pcm_b: Vec<f32> = []
+            for i in mid..trace.inputs.len() {
+                tail_b.push(normalize_demo_frame(sess.step(trace.inputs[i])?))
+                let tp = sess.last_audio_pcm()
+                for si in 0..tp.len() { pcm_b.push(tp[si]) }
+            }
+            if game2d.sim.digest_frames(tail_a) != game2d.sim.digest_frames(tail_b) {
+                fail game2d.types.GameError.snapshot("demo midpoint snapshot/restore frame mismatch")
+            }
+            if game2d.sim.digest_pcm(pcm_a) != game2d.sim.digest_pcm(pcm_b) {
+                fail game2d.types.GameError.snapshot("demo midpoint snapshot/restore audio mismatch")
+            }
+        }
+        move r1
+    }
+
+    let embers_collected: u64 = 0
+    for f in res.frames {
+        for ev in f.events {
+            if ev is .Emit { name, .. } {
+                if name == "ember_collected" {
+                    embers_collected = embers_collected + 1
+                }
+            }
+        }
+    }
+    let non_zero_audio: u64 = 0
+    for s in res.pcm_samples {
+        if s != 0.0f32 { non_zero_audio = non_zero_audio + 1 }
+    }
+
+    let final_frame = if res.frames.len() > 0 {
+        res.frames[res.frames.len() - 1].clone()
+    } else {
+        game2d.types.Frame2D.empty("ember_cavern")
+    }
+    let rendered = game2d.render2d.render_frame_solid(final_frame, game2d.render2d.Viewport2D.new(width, height))?
+
+    let summary = DemoRunSummary {
+        title: doc.title.clone()
+        ticks: trace.inputs.len()
+        score: final_frame.score
+        health: final_frame.health
+        embers_collected
+        audio_samples: res.pcm_samples.len()
+        non_zero_audio_samples: non_zero_audio
+        frame_digest: game2d.sim.format_digest_hex(res.frame_digest)
+        audio_digest: game2d.sim.format_digest_hex(res.audio_digest)
+        render_digest: rendered.digest
+        replay_verified: true
+        rollback_verified: rollback_ok
+        ppm_written: .None
+        wav_written: .None
+    }
+    (move summary, move rendered.fb, move res.pcm_samples)
+}

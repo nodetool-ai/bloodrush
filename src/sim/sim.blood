@@ -1,2 +1,213 @@
 namespace game2d.sim
-// Stub module registration; owned by @sim.
+
+/// Per-behavior instance runtime state persisted across ticks and snapshots.
+@derive(Eq, Show, std.Json)
+pub struct BehaviorInstanceRuntime {
+    pub state: game2d.types.PropValue = game2d.types.PropValue.Null
+    pub timers: Vec<game2d.types.TimerEntry> = []
+    pub started: bool = false
+}
+
+/// Lightweight diagnostic summary of a simulation session.
+@derive(Eq, Show, std.Json)
+pub struct SessionInspection {
+    pub tick: u64 = 0
+    pub generation: u64 = 1
+    pub scene_id: str = ""
+    pub entity_count: u64 = 0
+    pub score: f64 = 0.0
+    pub faulted: bool = false
+    pub irrecoverable: bool = false
+    pub rng_state: u32 = 1u32
+}
+
+/// Deterministic serializable snapshot of an entire `Session`.
+@derive(Eq, Show, std.Json)
+pub struct SessionSnapshot {
+    pub tick: u64 = 0
+    pub generation: u64 = 1
+    pub rng_state: u32 = 1u32
+    pub seed: u32 = 1u32
+    pub scene_id: str = ""
+    pub entities: Vec<game2d.types.RuntimeEntity2D> = []
+    pub behavior_states: Map<str, BehaviorInstanceRuntime> = Map.new()
+    pub events: Vec<game2d.types.GameEvent> = []
+    pub contacts: Vec<game2d.types.ContactEvent> = []
+    pub queries: Vec<game2d.types.SpatialQueryResult> = []
+    pub previous_input: game2d.types.TickInput = game2d.types.TickInput {}
+    pub score: f64 = 0.0
+    pub used_ids: Vec<str> = []
+    pub physics: game2d.physics2d.PhysicsSnapshot2D
+    pub audio: game2d.audio.MixerSnapshot
+    pub music: Vec<game2d.types.VoiceState> = []
+}
+
+/// Canonical composite key `"<entity_id>/<binding_id>"` for behavior runtime storage.
+pub fn behavior_key(entity_id: str, binding_id: str) -> str {
+    let out = entity_id.clone()
+    out.push("/")
+    out.push(binding_id)
+    out
+}
+
+priv fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+priv fn cmp_bool(a: bool, b: bool) -> Ordering {
+    if a == b { return .Equal }
+    if !a && b { .Less } else { .Greater }
+}
+
+priv fn cmp_opt_str(a: Option<str>, b: Option<str>) -> Ordering {
+    match (a, b) {
+        (.None, .None) => .Equal
+        (.None, .Some(_)) => .Less
+        (.Some(_), .None) => .Greater
+        (.Some(sa), .Some(sb)) => sa.cmp(sb)
+    }
+}
+
+priv fn contact_phase_rank(p: game2d.types.ContactPhase) -> u64 {
+    match p {
+        .Enter => 0
+        .Stay => 1
+        .Exit => 2
+    }
+}
+
+priv fn event_kind_rank(ev: game2d.types.GameEvent) -> u64 {
+    match ev {
+        .Contact { .. } => 0
+        .Emit { .. } => 1
+        .Collected { .. } => 2
+        .SceneEnter { .. } => 3
+    }
+}
+
+priv fn prop_rank(p: game2d.types.PropValue) -> u64 {
+    match p {
+        .Null => 0
+        .Bool(_) => 1
+        .Int(_) => 2
+        .Float(_) => 3
+        .Str(_) => 4
+        .List(_) => 5
+        .Map(_) => 6
+    }
+}
+
+/// Deterministic structural ordering on `PropValue` (JSON-free hot path).
+pub fn compare_prop_value(a: game2d.types.PropValue, b: game2d.types.PropValue) -> Ordering {
+    let ra = prop_rank(a)
+    let rb = prop_rank(b)
+    if ra != rb {
+        return ra.cmp(rb)
+    }
+    match (a, b) {
+        (.Null, .Null) => .Equal
+        (.Bool(ba), .Bool(bb)) => cmp_bool(ba, bb)
+        (.Int(ia), .Int(ib)) => ia.cmp(ib)
+        (.Float(fa), .Float(fb)) => cmp_f64(fa, fb)
+        (.Str(sa), .Str(sb)) => sa.cmp(sb)
+        (.List(la), .List(lb)) => {
+            let n = std.num.min(la.len(), lb.len())
+            for i in 0..n {
+                let c = compare_prop_value(la[i], lb[i])
+                if c != .Equal { return c }
+            }
+            la.len().cmp(lb.len())
+        }
+        (.Map(ma), .Map(mb)) => {
+            let ka: Vec<str> = []
+            for k in ma.keys_view() { ka.push(k.clone()) }
+            ka.sort()
+            let kb: Vec<str> = []
+            for k in mb.keys_view() { kb.push(k.clone()) }
+            kb.sort()
+            let n = std.num.min(ka.len(), kb.len())
+            for i in 0..n {
+                let kc = ka[i].cmp(kb[i])
+                if kc != .Equal { return kc }
+                let va = ma.lookup(ka[i]) ?? game2d.types.PropValue.Null
+                let vb = mb.lookup(kb[i]) ?? game2d.types.PropValue.Null
+                let vc = compare_prop_value(va, vb)
+                if vc != .Equal { return vc }
+            }
+            ka.len().cmp(kb.len())
+        }
+        _ => .Equal
+    }
+}
+
+/// Deterministic structural ordering on `GameEvent` (JSON-free hot path).
+pub fn compare_game_event(a: game2d.types.GameEvent, b: game2d.types.GameEvent) -> Ordering {
+    let ra = event_kind_rank(a)
+    let rb = event_kind_rank(b)
+    if ra != rb {
+        return ra.cmp(rb)
+    }
+    match (a, b) {
+        (.Contact { event: ca }, .Contact { event: cb }) => {
+            let c1 = ca.a.cmp(cb.a)
+            if c1 != .Equal { return c1 }
+            let c2 = ca.b.cmp(cb.b)
+            if c2 != .Equal { return c2 }
+            let c3 = cmp_bool(ca.sensor, cb.sensor)
+            if c3 != .Equal { return c3 }
+            let c4 = contact_phase_rank(ca.phase).cmp(contact_phase_rank(cb.phase))
+            if c4 != .Equal { return c4 }
+            let c5 = cmp_f64(ca.normal.x, cb.normal.x)
+            if c5 != .Equal { return c5 }
+            cmp_f64(ca.normal.y, cb.normal.y)
+        }
+        (.Emit { name: na, data: da, entity_id: ea }, .Emit { name: nb, data: db, entity_id: eb }) => {
+            let c1 = na.cmp(nb)
+            if c1 != .Equal { return c1 }
+            let c2 = cmp_opt_str(ea, eb)
+            if c2 != .Equal { return c2 }
+            compare_prop_value(da, db)
+        }
+        (.Collected { entity_id: ea }, .Collected { entity_id: eb }) => ea.cmp(eb)
+        (.SceneEnter { scene_id: sa }, .SceneEnter { scene_id: sb }) => sa.cmp(sb)
+        _ => .Equal
+    }
+}
+
+/// Merges non-None fields of `patch` into `target`.
+pub fn merge_visual_override(
+    target: game2d.types.VisualOverride2D,
+    patch: game2d.types.VisualOverride2D,
+) -> game2d.types.VisualOverride2D {
+    game2d.types.VisualOverride2D {
+        frame: if patch.frame.is_some() { patch.frame } else { target.frame }
+        tint: if patch.tint.is_some() { patch.tint } else { target.tint }
+        opacity: if patch.opacity.is_some() { patch.opacity } else { target.opacity }
+        flip_x: if patch.flip_x.is_some() { patch.flip_x } else { target.flip_x }
+        flip_y: if patch.flip_y.is_some() { patch.flip_y } else { target.flip_y }
+        rotation: if patch.rotation.is_some() { patch.rotation } else { target.rotation }
+        scale_x: if patch.scale_x.is_some() { patch.scale_x } else { target.scale_x }
+        scale_y: if patch.scale_y.is_some() { patch.scale_y } else { target.scale_y }
+    }
+}
+
+/// Composes a child's local 2D transform with a resolved parent world transform.
+pub fn compose_world_transform_2d(
+    parent: game2d.types.Transform2D,
+    local: game2d.types.Transform2D,
+) -> game2d.types.Transform2D {
+    let angle = parent.rotation
+    let sx = local.x * parent.scale_x
+    let sy = local.y * parent.scale_y
+    let cos_a = std.f64.cos(angle)
+    let sin_a = std.f64.sin(angle)
+    game2d.types.Transform2D {
+        x: parent.x + cos_a * sx - sin_a * sy
+        y: parent.y + sin_a * sx + cos_a * sy
+        rotation: angle + local.rotation
+        scale_x: parent.scale_x * local.scale_x
+        scale_y: parent.scale_y * local.scale_y
+    }
+}

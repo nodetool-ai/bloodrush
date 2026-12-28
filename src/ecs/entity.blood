@@ -1,0 +1,83 @@
+namespace game2d.ecs
+
+/// Generational entity handle.
+/// Raw handle values must never be used to order simulation results; use string `id`.
+@derive(Copy, Eq, Hash, Show)
+pub struct EntityId {
+    pub index: u32
+    pub generation: u32
+}
+
+pub fn EntityId.new(index: u32, generation: u32) -> EntityId {
+    EntityId { index, generation }
+}
+
+/// Slot metadata inside the generational entity allocator.
+@derive(Copy, Eq, Show)
+pub struct EntitySlot {
+    pub generation: u32 = 0u32
+    pub alive: bool = false
+}
+
+/// Deterministic generational entity allocator preserving exact slot versions
+/// and free-list order across clones (for rollback / replay parity).
+@derive(Eq, Show)
+pub struct EntityAllocator {
+    pub slots: Vec<EntitySlot> = []
+    pub free_list: Vec<u32> = []
+    pub alive_count: u64 = 0u64
+}
+
+pub fn EntityAllocator.new() -> EntityAllocator {
+    EntityAllocator {}
+}
+
+pub fn EntityAllocator.allocate(mut a: EntityAllocator) -> EntityId {
+    if !a.free_list.is_empty() {
+        let idx_res = try a.free_list.pop()
+        if idx_res is .Ok(idx) {
+            let i = idx.to_u64()
+            let gen = a.slots[i].generation
+            a.slots[i] = EntitySlot { generation: gen, alive: true }
+            a.alive_count = a.alive_count + 1u64
+            return EntityId { index: idx, generation: gen }
+        }
+    }
+    let idx = a.slots.len().to_u32()
+    a.slots.push(EntitySlot { generation: 0u32, alive: true })
+    a.alive_count = a.alive_count + 1u64
+    EntityId { index: idx, generation: 0u32 }
+}
+
+@overflow(wrap)
+priv fn next_generation(gen: u32) -> u32 {
+    gen + 1u32
+}
+
+pub fn EntityAllocator.destroy(mut a: EntityAllocator, entity: EntityId) -> bool {
+    let i = entity.index.to_u64()
+    if i >= a.slots.len() {
+        return false
+    }
+    let slot = a.slots[i]
+    if !slot.alive || slot.generation != entity.generation {
+        return false
+    }
+    a.slots[i] = EntitySlot { generation: next_generation(slot.generation), alive: false }
+    a.free_list.push(entity.index)
+    a.alive_count = a.alive_count - 1u64
+    true
+}
+
+pub fn EntityAllocator.is_alive(a: EntityAllocator, entity: EntityId) -> bool {
+    let i = entity.index.to_u64()
+    if i >= a.slots.len() {
+        return false
+    }
+    let slot = a.slots[i]
+    slot.alive && slot.generation == entity.generation
+}
+
+pub fn EntityAllocator.live_count(a: EntityAllocator) -> u64 {
+    a.alive_count
+}

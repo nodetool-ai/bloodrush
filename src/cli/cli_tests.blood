@@ -1,0 +1,112 @@
+namespace game2d.cli
+
+priv fn make_sample_doc() -> game2d.document.Document2D {
+    let ground = game2d.types.Entity2D {
+        id: "ground"
+        name: "Ground"
+        transform: game2d.types.Transform2D.from_pos(0.0, -3.0)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static })
+        collider2d: .Some(game2d.types.Collider2D { width: 16.0, height: 1.0 })
+        sprite: .Some(game2d.types.Sprite2D { width: 16.0, height: 1.0, layer: 0, tint: game2d.types.Color.rgb(0.3, 0.35, 0.45) })
+    }
+    let hero = game2d.types.Entity2D {
+        id: "hero"
+        name: "Hero"
+        transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, gravity_scale: 1.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 1.0, height: 1.0 })
+        sprite: .Some(game2d.types.Sprite2D { width: 1.0, height: 1.0, layer: 2, tint: game2d.types.Color.rgb(0.2, 0.85, 0.5) })
+        gameplay: .Some(game2d.types.Gameplay { health: 100.0 })
+    }
+    game2d.document.Document2D {
+        id: "cli_sample"
+        title: "CLI Sample"
+        initial_scene_id: "main"
+        health_entity_id: .Some("hero")
+        scenes: [
+            game2d.document.Scene2D {
+                id: "main"
+                name: "Main"
+                entities: [move ground, move hero]
+            }
+        ]
+        hud: [
+            game2d.types.HudWidget.Text {
+                id: "hud_tick"
+                bounds: game2d.types.HudBounds { x: 0.02, y: 0.02, width: 0.4, height: 0.1 }
+                text: "TICK:{tick}"
+                color: game2d.types.Color.white()
+            }
+        ]
+    }
+}
+
+test "cli parse_args parses check, replay, and run flags" {
+    let c1 = parse_args(["check", "game.json"])?
+    assert c1 == CliCommand.Check { doc_path: "game.json" }
+
+    let c2 = parse_args(["replay", "game.json", "trace.json", "--verify-snapshot", "--width", "160", "--height", "90", "--ppm", "out.ppm"])?
+    let .Replay { doc_path, trace_path, width, height, ppm_out, verify_snapshot, .. } = c2 else { assert false; return }
+    assert doc_path == "game.json"
+    assert trace_path == .Some("trace.json")
+    assert width == 160 && height == 90
+    assert ppm_out == .Some("out.ppm")
+    assert verify_snapshot
+
+    let c3 = parse_args(["run", "game.json", "--ticks", "30", "--seed", "7"])?
+    let .Run { ticks, seed, headless, .. } = c3 else { assert false; return }
+    assert ticks == 30 && seed == 7u32 && headless
+}
+
+test "cli check validates valid json and rejects bad json" {
+    let doc = make_sample_doc()
+    let json = game2d.document.encode_document_json(doc)
+    let report = check_document_text(json)?
+    assert report.valid
+    assert report.id == "cli_sample"
+    assert report.scenes == 1
+
+    let bad = try {
+        let _ = check_document_text("{not json")?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert bad
+}
+
+test "cli replay executes deterministically with snapshot verification and PPM/WAV output" {
+    let doc = make_sample_doc()
+    let trace = make_idle_trace(42u32, 20)
+    let (r1, fb1, pcm1) = provide { game2d.sim.PureSim } {
+        execute_replay(doc, trace, 128, 72, true)?
+    }
+    let (r2, fb2, _) = provide { game2d.sim.PureSim } {
+        execute_replay(doc, trace, 128, 72, true)?
+    }
+    assert r1.snapshot_verified
+    assert r1.ticks == 20
+    assert r1.frame_digest == r2.frame_digest
+    assert r1.audio_digest == r2.audio_digest
+    assert r1.render_digest == r2.render_digest
+    assert fb1 == fb2
+    assert pcm1.len() == 20 * 800 * 2
+
+    let ppm = game2d.render2d.Framebuffer.to_ppm(fb1)
+    assert ppm.view_of().len() > 128 * 72 * 3
+    let wav = game2d.audio.encode_wav(pcm1.view_of(), 48000u32)?
+    assert wav.len() > 44
+}
+
+test "cli run headless matches replay digests" {
+    let doc = make_sample_doc()
+    let (run_rep, _) = provide { game2d.sim.PureSim } {
+        execute_run_headless(doc, 9u32, 15, 96, 54)?
+    }
+    let (rep, _, _) = provide { game2d.sim.PureSim } {
+        execute_replay(doc, make_idle_trace(9u32, 15), 96, 54, false)?
+    }
+    assert run_rep.frame_digest == rep.frame_digest
+    assert run_rep.audio_digest == rep.audio_digest
+    assert run_rep.render_digest == rep.render_digest
+}

@@ -1,0 +1,266 @@
+namespace game2d.render2d
+
+priv fn make_test_frame() -> game2d.types.Frame2D {
+    let hero = game2d.types.FrameEntity2D {
+        id: "hero"
+        authored_order: 2
+        transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        world_transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        sprite: .Some(game2d.types.Sprite2D {
+            width: 2.0
+            height: 2.0
+            layer: 1
+            tint: game2d.types.Color.rgb(0.2, 0.8, 0.4)
+        })
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.zero()
+            radius: 6.0
+            falloff: 1.0
+            color: game2d.types.Color.rgb(1.0, 0.9, 0.6)
+            intensity: 0.9
+        })
+    }
+    let ground = game2d.types.FrameEntity2D {
+        id: "ground"
+        authored_order: 1
+        transform: game2d.types.Transform2D.from_pos(0.0, -3.0)
+        world_transform: game2d.types.Transform2D.from_pos(0.0, -3.0)
+        tilemap: .Some(game2d.types.Tilemap2D {
+            layer: 0
+            tiles: [
+                game2d.types.Tile2D { x: -2.0, y: 0.0, width: 2.0, height: 1.0, tint: .Some(game2d.types.Color.rgb(0.4, 0.4, 0.5)) }
+                game2d.types.Tile2D { x: 0.0, y: 0.0, width: 2.0, height: 1.0, tint: .Some(game2d.types.Color.rgb(0.4, 0.4, 0.5)) }
+                game2d.types.Tile2D { x: 2.0, y: 0.0, width: 2.0, height: 1.0, tint: .Some(game2d.types.Color.rgb(0.4, 0.4, 0.5)) }
+                // Off-screen tile should be frustum-culled
+                game2d.types.Tile2D { x: 100.0, y: 0.0, width: 2.0, height: 1.0 }
+            ]
+        })
+    }
+    let bg = game2d.types.Background2D {
+        id: "sky"
+        width: 16.0
+        height: 9.0
+        layer: -10
+        parallax: game2d.types.Vec2.new(0.2, 0.2)
+        mode: .None
+        tint: game2d.types.Color.rgb(0.08, 0.12, 0.22)
+    }
+    let hud: Vec<game2d.types.HudWidget> = [
+        game2d.types.HudWidget.Panel {
+            id: "top_bar"
+            bounds: game2d.types.HudBounds { x: 0.02, y: 0.02, width: 0.45, height: 0.14 }
+            color: game2d.types.Color.rgba(0.05, 0.07, 0.12, 0.85)
+            border_color: .Some(game2d.types.Color.rgba(0.4, 0.6, 0.9, 1.0))
+        }
+        game2d.types.HudWidget.Text {
+            id: "score_label"
+            bounds: game2d.types.HudBounds { x: 0.04, y: 0.04, width: 0.4, height: 0.1 }
+            text: "SCORE:{score} HP:{health} T:{tick}"
+            color: game2d.types.Color.white()
+        }
+        game2d.types.HudWidget.Bar {
+            id: "hp_bar"
+            bounds: game2d.types.HudBounds { x: 0.6, y: 0.04, width: 0.35, height: 0.08 }
+            value: 75.0
+            max: 100.0
+            fill_color: game2d.types.Color.rgb(0.2, 0.9, 0.3)
+            bg_color: game2d.types.Color.rgb(0.2, 0.1, 0.1)
+        }
+    ]
+    game2d.types.Frame2D {
+        tick: 120
+        generation: 1
+        scene_id: "arena"
+        score: 40.0
+        health: 75.0
+        camera: game2d.types.Camera2D { x: 0.0, y: 0.0, width: 16.0, height: 9.0, zoom: 1.0 }
+        lighting: game2d.types.SceneLighting2D {
+            ambient: game2d.types.AmbientLight2D { color: game2d.types.Color.white(), intensity: 0.35 }
+            points: []
+        }
+        backgrounds: [move bg]
+        entities: [move hero, move ground]
+        hud: move hud
+    }
+}
+
+test "compile_frame sorts layers, culls tiles, resolves lighting, and formats hud" {
+    let frame = make_test_frame()
+    let dl = compile_frame(frame, Viewport2D.new(160, 90))?
+
+    // 1 background + 3 visible tiles (4th at x=100 culled) + 1 hero sprite = 5 quads
+    assert dl.quads.len() == 5
+    assert dl.quads[0].is_background
+    assert dl.quads[0].layer == -10
+    assert dl.quads[1].layer == 0
+    assert dl.quads[2].layer == 0
+    assert dl.quads[3].layer == 0
+    assert dl.quads[4].layer == 1
+    assert dl.stats.entities_rendered == 2
+    assert dl.stats.point_lights == 1
+    assert dl.stats.hud_commands == 3
+
+    // 3 tiles + 1 hero all share default state (empty asset, Alpha, lit) -> merged into 1 batch
+    // bg (not batchable) + world (4 merged) = 2 batches
+    assert dl.batches.len() == 2
+    assert dl.batches[0].quad_count == 1
+    assert dl.batches[1].quad_count == 4
+
+    // HUD text placeholder interpolation
+    let .Text { text, .. } = dl.hud[1] else { assert false; return }
+    assert text == "SCORE:40 HP:75 T:120"
+}
+
+test "batching splits on blend mode, unlit flag, and asset_id; animator and visual_override apply" {
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("run", game2d.types.AnimationClip2D {
+        frames: [
+            game2d.types.SpriteFrame { x: 0, y: 0, width: 2, height: 2 }
+            game2d.types.SpriteFrame { x: 2, y: 0, width: 2, height: 2 }
+        ]
+        ticks_per_frame: 5
+        loop_clip: true
+    })
+    let e1 = game2d.types.FrameEntity2D {
+        id: "e1"
+        authored_order: 1
+        world_transform: game2d.types.Transform2D.from_pos(-2.0, 0.0)
+        sprite: .Some(game2d.types.Sprite2D { asset_id: "atlas", width: 2.0, height: 2.0, layer: 0, unlit: true })
+        animator: .Some(game2d.types.Animator2D { clips: move clips })
+        animation: .Some("run")
+        animation_tick: .Some(0)
+    }
+    let e2 = game2d.types.FrameEntity2D {
+        id: "e2"
+        authored_order: 2
+        world_transform: game2d.types.Transform2D.from_pos(2.0, 0.0)
+        sprite: .Some(game2d.types.Sprite2D { width: 2.0, height: 2.0, layer: 0, blend: .Additive, unlit: true })
+        visual_override: .Some(game2d.types.VisualOverride2D {
+            tint: .Some(game2d.types.Color.rgb(1.0, 0.2, 0.1))
+            flip_x: .Some(true)
+        })
+    }
+    let frame = game2d.types.Frame2D {
+        tick: 6
+        camera: game2d.types.Camera2D { x: 0.0, y: 0.0, width: 16.0, height: 9.0, zoom: 1.0 }
+        entities: [move e1, move e2]
+    }
+    let dl = compile_frame(frame, Viewport2D.new(160, 90))?
+    assert dl.quads.len() == 2
+    assert dl.batches.len() == 2
+    assert dl.quads[0].frame == .Some(game2d.types.SpriteFrame { x: 2, y: 0, width: 2, height: 2 })
+    assert dl.quads[1].flip_x
+    assert dl.quads[1].tint == game2d.types.Color.rgb(1.0, 0.2, 0.1)
+
+    // Sample a 4x2 atlas where right half is pure blue and left half is pure red
+    let atlas_px: Vec<u8> = []
+    for _ in 0..2u64 {
+        // left 2 pixels red
+        atlas_px.push(255u8)
+        atlas_px.push(0u8)
+        atlas_px.push(0u8)
+        atlas_px.push(255u8)
+        atlas_px.push(255u8)
+        atlas_px.push(0u8)
+        atlas_px.push(0u8)
+        atlas_px.push(255u8)
+        // right 2 pixels blue
+        atlas_px.push(0u8)
+        atlas_px.push(0u8)
+        atlas_px.push(255u8)
+        atlas_px.push(255u8)
+        atlas_px.push(0u8)
+        atlas_px.push(0u8)
+        atlas_px.push(255u8)
+        atlas_px.push(255u8)
+    }
+    let textures: Map<str, RgbaImage> = Map.new()
+    textures.insert("atlas", RgbaImage { width: 4, height: 2, pixels: move atlas_px })
+    let res = render_frame(frame, Viewport2D.new(160, 90), textures)?
+    // e1 center is at x=-2 -> screen x = (0.5 - 2/16)*160 = 60, y = 45 -> should sample right blue half
+    let (r, g, b, _) = Framebuffer.get_rgba(res.fb, 60, 45)
+    assert b == 255u8 && r == 0u8 && g == 0u8
+}
+
+test "parallax repeat_x background tiles across viewport" {
+    let bg = game2d.types.Background2D {
+        id: "clouds"
+        width: 4.0
+        height: 4.0
+        layer: -5
+        parallax: game2d.types.Vec2.new(0.5, 1.0)
+        scroll_rate: game2d.types.Vec2.new(1.0, 0.0)
+        mode: .RepeatX
+        tint: game2d.types.Color.rgb(0.3, 0.4, 0.6)
+    }
+    let frame = game2d.types.Frame2D {
+        tick: 60
+        camera: game2d.types.Camera2D { x: 2.0, y: 0.0, width: 16.0, height: 9.0, zoom: 1.0 }
+        backgrounds: [move bg]
+    }
+    let dl = compile_frame(frame, Viewport2D.new(160, 90))?
+    // 16-wide viewport with 4-wide repeating tiles produces multiple background quads
+    assert dl.quads.len() >= 4
+    assert dl.quads[0].is_background
+    assert dl.quads[0].unlit
+}
+
+test "software renderer produces deterministic PPM and SHA-256 digest" {
+    let frame = make_test_frame()
+    let vp = Viewport2D.new(160, 90)
+    let r1 = render_frame_solid(frame, vp)?
+    let r2 = render_frame_solid(frame, vp)?
+
+    assert r1.digest.len() == 64
+    assert r1.digest == r2.digest
+    assert r1.fb == r2.fb
+
+    // Hero is at world (0,0) -> screen center (80,45), green tinted and lit by hero light
+    let (hr, hg, hb, ha) = Framebuffer.get_rgba(r1.fb, 80, 45)
+    assert ha == 255u8
+    assert hg > hr && hg > hb
+
+    // Check binary PPM P6 encoding size: header + W*H*3
+    let ppm = Framebuffer.to_ppm(r1.fb)
+    let bytes = ppm.view_of()
+    assert bytes[0] == 'P' && bytes[1] == '6' && bytes[2] == '\n'
+    let expected_header = "P6\n160 90\n255\n"
+    assert bytes.len() == expected_header.len() + 160 * 90 * 3
+}
+
+test "point lighting attenuates smoothly and respects 32-light cap" {
+    let lights: Vec<game2d.types.PointLight2D> = []
+    for i in 0..33u64 {
+        lights.push(game2d.types.PointLight2D { x: i.to_f64(), y: 0.0, radius: 2.0, intensity: 1.0 })
+    }
+    let bad_frame = game2d.types.Frame2D {
+        lighting: game2d.types.SceneLighting2D { points: move lights }
+    }
+    let capped = try {
+        let _ = compile_frame(bad_frame, Viewport2D.new(64, 64))?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ResourceLimit
+    }
+    assert capped
+
+    let resolved = ResolvedLighting2D {
+        ambient_r: 0.1, ambient_g: 0.1, ambient_b: 0.1
+        points: [ResolvedLight2D { x: 0.0, y: 0.0, radius: 4.0, falloff: 1.0, r: 1.0, g: 0.5, b: 0.0, intensity: 1.0 }]
+    }
+    let (r_near, _, _) = eval_lighting(resolved, 0.0, 0.0)
+    let (r_mid, _, _) = eval_lighting(resolved, 2.0, 0.0)
+    let (r_far, _, _) = eval_lighting(resolved, 5.0, 0.0)
+    assert r_near == 1.0
+    assert r_mid > r_far && r_mid < r_near
+    assert r_far == 0.1
+}
+
+test "headless GPU backend compiles draw list into Blood ui triangles and HUD" {
+    let frame = make_test_frame()
+    let dl = compile_frame(frame, Viewport2D.new(320, 180))?
+    let report = verify_gpu_headless(dl)
+    assert report.presented >= 1
+    assert report.triangles == 10
+    assert report.quads > 0
+}

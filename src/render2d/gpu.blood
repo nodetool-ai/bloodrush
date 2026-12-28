@@ -1,0 +1,231 @@
+namespace game2d.render2d
+
+/// Converts a game2d.types.Color to a Blood `ui.Color` (linear RGBA).
+pub fn to_ui_color(c: game2d.types.Color) -> ui.Color {
+    ui.Color {
+        r: c.r.to_f32()
+        g: c.g.to_f32()
+        b: c.b.to_f32()
+        a: c.a.to_f32()
+    }
+}
+
+priv fn lit_vertex_color(
+    q: DrawQuad
+    lighting: ResolvedLighting2D
+    wx: f64
+    wy: f64
+) -> ui.Color {
+    if q.unlit {
+        return ui.Color {
+            r: q.tint.r.to_f32()
+            g: q.tint.g.to_f32()
+            b: q.tint.b.to_f32()
+            a: q.opacity.to_f32()
+        }
+    }
+    let (lr, lg, lb) = eval_lighting(lighting, wx, wy)
+    ui.Color {
+        r: (q.tint.r * lr).to_f32()
+        g: (q.tint.g * lg).to_f32()
+        b: (q.tint.b * lb).to_f32()
+        a: q.opacity.to_f32()
+    }
+}
+
+/// Compiles every quad in a DrawList into Gouraud-shaded GPU `ui.engine.TriInst` triangles.
+pub fn draw_list_to_tris(dl: DrawList) -> Vec<ui.engine.TriInst> {
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(dl.quads.len() * 2)
+    for q in dl.quads {
+        let c0 = lit_vertex_color(q, dl.lighting, q.wx0, q.wy0)
+        let c1 = lit_vertex_color(q, dl.lighting, q.wx1, q.wy1)
+        let c2 = lit_vertex_color(q, dl.lighting, q.wx2, q.wy2)
+        let c3 = lit_vertex_color(q, dl.lighting, q.wx3, q.wy3)
+        let t0 = ui.engine.tri_inst(
+            q.sx0.to_f32(), q.sy0.to_f32(),
+            q.sx1.to_f32(), q.sy1.to_f32(),
+            q.sx2.to_f32(), q.sy2.to_f32(),
+            c0, c1, c2, 1.0f32, ui.engine.NO_CLIP, 0u32
+        )
+        let t1 = ui.engine.tri_inst(
+            q.sx0.to_f32(), q.sy0.to_f32(),
+            q.sx2.to_f32(), q.sy2.to_f32(),
+            q.sx3.to_f32(), q.sy3.to_f32(),
+            c0, c2, c3, 1.0f32, ui.engine.NO_CLIP, 0u32
+        )
+        tris.push(t0)
+        tris.push(t1)
+    }
+    move tris
+}
+
+priv fn paint_hud_to_view<Msg>(hud: Vec<HudDrawCmd>, mut v: ui.View<Msg>) {
+    let font = ui.Font.sized(13.0f32, 0u8)
+    for cmd in hud {
+        match cmd {
+            .Panel { rect, color, border_color, .. } => {
+                let (bw, bc) = match border_color {
+                    .Some(c) => (1.0f32, to_ui_color(c))
+                    .None => (0.0f32, ui.Color.clear())
+                }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(rect.x.to_f32(), rect.y.to_f32(), rect.width.to_f32(), rect.height.to_f32())
+                    fill: to_ui_color(color)
+                    radius: 4.0f32
+                    pin_x: .Start
+                    pin_y: .Start
+                    border_w: bw
+                    border_color: bc
+                    material: 0u32
+                })
+            }
+            .Bar { rect, fraction, fill_color, bg_color, .. } => {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(rect.x.to_f32(), rect.y.to_f32(), rect.width.to_f32(), rect.height.to_f32())
+                    fill: to_ui_color(bg_color)
+                    radius: 3.0f32
+                    pin_x: .Start
+                    pin_y: .Start
+                    border_w: 1.0f32
+                    border_color: ui.Color { r: 0.65f32, g: 0.7f32, b: 0.8f32, a: 0.9f32 }
+                    material: 0u32
+                })
+                let fill_w = (rect.width * fraction).to_f32()
+                if fill_w > 0.5f32 {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(rect.x.to_f32(), rect.y.to_f32(), fill_w, rect.height.to_f32())
+                        fill: to_ui_color(fill_color)
+                        radius: 2.0f32
+                        pin_x: .Start
+                        pin_y: .Start
+                        border_w: 0.0f32
+                        border_color: ui.Color.clear()
+                        material: 0u32
+                    })
+                }
+            }
+            .Button { rect, text, .. } => {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(rect.x.to_f32(), rect.y.to_f32(), rect.width.to_f32(), rect.height.to_f32())
+                    fill: ui.Color { r: 0.16f32, g: 0.18f32, b: 0.23f32, a: 0.94f32 }
+                    radius: 4.0f32
+                    pin_x: .Start
+                    pin_y: .Start
+                    border_w: 1.0f32
+                    border_color: ui.Color { r: 0.61f32, g: 0.64f32, b: 0.70f32, a: 1.0f32 }
+                    material: 0u32
+                })
+                let _ = v.paint_text(text, ui.PaintText {
+                    at: ui.Rect.new((rect.x + 8.0).to_f32(), rect.y.to_f32(), (rect.width - 16.0).to_f32(), rect.height.to_f32())
+                    color: ui.Color { r: 0.96f32, g: 0.97f32, b: 0.98f32, a: 1.0f32 }
+                    font
+                    pin_x: .Start
+                    pin_y: .Start
+                    scale: 1.0f32
+                    trim_cap: true
+                    shift_x: 0.0f32
+                    shift_y: 0.0f32
+                    fade_y: 0.0f32
+                })
+            }
+            .Text { rect, text, color, .. } => {
+                let _ = v.paint_text(text, ui.PaintText {
+                    at: ui.Rect.new((rect.x + 6.0).to_f32(), rect.y.to_f32(), rect.width.to_f32(), rect.height.to_f32())
+                    color: to_ui_color(color)
+                    font
+                    pin_x: .Start
+                    pin_y: .Start
+                    scale: 1.0f32
+                    trim_cap: true
+                    shift_x: 0.0f32
+                    shift_y: 0.0f32
+                    fade_y: 0.0f32
+                })
+            }
+        }
+    }
+}
+
+/// Paints a compiled DrawList onto a Blood native GPU `ui.View<Msg>`:
+/// world quads via Gouraud-shaded `View.tris` and HUD overlays via `View.paint_rect` / `View.paint_text`.
+pub fn draw_list_to_view<Msg>(dl: DrawList, mut v: ui.View<Msg>) {
+    let vw = dl.viewport.width.to_f32()
+    let vh = dl.viewport.height.to_f32()
+    let bg_style = v.style(ui.Style {
+        bg: .Some(to_ui_color(dl.clear_color))
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let hud_style = v.style(ui.Style {
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let tris = draw_list_to_tris(dl)
+    v.stack("game2d_viewport", ui.Box {
+        w: .Fixed { pt: vw }
+        h: .Fixed { pt: vh }
+        style: bg_style
+    }) { mut v =>
+        v.tris(tris)
+        v.stack("game2d_hud", ui.Box {
+            w: .Fixed { pt: vw }
+            h: .Fixed { pt: vh }
+            style: hud_style
+        }) { mut v =>
+            paint_hud_to_view(dl.hud, mut v)
+        }
+    }
+}
+
+/// Compiles a Frame2D and paints it directly into a Blood native GPU `ui.View<Msg>`.
+pub fn render_frame_to_view<Msg>(
+    frame: game2d.types.Frame2D
+    viewport: Viewport2D
+    mut v: ui.View<Msg>
+) fails { game2d.types.GameError } {
+    let dl = compile_frame(frame, viewport)?
+    draw_list_to_view(dl, mut v)
+}
+
+@derive(Copy, Eq, Show)
+pub struct HeadlessGpuReport {
+    pub presented: u64 = 0
+    pub quads: u64 = 0
+    pub runs: u64 = 0
+    pub triangles: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum NoopMsg { None }
+
+/// Steps the Blood `ui` GPU encoder headlessly against `ui.FakeShell` (no display server required).
+pub fn verify_gpu_headless(dl: DrawList) -> HeadlessGpuReport {
+    let vw = dl.viewport.width.to_f32()
+    let vh = dl.viewport.height.to_f32()
+    let tri_count = dl.quads.len() * 2
+    let scene: ui.Scene<NoopMsg> = ui.Scene.open(256, vw, vh)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline_with(dl, mut shell, ui.OutlineText {}, { state, mut v =>
+        draw_list_to_view(state, mut v)
+    })
+    scene.close()
+    HeadlessGpuReport {
+        presented: shell.presented
+        quads: shell.quads
+        runs: shell.runs
+        triangles: tri_count
+    }
+}
+
+/// Launches a Blood native GPU window running the supplied game loop via `ui.app.run`.
+/// Callers in `main` provide `ui.WindowHost`.
+pub fn run_native_window<S, Msg: std.Clone + std.Storable>(
+    title: str
+    width: f32
+    height: f32
+    move state: S
+    draw: |S, mut ui.View<Msg>| -> ()
+    on: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()
+) -> u8 needs { ui.WindowHost } {
+    ui.app.run(title, width, height, move state, draw, on)
+}

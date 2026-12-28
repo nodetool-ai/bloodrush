@@ -1,0 +1,60 @@
+namespace game2d.tests
+
+test "e2e: standalone Ember Leap demo replay determinism, audio mix, rollback, and PPM render digest" {
+    let (s1, fb1, pcm1) = game2d.demo.run_demo_headless(.None, 160, 90)?
+    let (s2, fb2, pcm2) = game2d.demo.run_demo_headless(.None, 160, 90)?
+
+    assert s1 == s2
+    assert fb1 == fb2
+    assert pcm1 == pcm2
+
+    assert s1.ticks == 240
+    assert s1.score == 90.0
+    assert s1.health == 100.0
+    assert s1.embers_collected == 4
+    assert s1.audio_samples == 240 * 1600
+    assert s1.non_zero_audio_samples > 0
+    assert s1.replay_verified
+    assert s1.rollback_verified
+    assert s1.frame_digest.len() == 16
+    assert s1.audio_digest.len() == 16
+    assert s1.render_digest.len() == 64
+
+    let ppm1 = game2d.render2d.Framebuffer.to_ppm(fb1)
+    let ppm2 = game2d.render2d.Framebuffer.to_ppm(fb2)
+    assert ppm1.view_of() == ppm2.view_of()
+
+    // Encoded WAV decodes cleanly with expected sample rate & length
+    let wav = game2d.audio.encode_wav(pcm1.view_of(), 48000u32)?
+    let decoded = game2d.audio.decode_wav(wav.view_of())?
+    assert decoded.sample_rate == 48000u32
+    assert decoded.stereo.len() == pcm1.len()
+}
+
+test "e2e: standalone CLI check, replay (--verify-snapshot), and run match across repeated executions" {
+    let doc = game2d.demo.build_demo_document()
+    let doc_json = game2d.document.encode_document_json(doc)
+    let check_rep = game2d.cli.check_document_text(doc_json)?
+    assert check_rep.valid
+    assert check_rep.id == "ember_leap"
+    assert check_rep.scenes == 1
+
+    let decoded_doc = game2d.document.decode_document_json(doc_json)?
+    let trace = game2d.cli.make_idle_trace(42u32, 30)
+    provide { game2d.sim.BehaviorHost.Noop, game2d.sim.GameAssets.Empty } {
+        let (r1, fb1, pcm1) = game2d.cli.execute_replay(decoded_doc, trace, 128, 72, true)?
+        let (r2, fb2, pcm2) = game2d.cli.execute_replay(decoded_doc, trace, 128, 72, true)?
+        assert r1 == r2
+        assert fb1 == fb2
+        assert pcm1 == pcm2
+        assert r1.snapshot_verified
+        assert r1.ticks == 30
+        assert r1.audio_samples == 30 * 1600
+
+        let (run_rep, run_fb) = game2d.cli.execute_run_headless(decoded_doc, 42u32, 30, 128, 72)?
+        assert run_rep.frame_digest == r1.frame_digest
+        assert run_rep.audio_digest == r1.audio_digest
+        assert run_rep.render_digest == r1.render_digest
+        assert run_fb == fb1
+    }
+}

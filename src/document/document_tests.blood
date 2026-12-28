@@ -1,0 +1,326 @@
+namespace game2d.document
+
+priv fn make_sample_doc() -> Document2D {
+    let hero = game2d.types.Entity2D {
+        id: "hero"
+        name: "Hero"
+        transform: game2d.types.Transform2D.from_pos(0.0, 2.0)
+        body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, velocity: game2d.types.Vec2.zero(), gravity_scale: 1.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 1.0, height: 1.5 })
+        sprite: .Some(game2d.types.Sprite2D { width: 1.0, height: 1.5, tint: game2d.types.Color.white() })
+        gameplay: .Some(game2d.types.Gameplay { health: 100.0, score_value: 0.0, collectible: false, lifetime_ticks: .None })
+    }
+    let ground = game2d.types.Entity2D {
+        id: "ground"
+        name: "Ground"
+        transform: game2d.types.Transform2D.from_pos(0.0, -1.0)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static })
+        collider2d: .Some(game2d.types.Collider2D { width: 20.0, height: 1.0 })
+    }
+    Document2D {
+        id: "demo_game"
+        title: "Demo 2D"
+        initial_scene_id: "level1"
+        health_entity_id: .Some("hero")
+        scenes: [Scene2D { id: "level1", name: "Level 1", entities: [move ground, move hero] }]
+        assets: [game2d.types.Asset2D { id: "sheet", kind: .Image, path: "sprites/hero.png", size: 1024 }]
+    }
+}
+
+test "document validation accepts valid 2D doc and rejects asset URI schemes and traversal" {
+    let doc = make_sample_doc()
+    let validated = validate_document(doc)?
+    assert validated == doc
+    assert scene_exists(doc, "level1")
+    assert !scene_exists(doc, "missing")
+
+    let uri_doc = make_sample_doc()
+    uri_doc.assets[0].path = "file://1234567890abcdef"
+    let rejected_uri = try {
+        let _ = validate_document(uri_doc)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert rejected_uri
+
+    let trav_doc = make_sample_doc()
+    trav_doc.assets[0].path = "../secret.png"
+    let rejected_trav = try {
+        let _ = validate_document(trav_doc)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert rejected_trav
+}
+
+test "prefab DFS expansion with nested prefabs, overrides, and cycle rejection" {
+    let gem = game2d.types.Entity2D {
+        id: "gem"
+        name: "Gem"
+        transform: game2d.types.Transform2D.from_pos(1.0, 0.0)
+    }
+    let chest_body = game2d.types.Entity2D {
+        id: "body"
+        name: "Chest Body"
+        transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+    }
+    let chest_loot = game2d.types.Entity2D {
+        id: "loot"
+        name: "Loot"
+        parent_id: .Some("body")
+        prefab_id: .Some("pf_gem")
+    }
+    let instance = game2d.types.Entity2D {
+        id: "chest1"
+        name: "Chest 1"
+        prefab_id: .Some("pf_chest")
+        prefab_overrides: [game2d.types.PrefabOverride2D {
+            entity_id: "body"
+            name: .Some("Golden Chest")
+            transform: .Some(game2d.types.Transform2D.from_pos(5.0, 1.0))
+        }]
+    }
+    let doc = Document2D {
+        id: "prefab_game"
+        title: "Prefab Test"
+        initial_scene_id: "main"
+        scenes: [Scene2D { id: "main", entities: [move instance] }]
+        prefabs: [
+            Prefab2D { id: "pf_gem", entities: [move gem] }
+            Prefab2D { id: "pf_chest", entities: [move chest_body, move chest_loot] }
+        ]
+    }
+    let _ = validate_document(doc)?
+    let expanded = resolve_prefabs(doc, "main")?
+    assert expanded.len() == 4
+    // DFS order: chest1 -> chest1:body -> chest1:loot -> chest1:loot:gem
+    assert expanded[0].id == "chest1"
+    assert expanded[1].id == "chest1:body"
+    assert expanded[1].name == "Golden Chest"
+    assert expanded[1].transform.x == 5.0
+    assert expanded[1].parent_id == .Some("chest1")
+    assert expanded[2].id == "chest1:loot"
+    assert expanded[2].parent_id == .Some("chest1:body")
+    assert expanded[3].id == "chest1:loot:gem"
+    assert expanded[3].parent_id == .Some("chest1:loot")
+
+    // Cycle A -> B -> A must be rejected
+    let cyc_doc = Document2D {
+        id: "cycle_game"
+        title: "Cycle Test"
+        initial_scene_id: "main"
+        scenes: [Scene2D { id: "main", entities: [game2d.types.Entity2D { id: "root", prefab_id: .Some("pf_a") }] }]
+        prefabs: [
+            Prefab2D { id: "pf_a", entities: [game2d.types.Entity2D { id: "a", prefab_id: .Some("pf_b") }] }
+            Prefab2D { id: "pf_b", entities: [game2d.types.Entity2D { id: "b", prefab_id: .Some("pf_a") }] }
+        ]
+    }
+    let rejected_cycle = try {
+        let _ = validate_document(cyc_doc)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert rejected_cycle
+    let rejected_resolve = try {
+        let _ = resolve_prefabs(cyc_doc, "main")?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert rejected_resolve
+}
+
+test "spawn validation and prefab expansion checks parent, collisions, and physics" {
+    let doc = make_sample_doc()
+    doc.prefabs.push(Prefab2D {
+        id: "pf_bullet"
+        entities: [game2d.types.Entity2D {
+            id: "core"
+            collider2d: .Some(game2d.types.Collider2D { width: 0.2, height: 0.2, sensor: true })
+        }]
+    })
+    let live = resolve_prefabs(doc, "level1")?
+
+    let bullet = game2d.types.Entity2D {
+        id: "b1"
+        prefab_id: .Some("pf_bullet")
+        transform: game2d.types.Transform2D.from_pos(1.0, 2.0)
+    }
+    let spawned = validate_and_expand_spawn(doc, live.view_of(), bullet)?
+    assert spawned.len() == 2
+    assert spawned[0].id == "b1"
+    assert spawned[1].id == "b1:core"
+    assert spawned[1].parent_id == .Some("b1")
+
+    // Missing parent rejected
+    let orphan = game2d.types.Entity2D { id: "orphan", parent_id: .Some("nonexistent") }
+    let bad_parent = try {
+        let _ = validate_and_expand_spawn(doc, live.view_of(), orphan)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert bad_parent
+
+    // Live ID collision rejected
+    let dup = game2d.types.Entity2D { id: "hero" }
+    let bad_dup = try {
+        let _ = validate_and_expand_spawn(doc, live.view_of(), dup)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert bad_dup
+}
+
+test "transact, inverse ops, undo, redo, revision conflict, and bounded history" {
+    let orig = make_sample_doc()
+    let store = Document.new(orig.clone())?
+    assert store.revision() == 0
+    assert !store.can_undo() && !store.can_redo()
+
+    let coin = game2d.types.Entity2D {
+        id: "coin1"
+        name: "Coin"
+        transform: game2d.types.Transform2D.from_pos(3.0, 1.0)
+        gameplay: .Some(game2d.types.Gameplay { health: 1.0, score_value: 10.0, collectible: true, lifetime_ticks: .None })
+    }
+    let tx = Transaction2D {
+        request_id: "req_1"
+        expected_revision: 0
+        operations: [
+            Operation2D.AddEntity { scene_id: "level1", entity: move coin }
+            Operation2D.SetTitle { title: "Demo 2D v2" }
+        ]
+    }
+    let res1 = store.transact(tx)?
+    assert res1.revision == 1
+    assert res1.document.title == "Demo 2D v2"
+    assert res1.document.scenes[0].entities.len() == 3
+    assert res1.inverse_operations.len() == 2
+
+    // Applying inverse_operations directly also recovers original content
+    let inv_tx = Transaction2D {
+        request_id: "req_inv"
+        expected_revision: res1.revision
+        operations: res1.inverse_operations.clone()
+    }
+    let inv_res = apply_transaction(res1.document, inv_tx)?
+    assert documents_same_content(inv_res.document, orig)
+
+    // Wrong revision fails with Conflict
+    let bad_rev = try {
+        let _ = store.undo(0)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .Conflict
+    }
+    assert bad_rev
+
+    // Undo restores original content; redo restores post-tx content
+    let u = store.undo(1)?
+    assert u.revision == 2
+    assert documents_same_content(u.document, orig)
+    assert store.can_redo()
+
+    let r = store.redo(2)?
+    assert r.revision == 3
+    assert documents_same_content(r.document, res1.document)
+
+    // Bounded history caps at MAX_HISTORY_ENTRIES (64)
+    let rev = store.revision()
+    for i in 0..70 {
+        let step_tx = Transaction2D {
+            request_id: "step_$i"
+            expected_revision: rev
+            operations: [Operation2D.SetTitle { title: "Title $i" }]
+        }
+        let step_res = store.transact(step_tx)?
+        rev = step_res.revision
+    }
+    assert store.undo_depth() == MAX_HISTORY_ENTRIES
+}
+
+test "boundary JSON encode and decode roundtrip" {
+    let doc = make_sample_doc()
+    let json_text = encode_document_json(doc)
+    let decoded = decode_document_json(json_text)?
+    assert decoded == doc
+
+    let pretty = encode_document_json_pretty(doc)?
+    let decoded_pretty = decode_document_json(pretty)?
+    assert decoded_pretty == doc
+}
+
+test "all operation kinds, atomic rejection on invalid transaction, and physics hierarchy validation" {
+    let orig = make_sample_doc()
+    let store = Document.new(orig.clone())?
+
+    let extra_scene = Scene2D { id: "level2", name: "Level 2" }
+    let pf = Prefab2D { id: "pf_crate", entities: [game2d.types.Entity2D { id: "box" }] }
+    let sfx_asset = game2d.types.Asset2D { id: "jump_sfx", kind: .Audio, path: "audio/jump.wav", size: 512 }
+    let updated_ground = orig.scenes[0].entities[0].clone()
+    updated_ground.name = "Updated Ground"
+
+    let tx = Transaction2D {
+        request_id: "req_all"
+        expected_revision: 0
+        operations: [
+            Operation2D.AddScene { scene: move extra_scene }
+            Operation2D.AddPrefab { prefab: move pf }
+            Operation2D.SetAsset { asset: move sfx_asset }
+            Operation2D.UpdateEntity { scene_id: "level1", entity: move updated_ground }
+            Operation2D.CloneEntity { scene_id: "level1", entity_id: "ground", new_id: "ground_copy" }
+            Operation2D.SetInputActions { input_actions: [game2d.types.InputAction { id: "jump", bindings: ["Space"] }] }
+            Operation2D.SetGravity { gravity: game2d.types.Vec2.new(0.0, -20.0) }
+        ]
+    }
+    let res = store.transact(tx)?
+    assert res.revision == 1
+    assert res.document.scenes.len() == 2
+    assert res.document.prefabs.len() == 1
+    assert res.document.assets.len() == 2
+    assert res.document.gravity.y == -20.0
+
+    // Replaying exact inverse_operations restores original content
+    let inv_tx = Transaction2D {
+        request_id: "req_all_inv"
+        expected_revision: res.revision
+        operations: res.inverse_operations.clone()
+    }
+    let back = apply_transaction(res.document, inv_tx)?
+    assert documents_same_content(back.document, orig)
+
+    // Invalid transaction (removing initial scene) fails atomically without mutating store
+    let bad_tx = Transaction2D {
+        request_id: "req_bad"
+        expected_revision: 1
+        operations: [
+            Operation2D.SetTitle { title: "Should Not Commit" }
+            Operation2D.RemoveScene { scene_id: "level1" }
+        ]
+    }
+    let rejected = try {
+        let _ = store.transact(bad_tx)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert rejected
+    assert store.revision() == 1
+    assert store.current().title == "Demo 2D"
+
+    // Rotated 2D collider entity is rejected by physics validation
+    let bad_phys = make_sample_doc()
+    bad_phys.scenes[0].entities[1].transform.rotation = 0.5
+    let phys_rejected = try {
+        let _ = validate_document(bad_phys)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert phys_rejected
+}

@@ -1,2 +1,431 @@
 namespace game2d.document
-// Stub module registration; owned by @doc-audio.
+
+priv struct HistoryEntry {
+    doc: Document2D
+    approx_bytes: u64
+}
+
+priv fn find_scene_index(doc: Document2D, scene_id: str) -> u64 fails { game2d.types.GameError } {
+    for i in 0..doc.scenes.len() {
+        if doc.scenes[i].id == scene_id {
+            return i
+        }
+    }
+    fail game2d.types.GameError.validation("resource does not exist: $scene_id", .None)
+}
+
+priv fn find_entity_index(entities: [game2d.types.Entity2D], entity_id: str) -> u64 fails { game2d.types.GameError } {
+    for i in 0..entities.len() {
+        if entities[i].id == entity_id {
+            return i
+        }
+    }
+    fail game2d.types.GameError.validation("resource does not exist: $entity_id", .None)
+}
+
+priv fn find_prefab_index(prefabs: [Prefab2D], prefab_id: str) -> u64 fails { game2d.types.GameError } {
+    for i in 0..prefabs.len() {
+        if prefabs[i].id == prefab_id {
+            return i
+        }
+    }
+    fail game2d.types.GameError.validation("resource does not exist: $prefab_id", .None)
+}
+
+priv fn find_asset_index(assets: [game2d.types.Asset2D], asset_id: str) -> Option<u64> {
+    for i in 0..assets.len() {
+        if assets[i].id == asset_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Applies one operation to `candidate` and returns its exact inverse operation.
+priv fn apply_operation_with_inverse(mut candidate: Document2D, op: Operation2D) -> Operation2D fails { game2d.types.GameError } {
+    match op {
+        .ReplaceDocument { document } => {
+            if document.id != candidate.id {
+                fail game2d.types.GameError.validation("cannot replace document identity", .Some("/operations"))
+            }
+            let prev = candidate.clone()
+            let replacement = document.clone()
+            replacement.revision = candidate.revision
+            candidate = move replacement
+            Operation2D.ReplaceDocument { document: move prev }
+        }
+        .AddScene { scene } => {
+            for existing in candidate.scenes {
+                if existing.id == scene.id {
+                    fail game2d.types.GameError.validation("resource already exists: ${scene.id}", .Some("/operations"))
+                }
+            }
+            let scene_id = scene.id.clone()
+            candidate.scenes.push(scene.clone())
+            Operation2D.RemoveScene { scene_id: move scene_id }
+        }
+        .RemoveScene { scene_id } => {
+            if !is_valid_game_id(scene_id) {
+                fail game2d.types.GameError.validation("invalid scene_id", .Some("/operations"))
+            }
+            let idx = find_scene_index(candidate, scene_id)?
+            let removed = try { candidate.scenes.remove(idx)? } catch {
+                NotFound => fail game2d.types.GameError.validation("resource does not exist: $scene_id", .Some("/operations"))
+            }
+            Operation2D.AddScene { scene: move removed }
+        }
+        .AddEntity { scene_id, entity } => {
+            if !is_valid_game_id(scene_id) {
+                fail game2d.types.GameError.validation("invalid scene_id", .Some("/operations"))
+            }
+            let sidx = find_scene_index(candidate, scene_id)?
+            for existing in candidate.scenes[sidx].entities {
+                if existing.id == entity.id {
+                    fail game2d.types.GameError.validation("resource already exists: ${entity.id}", .Some("/operations"))
+                }
+            }
+            let entity_id = entity.id.clone()
+            candidate.scenes[sidx].entities.push(entity.clone())
+            Operation2D.RemoveEntity { scene_id: scene_id.clone(), entity_id: move entity_id }
+        }
+        .UpdateEntity { scene_id, entity } => {
+            if !is_valid_game_id(scene_id) {
+                fail game2d.types.GameError.validation("invalid scene_id", .Some("/operations"))
+            }
+            let sidx = find_scene_index(candidate, scene_id)?
+            let eidx = find_entity_index(candidate.scenes[sidx].entities.view_of(), entity.id)?
+            let prev = candidate.scenes[sidx].entities[eidx].clone()
+            candidate.scenes[sidx].entities[eidx] = entity.clone()
+            Operation2D.UpdateEntity { scene_id: scene_id.clone(), entity: move prev }
+        }
+        .RemoveEntity { scene_id, entity_id } => {
+            if !is_valid_game_id(scene_id) || !is_valid_game_id(entity_id) {
+                fail game2d.types.GameError.validation("invalid entity removal id", .Some("/operations"))
+            }
+            let sidx = find_scene_index(candidate, scene_id)?
+            let eidx = find_entity_index(candidate.scenes[sidx].entities.view_of(), entity_id)?
+            let removed = try { candidate.scenes[sidx].entities.remove(eidx)? } catch {
+                NotFound => fail game2d.types.GameError.validation("resource does not exist: $entity_id", .Some("/operations"))
+            }
+            Operation2D.AddEntity { scene_id: scene_id.clone(), entity: move removed }
+        }
+        .CloneEntity { scene_id, entity_id, new_id } => {
+            if !is_valid_game_id(scene_id) || !is_valid_game_id(entity_id) || !is_valid_game_id(new_id) {
+                fail game2d.types.GameError.validation("invalid clone_entity id", .Some("/operations"))
+            }
+            let sidx = find_scene_index(candidate, scene_id)?
+            let eidx = find_entity_index(candidate.scenes[sidx].entities.view_of(), entity_id)?
+            for existing in candidate.scenes[sidx].entities {
+                if existing.id == new_id {
+                    fail game2d.types.GameError.validation("resource already exists: $new_id", .Some("/operations"))
+                }
+            }
+            let cloned = candidate.scenes[sidx].entities[eidx].clone()
+            cloned.id = new_id.clone()
+            candidate.scenes[sidx].entities.push(move cloned)
+            Operation2D.RemoveEntity { scene_id: scene_id.clone(), entity_id: new_id.clone() }
+        }
+        .AddPrefab { prefab } => {
+            for existing in candidate.prefabs {
+                if existing.id == prefab.id {
+                    fail game2d.types.GameError.validation("resource already exists: ${prefab.id}", .Some("/operations"))
+                }
+            }
+            let prefab_id = prefab.id.clone()
+            candidate.prefabs.push(prefab.clone())
+            Operation2D.RemovePrefab { prefab_id: move prefab_id }
+        }
+        .RemovePrefab { prefab_id } => {
+            if !is_valid_game_id(prefab_id) {
+                fail game2d.types.GameError.validation("invalid prefab_id", .Some("/operations"))
+            }
+            let idx = find_prefab_index(candidate.prefabs.view_of(), prefab_id)?
+            let removed = try { candidate.prefabs.remove(idx)? } catch {
+                NotFound => fail game2d.types.GameError.validation("resource does not exist: $prefab_id", .Some("/operations"))
+            }
+            Operation2D.AddPrefab { prefab: move removed }
+        }
+        .SetAsset { asset } => {
+            match find_asset_index(candidate.assets.view_of(), asset.id) {
+                .Some(idx) => {
+                    let prev = candidate.assets[idx].clone()
+                    candidate.assets[idx] = asset.clone()
+                    Operation2D.SetAsset { asset: move prev }
+                }
+                .None => {
+                    let aid = asset.id.clone()
+                    candidate.assets.push(asset.clone())
+                    Operation2D.RemoveAsset { asset_id: move aid }
+                }
+            }
+        }
+        .RemoveAsset { asset_id } => {
+            if !is_valid_game_id(asset_id) {
+                fail game2d.types.GameError.validation("invalid asset_id", .Some("/operations"))
+            }
+            let idx = match find_asset_index(candidate.assets.view_of(), asset_id) {
+                .Some(i) => i
+                .None => fail game2d.types.GameError.validation("resource does not exist: $asset_id", .Some("/operations"))
+            }
+            let removed = try { candidate.assets.remove(idx)? } catch {
+                NotFound => fail game2d.types.GameError.validation("resource does not exist: $asset_id", .Some("/operations"))
+            }
+            Operation2D.SetAsset { asset: move removed }
+        }
+        .SetInputActions { input_actions } => {
+            let prev = candidate.input_actions.clone()
+            candidate.input_actions = input_actions.clone()
+            Operation2D.SetInputActions { input_actions: move prev }
+        }
+        .SetTitle { title } => {
+            if title.len() == 0 || title.len() > 256 {
+                fail game2d.types.GameError.validation("invalid title", .Some("/operations"))
+            }
+            let prev = candidate.title.clone()
+            candidate.title = title.clone()
+            Operation2D.SetTitle { title: move prev }
+        }
+        .SetGravity { gravity } => {
+            if !std.f64.is_finite(gravity.x) || !std.f64.is_finite(gravity.y) {
+                fail game2d.types.GameError.validation("gravity must be finite", .Some("/operations"))
+            }
+            let prev = candidate.gravity
+            candidate.gravity = gravity
+            Operation2D.SetGravity { gravity: prev }
+        }
+    }
+}
+
+priv fn validate_transaction_header(tx: Transaction2D) fails { game2d.types.GameError } {
+    if !is_valid_game_id(tx.request_id) {
+        fail game2d.types.GameError.validation("invalid request_id", .Some("/request_id"))
+    }
+    if tx.expected_revision > MAX_SAFE_REVISION {
+        fail game2d.types.GameError.validation("invalid expected_revision", .Some("/expected_revision"))
+    }
+    if tx.operations.len() == 0 || tx.operations.len() > MAX_OPERATIONS_PER_TX {
+        fail game2d.types.GameError.validation("transaction operations count out of range", .Some("/operations"))
+    }
+}
+
+priv fn reverse_ops(move ops: Vec<Operation2D>) -> Vec<Operation2D> {
+    let out: Vec<Operation2D> = Vec.with_capacity(ops.len())
+    let i = ops.len()
+    while i > 0 {
+        i = i - 1
+        out.push(ops[i].clone())
+    }
+    out
+}
+
+/// Applies a validated transaction to a `Document2D` value without history state.
+pub fn apply_transaction(doc: Document2D, tx: Transaction2D) -> TransactionResult fails { game2d.types.GameError } {
+    validate_transaction_header(tx)?
+    if doc.revision != tx.expected_revision {
+        fail game2d.types.GameError.conflict("document revision changed", .Some("/expected_revision"))
+    }
+    if doc.revision >= MAX_SAFE_REVISION {
+        fail game2d.types.GameError.resource_limit("revision exhausted")
+    }
+    let candidate = doc.clone()
+    let forward_inverses: Vec<Operation2D> = Vec.with_capacity(tx.operations.len())
+    for op in tx.operations {
+        let inv = apply_operation_with_inverse(mut candidate, op)?
+        forward_inverses.push(move inv)
+    }
+    let _ = validate_document_with_size(candidate)?
+    let next_rev = doc.revision + 1
+    candidate.revision = next_rev
+    let inverse_ops = reverse_ops(move forward_inverses)
+    TransactionResult {
+        document: move candidate
+        revision: next_rev
+        operations: tx.operations.clone()
+        inverse_operations: move inverse_ops
+    }
+}
+
+/// Stateful 2D document store with transactional mutations, inverse ops, and bounded undo/redo history.
+pub struct Document {
+    priv current: Document2D
+    priv current_bytes: u64
+    priv past: Vec<HistoryEntry>
+    priv future: Vec<HistoryEntry>
+    priv history_bytes: u64
+}
+
+pub fn Document.new(move doc: Document2D) -> Document fails { game2d.types.GameError } {
+    let approx = validate_document_with_size(doc)?
+    Document {
+        current: move doc
+        current_bytes: approx
+        past: []
+        future: []
+        history_bytes: 0
+    }
+}
+
+pub fn Document.current(store: Document) -> Document2D {
+    store.current.clone()
+}
+
+pub fn Document.revision(store: Document) -> u64 {
+    store.current.revision
+}
+
+pub fn Document.can_undo(store: Document) -> bool {
+    store.past.len() > 0
+}
+
+pub fn Document.can_redo(store: Document) -> bool {
+    store.future.len() > 0
+}
+
+pub fn Document.undo_depth(store: Document) -> u64 {
+    store.past.len()
+}
+
+pub fn Document.redo_depth(store: Document) -> u64 {
+    store.future.len()
+}
+
+priv fn push_past(mut store: Document, move entry: HistoryEntry) {
+    let entry_bytes = entry.approx_bytes
+    store.past.push(move entry)
+    store.history_bytes = store.history_bytes + entry_bytes
+    let drop_count: u64 = 0
+    let remaining = store.past.len()
+    let bytes = store.history_bytes
+    while remaining > MAX_HISTORY_ENTRIES
+        || (bytes > MAX_HISTORY_BYTES && remaining > 1) {
+        bytes = bytes - store.past[drop_count].approx_bytes
+        drop_count = drop_count + 1
+        remaining = remaining - 1
+    }
+    if drop_count > 0 {
+        let kept: Vec<HistoryEntry> = Vec.with_capacity(remaining)
+        for i in drop_count..store.past.len() {
+            kept.push(store.past[i].clone())
+        }
+        store.past = move kept
+        store.history_bytes = bytes
+    }
+}
+
+priv fn check_revision(store: Document, expected: u64) fails { game2d.types.GameError } {
+    if store.current.revision != expected {
+        fail game2d.types.GameError.conflict("document revision changed", .Some("/expected_revision"))
+    }
+}
+
+/// Atomically applies `tx`, validates the resulting document, commits on success, and records undo history.
+pub fn Document.transact(mut store: Document, tx: Transaction2D) -> TransactionResult fails { game2d.types.GameError } {
+    validate_transaction_header(tx)?
+    check_revision(store, tx.expected_revision)?
+    if store.current.revision >= MAX_SAFE_REVISION {
+        fail game2d.types.GameError.resource_limit("revision exhausted")
+    }
+
+    let candidate = store.current.clone()
+    let forward_inverses: Vec<Operation2D> = Vec.with_capacity(tx.operations.len())
+    for op in tx.operations {
+        let inv = apply_operation_with_inverse(mut candidate, op)?
+        forward_inverses.push(move inv)
+    }
+
+    let next_bytes = validate_document_with_size(candidate)?
+    let next_rev = store.current.revision + 1
+    candidate.revision = next_rev
+
+    let past_entry = HistoryEntry {
+        doc: store.current.clone()
+        approx_bytes: store.current_bytes
+    }
+    push_past(mut store, move past_entry)
+    store.future.clear()
+    store.current = candidate.clone()
+    store.current_bytes = next_bytes
+
+    let inverse_ops = reverse_ops(move forward_inverses)
+    TransactionResult {
+        document: move candidate
+        revision: next_rev
+        operations: tx.operations.clone()
+        inverse_operations: move inverse_ops
+    }
+}
+
+/// Reverts the last committed transaction, bumping revision and pushing the current state to redo history.
+pub fn Document.undo(mut store: Document, expected_revision: u64) -> TransactionResult fails { game2d.types.GameError } {
+    check_revision(store, expected_revision)?
+    if store.past.len() == 0 {
+        fail game2d.types.GameError.validation("nothing to undo", .None)
+    }
+    if store.current.revision >= MAX_SAFE_REVISION {
+        fail game2d.types.GameError.resource_limit("revision exhausted")
+    }
+
+    let restored = try { store.past.pop()? } catch {
+        NotFound => fail game2d.types.GameError.validation("nothing to undo", .None)
+    }
+    store.history_bytes = store.history_bytes - restored.approx_bytes
+
+    let next_rev = store.current.revision + 1
+    let applied_ops: Vec<Operation2D> = [Operation2D.ReplaceDocument { document: restored.doc.clone() }]
+    let inverse_ops: Vec<Operation2D> = [Operation2D.ReplaceDocument { document: store.current.clone() }]
+
+    let future_entry = HistoryEntry {
+        doc: store.current.clone()
+        approx_bytes: store.current_bytes
+    }
+    store.future.push(move future_entry)
+
+    let next_doc = restored.doc
+    next_doc.revision = next_rev
+    store.current = next_doc.clone()
+    store.current_bytes = restored.approx_bytes
+
+    TransactionResult {
+        document: move next_doc
+        revision: next_rev
+        operations: move applied_ops
+        inverse_operations: move inverse_ops
+    }
+}
+
+/// Re-applies the last undone state, bumping revision and pushing the current state back to undo history.
+pub fn Document.redo(mut store: Document, expected_revision: u64) -> TransactionResult fails { game2d.types.GameError } {
+    check_revision(store, expected_revision)?
+    if store.future.len() == 0 {
+        fail game2d.types.GameError.validation("nothing to redo", .None)
+    }
+    if store.current.revision >= MAX_SAFE_REVISION {
+        fail game2d.types.GameError.resource_limit("revision exhausted")
+    }
+
+    let restored = try { store.future.pop()? } catch {
+        NotFound => fail game2d.types.GameError.validation("nothing to redo", .None)
+    }
+
+    let next_rev = store.current.revision + 1
+    let applied_ops: Vec<Operation2D> = [Operation2D.ReplaceDocument { document: restored.doc.clone() }]
+    let inverse_ops: Vec<Operation2D> = [Operation2D.ReplaceDocument { document: store.current.clone() }]
+
+    let past_entry = HistoryEntry {
+        doc: store.current.clone()
+        approx_bytes: store.current_bytes
+    }
+    push_past(mut store, move past_entry)
+
+    let next_doc = restored.doc
+    next_doc.revision = next_rev
+    store.current = next_doc.clone()
+    store.current_bytes = restored.approx_bytes
+
+    TransactionResult {
+        document: move next_doc
+        revision: next_rev
+        operations: move applied_ops
+        inverse_operations: move inverse_ops
+    }
+}

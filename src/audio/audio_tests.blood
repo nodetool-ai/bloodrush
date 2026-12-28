@@ -1,0 +1,232 @@
+namespace game2d.audio
+
+priv fn abs_f32(x: f32) -> f32 {
+    std.f32.abs(x)
+}
+
+test "wav encode and decode stereo pcm16 roundtrip" {
+    let clip = generate_sine_clip(440.0, 0.05, 48000u32, 0.5f32)?
+    assert clip.frame_count() == 2400
+    let wav = encode_wav(clip.stereo.view_of(), clip.sample_rate)?
+    assert wav.len() == 44 + clip.stereo.len() * 2
+    let decoded = decode_wav(wav.view_of())?
+    assert decoded.sample_rate == 48000u32
+    assert decoded.stereo.len() == clip.stereo.len()
+    for i in 0..clip.stereo.len() {
+        assert abs_f32(decoded.stereo[i] - clip.stereo[i]) < 0.0002f32
+    }
+}
+
+test "wav decode mono float32 upmixes to stereo and rejects malformed" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("RIFF")
+    b.push_u32_le(36u32 + 8u32)
+    b.push_str("WAVE")
+    b.push_str("fmt ")
+    b.push_u32_le(16u32)
+    b.push_u16_le(3u16)
+    b.push_u16_le(1u16)
+    b.push_u32_le(48000u32)
+    b.push_u32_le(48000u32 * 4u32)
+    b.push_u16_le(4u16)
+    b.push_u16_le(32u16)
+    b.push_str("data")
+    b.push_u32_le(8u32)
+    b.push_u32_le(std.f32.to_bits(0.25f32))
+    b.push_u32_le(std.f32.to_bits(-0.5f32))
+    let raw = std.bytes.Bytes.into_vec(move b)
+
+    let clip = decode_wav(raw.view_of())?
+    assert clip.frame_count() == 2
+    assert clip.stereo[0] == 0.25f32 && clip.stereo[1] == 0.25f32
+    assert clip.stereo[2] == -0.5f32 && clip.stereo[3] == -0.5f32
+
+    let bad = try {
+        let _ = decode_wav([1u8, 2u8, 3u8])?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .AudioError
+    }
+    assert bad
+}
+
+test "mixer fixed 800-frame tick, bus volume/mute, spatial pan, and event dedupe" {
+    let mixer = AudioMixer.default()
+    let tone = PcmClip.new(48000u32, Vec.filled<f32>(3200, 0.5f32))
+    mixer.register_clip("beep", move tone)?
+    mixer.set_bus("sfx", 0.5f32, false)?
+    mixer.set_listener(game2d.types.Vec2.zero())?
+
+    let ev = game2d.types.AudioEvent {
+        generation: 0
+        tick: 1
+        id: "play_1"
+        kind: .Play
+        asset_id: "beep"
+        bus: "sfx"
+        volume: 1.0f32
+        loop_audio: false
+        music: false
+    }
+    assert mixer.consume(ev)?
+    // Duplicate event on same tick is ignored
+    assert !mixer.consume(ev)?
+    assert mixer.voice_count() == 1
+
+    let block1 = mixer.mix_tick()?
+    assert block1.len() == 1600
+    assert abs_f32(block1[0] - 0.25f32) < 0.0001f32
+    assert mixer.voice_count() == 1
+
+    // Muting bus produces silence while voice finishes its remaining 800 frames
+    mixer.set_bus("sfx", 0.5f32, true)?
+    let block2 = mixer.mix_tick()?
+    assert block2[0] == 0.0f32 && block2[1599] == 0.0f32
+    assert mixer.voice_count() == 0
+
+    // Spatial pan to the right (+10, 0) attenuates by 1/10 and puts all energy in right channel
+    mixer.set_bus("sfx", 1.0f32, false)?
+    let spatial = game2d.types.AudioEvent {
+        generation: 0
+        tick: 2
+        id: "right_1"
+        kind: .Play
+        asset_id: "beep"
+        bus: "sfx"
+        volume: 1.0f32
+        position: .Some(game2d.types.Vec2.new(10.0, 0.0))
+    }
+    assert mixer.consume(spatial)?
+    let block3 = mixer.mix_tick()?
+    assert abs_f32(block3[0]) < 0.0001f32
+    assert abs_f32(block3[1] - 0.05f32) < 0.0001f32
+}
+
+test "mixer snapshot restore and music reset preserve exact replay PCM parity" {
+    let mixer = AudioMixer.default()
+    let music = generate_sine_clip(220.0, 0.1, 48000u32, 0.4f32)?
+    let sfx = generate_sine_clip(660.0, 0.05, 24000u32, 0.3f32)?
+    mixer.register_clip("bgm", move music)?
+    mixer.register_clip("hit", move sfx)?
+
+    assert mixer.consume(game2d.types.AudioEvent {
+        generation: 0
+        tick: 1
+        id: "bgm_main"
+        kind: .Play
+        asset_id: "bgm"
+        bus: "music"
+        volume: 0.8f32
+        loop_audio: true
+        music: true
+    })?
+    assert mixer.consume(game2d.types.AudioEvent {
+        generation: 0
+        tick: 1
+        id: "hit_1"
+        kind: .Play
+        asset_id: "hit"
+        bus: "sfx"
+        volume: 0.9f32
+    })?
+
+    let _ = mixer.mix_tick()?
+    let snap = mixer.snapshot()
+    let expected_tick2 = mixer.mix_tick()?
+    let expected_tick3 = mixer.mix_tick()?
+
+    // Advance further then restore snapshot and verify bit-exact PCM equality
+    let _ = mixer.mix_tick()?
+    mixer.restore(snap)?
+    let replay_tick2 = mixer.mix_tick()?
+    let replay_tick3 = mixer.mix_tick()?
+    assert expected_tick2 == replay_tick2
+    assert expected_tick3 == replay_tick3
+    assert pcm_digest(expected_tick2.view_of()) == pcm_digest(replay_tick2.view_of())
+
+    // Music reset preserves music voice across generation bump
+    let mstate = mixer.music_state()
+    assert mstate.len() == 1
+    mixer.reset(2, 10, mstate.view_of())?
+    assert mixer.generation() == 2
+    assert mixer.tick() == 10
+    assert mixer.voice_count() == 1
+    assert mixer.music_state() == mstate
+}
+
+test "mixer stop event, unregister_clip, resampling, and transactional restore failure" {
+    let mixer = AudioMixer.default()
+    // 24 kHz clip with 4 frames -> takes 8 output frames at 48 kHz
+    let low_rate = PcmClip.new(24000u32, [0.2f32, 0.2f32, 0.4f32, 0.4f32, 0.6f32, 0.6f32, 0.8f32, 0.8f32])
+    mixer.register_clip("low", move low_rate)?
+    assert mixer.consume(game2d.types.AudioEvent {
+        generation: 0
+        tick: 1
+        id: "v_low"
+        kind: .Play
+        asset_id: "low"
+        bus: "sfx"
+        volume: 1.0f32
+    })?
+    let resampled = mixer.mix(4)?
+    // frame 0 -> 0.2, frame 0.5 -> lerp(0.2, 0.4, 0.5) = 0.3, frame 1.0 -> 0.4, frame 1.5 -> 0.5
+    assert abs_f32(resampled[0] - 0.2f32) < 0.0001f32
+    assert abs_f32(resampled[2] - 0.3f32) < 0.0001f32
+    assert abs_f32(resampled[4] - 0.4f32) < 0.0001f32
+    assert abs_f32(resampled[6] - 0.5f32) < 0.0001f32
+    assert mixer.voice_count() == 1
+
+    // Stop event removes active voice
+    assert mixer.consume(game2d.types.AudioEvent {
+        generation: 0
+        tick: 2
+        id: "stop_1"
+        kind: .Stop
+        voice_id: "v_low"
+    })?
+    assert mixer.voice_count() == 0
+
+    // Unregister clip removes playing voices for that asset
+    assert mixer.consume(game2d.types.AudioEvent {
+        generation: 0
+        tick: 3
+        id: "v_low_2"
+        kind: .Play
+        asset_id: "low"
+        loop_audio: true
+    })?
+    assert mixer.voice_count() == 1
+    let good_snap = mixer.snapshot()
+    mixer.unregister_clip("low")
+    assert mixer.voice_count() == 0
+
+    // Restoring a snapshot referencing a missing clip fails transactionally without mutating mixer
+    let failed_restore = try {
+        mixer.restore(good_snap)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .SnapshotError
+    }
+    assert failed_restore
+    assert mixer.voice_count() == 0
+}
+
+test "mixer extreme finite spatial positions stay finite and silent" {
+    let mixer = AudioMixer.default()
+    let tone = PcmClip.new(48000u32, Vec.filled<f32>(1600, 0.75f32))
+    mixer.register_clip("tone", move tone)?
+    mixer.set_listener(game2d.types.Vec2.new(-1.0e308, 0.0))?
+    assert mixer.consume(game2d.types.AudioEvent {
+        generation: 0
+        tick: 1
+        id: "far"
+        kind: .Play
+        asset_id: "tone"
+        position: .Some(game2d.types.Vec2.new(1.0e308, 0.0))
+    })?
+    let out = mixer.mix_tick()?
+    for s in out {
+        assert std.f32.is_finite(s)
+        assert s == 0.0f32
+    }
+}

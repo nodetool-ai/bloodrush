@@ -1,0 +1,53 @@
+namespace game2d.ecs
+
+/// Authored identity for an entity inside SceneRegistry.
+@derive(Eq, Show)
+pub struct IdentityComponent {
+    pub id: str
+    pub name: str = "Entity"
+}
+
+/// Parent/child tree links with cached hierarchy depth (0 for roots).
+@derive(Eq, Show)
+pub struct HierarchyComponent {
+    pub parent: Option<EntityId> = .None
+    pub children: Vec<EntityId> = []
+    pub depth: u32 = 0u32
+}
+
+/// Deterministic DFS authored order index for stable rendering tie-breaks.
+@derive(Copy, Eq, Show)
+pub struct AuthoredOrderComponent {
+    pub order: u64 = 0u64
+}
+
+/// Per-entity lifecycle metadata updated across ticks.
+@derive(Copy, Eq, Show)
+pub struct LifecycleMeta {
+    pub spawn_tick: u64 = 0u64
+    pub runtime_age: u64 = 0u64
+    pub transform_written: bool = false
+}
+
+/// Runtime 2D physics sync state written back after each physics step.
+@derive(Copy, Eq, Show)
+pub struct PhysicsState2D {
+    pub velocity: Option<game2d.types.Vec2> = .None
+    pub touching: Option<game2d.types.Touching2D> = .None
+    pub grounded: Option<bool> = .None
+}
+
+/// Active 2D sprite animation clip state.
+@derive(Eq, Show)
+pub struct ActiveClip2D {
+    pub clip: str = ""
+    pub animation_tick: u64 = 0u64
+}
+
+/// Authored metadata attached to an entity (props, asset IDs, behaviors).
+@derive(Eq, Show)
+pub struct AuthoredExtras {
+    pub props: Map<str, game2d.types.PropValue> = Map.new()
+    pub asset_ids: Vec<str> = []
+    pub behaviors: Vec<game2d.types.BehaviorBinding> = []
+}

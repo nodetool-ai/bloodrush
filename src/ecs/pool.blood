@@ -1,0 +1,126 @@
+namespace game2d.ecs
+
+/// Sparse-set dense component pool for O(1) lookup, insertion, swap-and-pop removal,
+/// and O(N) in-place alignment to an externally sorted EntityId order.
+@derive(Eq, Show)
+pub struct ComponentPool<T> {
+    pub sparse: Vec<Option<u64>> = []
+    pub dense_entities: Vec<EntityId> = []
+    pub dense_values: Vec<T> = []
+}
+
+pub fn ComponentPool.new<T>() -> ComponentPool<T> {
+    ComponentPool { sparse: [], dense_entities: [], dense_values: [] }
+}
+
+pub fn ComponentPool.len<T>(p: ComponentPool<T>) -> u64 {
+    p.dense_entities.len()
+}
+
+pub fn ComponentPool.is_empty<T>(p: ComponentPool<T>) -> bool {
+    p.dense_entities.is_empty()
+}
+
+pub fn ComponentPool.entities<T>(p: ComponentPool<T>) -> [EntityId] {
+    p.dense_entities.view_of()
+}
+
+pub fn ComponentPool.values_view<T>(p: ComponentPool<T>) -> [T] {
+    p.dense_values.view_of()
+}
+
+priv fn ComponentPool.dense_index_of<T>(p: ComponentPool<T>, entity: EntityId) -> Option<u64> {
+    let slot = entity.index.to_u64()
+    if slot >= p.sparse.len() {
+        return .None
+    }
+    let entry = p.sparse[slot]
+    if entry is .Some(dense_idx) {
+        if dense_idx < p.dense_entities.len() && p.dense_entities[dense_idx] == entity {
+            return .Some(dense_idx)
+        }
+    }
+    .None
+}
+
+pub fn ComponentPool.contains<T>(p: ComponentPool<T>, entity: EntityId) -> bool {
+    p.dense_index_of(entity).is_some()
+}
+
+pub fn ComponentPool.get_view<T>(p: ComponentPool<T>, entity: EntityId) -> Option<view T> {
+    if p.dense_index_of(entity) is .Some(idx) {
+        return p.dense_values.get_view(idx)
+    }
+    .None
+}
+
+pub fn ComponentPool.get_cloned<T: std.Clone>(p: ComponentPool<T>, entity: EntityId) -> Option<T> {
+    if p.dense_index_of(entity) is .Some(idx) {
+        return p.dense_values.get_cloned(idx)
+    }
+    .None
+}
+
+pub fn ComponentPool.insert<T>(mut p: ComponentPool<T>, entity: EntityId, move value: T) {
+    let slot = entity.index.to_u64()
+    let need = slot + 1u64
+    if p.sparse.len() < need {
+        p.sparse.reserve(need - p.sparse.len())
+        while p.sparse.len() < need {
+            p.sparse.push(.None)
+        }
+    }
+    if p.dense_index_of(entity) is .Some(idx) {
+        p.dense_values[idx] = move value
+        return
+    }
+    let dense_idx = p.dense_entities.len()
+    p.dense_entities.push(entity)
+    p.dense_values.push(move value)
+    p.sparse[slot] = .Some(dense_idx)
+}
+
+pub fn ComponentPool.remove<T>(mut p: ComponentPool<T>, entity: EntityId) -> Option<T> {
+    let .Some(dense_idx) = p.dense_index_of(entity) else {
+        return .None
+    }
+    let slot = entity.index.to_u64()
+    p.sparse[slot] = .None
+    let ent_res = try p.dense_entities.swap_remove(dense_idx)
+    if ent_res is .Err(_) {
+        return .None
+    }
+    let removed = try p.dense_values.swap_remove(dense_idx)
+    if dense_idx < p.dense_entities.len() {
+        let moved = p.dense_entities[dense_idx]
+        p.sparse[moved.index.to_u64()] = .Some(dense_idx)
+    }
+    removed.ok()
+}
+
+pub fn ComponentPool.clear<T>(mut p: ComponentPool<T>) {
+    p.sparse.clear()
+    p.dense_entities.clear()
+    p.dense_values.clear()
+}
+
+/// Aligns this pool's dense storage order in-place to match `target_order`
+/// (e.g. entities sorted by ascending string ID) in O(N) without cloning values.
+pub fn ComponentPool.align_to<T>(mut p: ComponentPool<T>, target_order: [EntityId]) {
+    let write_idx: u64 = 0u64
+    let i: u64 = 0u64
+    while i < target_order.len() {
+        let e = target_order[i]
+        if p.dense_index_of(e) is .Some(cur_idx) {
+            if cur_idx != write_idx {
+                let other = p.dense_entities[write_idx]
+                p.dense_entities.swap(cur_idx, write_idx)
+                p.dense_values.swap(cur_idx, write_idx)
+                p.sparse[e.index.to_u64()] = .Some(write_idx)
+                p.sparse[other.index.to_u64()] = .Some(cur_idx)
+            }
+            write_idx = write_idx + 1u64
+        }
+        i = i + 1u64
+    }
+}

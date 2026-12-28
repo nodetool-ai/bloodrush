@@ -8,5 +8,6 @@ Package {
         Dep { name: "game2d.audio" }
         Dep { name: "game2d.sim" }
         Dep { name: "game2d.render2d", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
 }

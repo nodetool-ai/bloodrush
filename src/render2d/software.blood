@@ -1,0 +1,468 @@
+namespace game2d.render2d
+
+/// Pure RGBA8 raster image used for headless sprite textures and atlas sampling.
+@derive(Eq, Show)
+pub struct RgbaImage {
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub pixels: Vec<u8> = []
+}
+
+pub fn RgbaImage.solid(width: u64, height: u64, color: game2d.types.Color) -> RgbaImage {
+    let r = to_u8_channel(color.r)
+    let g = to_u8_channel(color.g)
+    let b = to_u8_channel(color.b)
+    let a = to_u8_channel(color.a)
+    let total = width * height * 4
+    let pixels: Vec<u8> = Vec.with_capacity(total)
+    for _ in 0..(width * height) {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+    }
+    RgbaImage { width, height, pixels: move pixels }
+}
+
+/// Deterministic software RGBA8 framebuffer (zero FFI, Wasm & CI safe).
+@derive(Eq, Show)
+pub struct Framebuffer {
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub pixels: Vec<u8> = []
+}
+
+pub struct SoftwareRenderResult {
+    pub fb: Framebuffer
+    pub stats: RenderStats
+    pub digest: str
+}
+
+priv fn smin(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+priv fn smax(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+priv fn sclamp(x: f64, lo: f64, hi: f64) -> f64 { smin(smax(x, lo), hi) }
+
+priv fn to_u8_channel(v: f64) -> u8 {
+    let clamped = sclamp(v, 0.0, 1.0)
+    let scaled = std.f64.floor(clamped * 255.0 + 0.5)
+    let i = scaled.to_i64()
+    if i <= 0 { return 0u8 }
+    if i >= 255 { return 255u8 }
+    i.to_u8()
+}
+
+pub fn Framebuffer.new(width: u64, height: u64, clear: game2d.types.Color) -> Framebuffer {
+    let r = to_u8_channel(clear.r)
+    let g = to_u8_channel(clear.g)
+    let b = to_u8_channel(clear.b)
+    let a = to_u8_channel(clear.a)
+    let count = width * height
+    let pixels: Vec<u8> = Vec.with_capacity(count * 4)
+    for _ in 0..count {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+    }
+    Framebuffer { width, height, pixels: move pixels }
+}
+
+pub fn Framebuffer.get_rgba(fb: Framebuffer, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    if x >= fb.width || y >= fb.height { return (0u8, 0u8, 0u8, 0u8) }
+    let idx = (y * fb.width + x) * 4
+    (fb.pixels[idx], fb.pixels[idx + 1], fb.pixels[idx + 2], fb.pixels[idx + 3])
+}
+
+priv fn blend_pixel(
+    mut fb: Framebuffer
+    x: u64
+    y: u64
+    sr: f64
+    sg: f64
+    sb: f64
+    sa: f64
+    additive: bool
+) {
+    if x >= fb.width || y >= fb.height || sa <= 0.0 { return }
+    let idx = (y * fb.width + x) * 4
+    let dr = fb.pixels[idx].to_f64() / 255.0
+    let dg = fb.pixels[idx + 1].to_f64() / 255.0
+    let db = fb.pixels[idx + 2].to_f64() / 255.0
+    let da = fb.pixels[idx + 3].to_f64() / 255.0
+
+    let out_r = if additive { dr + sr * sa } else { sr * sa + dr * (1.0 - sa) }
+    let out_g = if additive { dg + sg * sa } else { sg * sa + dg * (1.0 - sa) }
+    let out_b = if additive { db + sb * sa } else { sb * sa + db * (1.0 - sa) }
+    let out_a = sa + da * (1.0 - sa)
+
+    fb.pixels[idx] = to_u8_channel(out_r)
+    fb.pixels[idx + 1] = to_u8_channel(out_g)
+    fb.pixels[idx + 2] = to_u8_channel(out_b)
+    fb.pixels[idx + 3] = to_u8_channel(out_a)
+}
+
+priv fn sample_texture(
+    textures: Map<str, RgbaImage>
+    asset_id: str
+    frame: Option<game2d.types.SpriteFrame>
+    u: f64
+    v: f64
+) -> (f64, f64, f64, f64) {
+    if asset_id.is_empty() { return (1.0, 1.0, 1.0, 1.0) }
+    let .Some(img) = textures.get_view(asset_id) else {
+        return (1.0, 1.0, 1.0, 1.0)
+    }
+    if img.width == 0 || img.height == 0 { return (1.0, 1.0, 1.0, 1.0) }
+    let fx: f64 = 0.0
+    let fy: f64 = 0.0
+    let fw: f64 = img.width.to_f64()
+    let fh: f64 = img.height.to_f64()
+    if frame is .Some(fr) {
+        if fr.width > 0 && fr.height > 0 {
+            fx = fr.x.to_f64()
+            fy = fr.y.to_f64()
+            fw = fr.width.to_f64()
+            fh = fr.height.to_f64()
+        }
+    }
+    let tx = std.f64.floor(fx + sclamp(u, 0.0, 0.999999) * fw).to_i64()
+    let ty = std.f64.floor(fy + sclamp(v, 0.0, 0.999999) * fh).to_i64()
+    let ix = if tx < 0 { 0u64 } else if tx.to_u64() >= img.width { img.width - 1 } else { tx.to_u64() }
+    let iy = if ty < 0 { 0u64 } else if ty.to_u64() >= img.height { img.height - 1 } else { ty.to_u64() }
+    let idx = (iy * img.width + ix) * 4
+    (
+        img.pixels[idx].to_f64() / 255.0,
+        img.pixels[idx + 1].to_f64() / 255.0,
+        img.pixels[idx + 2].to_f64() / 255.0,
+        img.pixels[idx + 3].to_f64() / 255.0
+    )
+}
+
+priv fn edge_fn(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
+    (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+}
+
+priv fn rasterize_triangle(
+    mut fb: Framebuffer
+    lighting: ResolvedLighting2D
+    textures: Map<str, RgbaImage>
+    q: DrawQuad
+    x0: f64, y0: f64, u0: f64, v0: f64, wx0: f64, wy0: f64
+    x1: f64, y1: f64, u1: f64, v1: f64, wx1: f64, wy1: f64
+    x2: f64, y2: f64, u2: f64, v2: f64, wx2: f64, wy2: f64
+) {
+    let area = edge_fn(x0, y0, x1, y1, x2, y2)
+    if std.f64.abs(area) < 0.000001 { return }
+
+    let min_xf = std.f64.floor(smin(x0, smin(x1, x2)))
+    let max_xf = std.f64.ceil(smax(x0, smax(x1, x2)))
+    let min_yf = std.f64.floor(smin(y0, smin(y1, y2)))
+    let max_yf = std.f64.ceil(smax(y0, smax(y1, y2)))
+
+    let min_x = if min_xf < 0.0 { 0u64 } else { min_xf.to_i64().to_u64() }
+    let min_y = if min_yf < 0.0 { 0u64 } else { min_yf.to_i64().to_u64() }
+    if max_xf < 0.0 || max_yf < 0.0 { return }
+    let max_x_raw = max_xf.to_i64().to_u64()
+    let max_y_raw = max_yf.to_i64().to_u64()
+    let max_x = if max_x_raw >= fb.width { fb.width } else { max_x_raw }
+    let max_y = if max_y_raw >= fb.height { fb.height } else { max_y_raw }
+    if min_x >= max_x || min_y >= max_y { return }
+
+    let inv_area = 1.0 / area
+    let additive = q.blend == .Additive
+    let has_tex = !q.asset_id.is_empty() && textures.contains(q.asset_id)
+
+    for py in min_y..max_y {
+        let cy = py.to_f64() + 0.5
+        for px in min_x..max_x {
+            let cx = px.to_f64() + 0.5
+            let w0 = edge_fn(x1, y1, x2, y2, cx, cy) * inv_area
+            let w1 = edge_fn(x2, y2, x0, y0, cx, cy) * inv_area
+            let w2 = edge_fn(x0, y0, x1, y1, cx, cy) * inv_area
+            if w0 < -0.000001 || w1 < -0.000001 || w2 < -0.000001 { continue }
+
+            let (tr, tg, tb, ta): (f64, f64, f64, f64) = if has_tex {
+                let u = w0 * u0 + w1 * u1 + w2 * u2
+                let v = w0 * v0 + w1 * v1 + w2 * v2
+                sample_texture(textures, q.asset_id, q.frame, u, v)
+            } else {
+                (1.0, 1.0, 1.0, 1.0)
+            }
+
+            let cr = tr * q.tint.r
+            let cg = tg * q.tint.g
+            let cb = tb * q.tint.b
+            let ca = ta * q.opacity
+            if ca <= 0.0 { continue }
+
+            if !q.unlit {
+                let wx = w0 * wx0 + w1 * wx1 + w2 * wx2
+                let wy = w0 * wy0 + w1 * wy1 + w2 * wy2
+                let (lr, lg, lb) = eval_lighting(lighting, wx, wy)
+                cr = cr * lr
+                cg = cg * lg
+                cb = cb * lb
+            }
+            blend_pixel(mut fb, px, py, cr, cg, cb, ca, additive)
+        }
+    }
+}
+
+priv fn fill_rect_px(
+    mut fb: Framebuffer
+    rect: ScreenRect
+    color: game2d.types.Color
+) {
+    if rect.width <= 0.0 || rect.height <= 0.0 || color.a <= 0.0 { return }
+    let x0f = std.f64.floor(rect.x)
+    let y0f = std.f64.floor(rect.y)
+    let x1f = std.f64.ceil(rect.x + rect.width)
+    let y1f = std.f64.ceil(rect.y + rect.height)
+    if x1f <= 0.0 || y1f <= 0.0 { return }
+    let x0 = if x0f < 0.0 { 0u64 } else { x0f.to_i64().to_u64() }
+    let y0 = if y0f < 0.0 { 0u64 } else { y0f.to_i64().to_u64() }
+    let x1_raw = x1f.to_i64().to_u64()
+    let y1_raw = y1f.to_i64().to_u64()
+    let x1 = if x1_raw > fb.width { fb.width } else { x1_raw }
+    let y1 = if y1_raw > fb.height { fb.height } else { y1_raw }
+    if x0 >= x1 || y0 >= y1 { return }
+
+    for py in y0..y1 {
+        for px in x0..x1 {
+            blend_pixel(mut fb, px, py, color.r, color.g, color.b, color.a, false)
+        }
+    }
+}
+
+priv fn stroke_rect_px(
+    mut fb: Framebuffer
+    rect: ScreenRect
+    color: game2d.types.Color
+) {
+    if rect.width <= 1.0 || rect.height <= 1.0 || color.a <= 0.0 { return }
+    fill_rect_px(mut fb, ScreenRect { x: rect.x, y: rect.y, width: rect.width, height: 1.0 }, color)
+    fill_rect_px(mut fb, ScreenRect { x: rect.x, y: rect.y + rect.height - 1.0, width: rect.width, height: 1.0 }, color)
+    fill_rect_px(mut fb, ScreenRect { x: rect.x, y: rect.y, width: 1.0, height: rect.height }, color)
+    fill_rect_px(mut fb, ScreenRect { x: rect.x + rect.width - 1.0, y: rect.y, width: 1.0, height: rect.height }, color)
+}
+
+/// Compact deterministic 3x5 bitmap font rows (3 bits wide x 5 rows packed in 15 bits)
+/// for legible headless HUD text in PPM snapshots without external font files.
+priv fn glyph_3x5(ch: u8) -> u32 {
+    let c = if ch >= 'a' && ch <= 'z' { ch - 32u8 } else { ch }
+    match c {
+        '0' => 31599u32  // 111 101 101 101 111
+        '1' => 11415u32  // 010 110 010 010 111
+        '2' => 29671u32  // 111 001 111 100 111
+        '3' => 29647u32  // 111 001 111 001 111
+        '4' => 23497u32  // 101 101 111 001 001
+        '5' => 31183u32  // 111 100 111 001 111
+        '6' => 31215u32  // 111 100 111 101 111
+        '7' => 29257u32  // 111 001 001 001 001
+        '8' => 31727u32  // 111 101 111 101 111
+        '9' => 31695u32  // 111 101 111 001 111
+        'A' => 11245u32  // 010 101 111 101 101
+        'B' => 27566u32  // 110 101 110 101 110
+        'C' => 14627u32  // 011 100 100 100 011
+        'D' => 27502u32  // 110 101 101 101 110
+        'E' => 31143u32  // 111 100 110 100 111
+        'F' => 31140u32  // 111 100 110 100 100
+        'G' => 14699u32  // 011 100 101 101 011
+        'H' => 23533u32  // 101 101 111 101 101
+        'I' => 29847u32  // 111 010 010 010 111
+        'J' => 4686u32   // 001 001 001 101 110
+        'K' => 23469u32  // 101 101 110 101 101
+        'L' => 18727u32  // 100 100 100 100 111
+        'M' => 24557u32  // 101 111 111 101 101
+        'N' => 28013u32  // 110 101 101 101 101
+        'O' => 31599u32  // 111 101 101 101 111
+        'P' => 27556u32  // 110 101 110 100 100
+        'Q' => 31597u32  // 111 101 101 111 001
+        'R' => 27565u32  // 110 101 110 101 101
+        'S' => 31183u32  // 111 100 111 001 111
+        'T' => 29842u32  // 111 010 010 010 010
+        'U' => 23407u32  // 101 101 101 101 111
+        'V' => 23402u32  // 101 101 101 101 010
+        'W' => 23421u32  // 101 101 111 111 101
+        'X' => 23213u32  // 101 101 010 101 101
+        'Y' => 23186u32  // 101 101 010 010 010
+        'Z' => 29351u32  // 111 001 010 100 111
+        ':' => 1040u32   // 000 010 000 010 000
+        '-' => 448u32    // 000 000 111 000 000
+        '+' => 1488u32   // 000 010 111 010 000
+        '/' => 4772u32   // 001 001 010 100 100
+        '.' => 2u32      // 000 000 000 000 010
+        '!' => 9346u32   // 010 010 010 000 010
+        '%' => 21157u32  // 101 001 010 100 101
+        _ => 0u32
+    }
+}
+
+priv fn draw_bitmap_text(
+    mut fb: Framebuffer
+    rect: ScreenRect
+    text: str
+    color: game2d.types.Color
+) {
+    let scale: u64 = if rect.height >= 20.0 { 2 } else { 1 }
+    let start_x = std.f64.floor(rect.x + 4.0).to_i64()
+    let glyph_h = (5 * scale).to_f64()
+    let start_y = std.f64.floor(rect.y + smax(0.0, (rect.height - glyph_h) * 0.5)).to_i64()
+    let max_x = std.f64.floor(rect.x + rect.width - 2.0).to_i64()
+    let bytes: [u8] = text
+    let cursor_x = start_x
+    let step_x = (4 * scale).to_i64()
+
+    for i in 0..bytes.len() {
+        if cursor_x + (3 * scale).to_i64() > max_x { break }
+        let bits = glyph_3x5(bytes[i])
+        if bits != 0u32 {
+            for row in 0..5u64 {
+                for col in 0..3u64 {
+                    let shift = (14 - (row * 3 + col)).to_u32()
+                    if ((bits >> shift) & 1u32) != 0u32 {
+                        for sy in 0..scale {
+                            for sx in 0..scale {
+                                let px = cursor_x + (col * scale + sx).to_i64()
+                                let py = start_y + (row * scale + sy).to_i64()
+                                if px >= 0 && py >= 0 {
+                                    blend_pixel(mut fb, px.to_u64(), py.to_u64(), color.r, color.g, color.b, color.a, false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cursor_x = cursor_x + step_x
+    }
+}
+
+priv fn rasterize_hud(mut fb: Framebuffer, hud: Vec<HudDrawCmd>) {
+    for cmd in hud {
+        match cmd {
+            .Panel { rect, color, border_color, .. } => {
+                fill_rect_px(mut fb, rect, color)
+                if border_color is .Some(bc) {
+                    stroke_rect_px(mut fb, rect, bc)
+                }
+            }
+            .Text { rect, text, color, .. } => {
+                draw_bitmap_text(mut fb, rect, text, color)
+            }
+            .Bar { rect, fraction, fill_color, bg_color, .. } => {
+                fill_rect_px(mut fb, rect, bg_color)
+                let fill_w = rect.width * sclamp(fraction, 0.0, 1.0)
+                if fill_w > 0.0 {
+                    fill_rect_px(
+                        mut fb,
+                        ScreenRect { x: rect.x, y: rect.y, width: fill_w, height: rect.height },
+                        fill_color
+                    )
+                }
+                stroke_rect_px(mut fb, rect, game2d.types.Color.rgba(0.65, 0.7, 0.8, 0.9))
+            }
+            .Button { rect, text, .. } => {
+                fill_rect_px(mut fb, rect, game2d.types.Color.rgba(40.0 / 255.0, 46.0 / 255.0, 58.0 / 255.0, 0.94))
+                stroke_rect_px(mut fb, rect, game2d.types.Color.rgba(155.0 / 255.0, 163.0 / 255.0, 178.0 / 255.0, 1.0))
+                draw_bitmap_text(mut fb, rect, text, game2d.types.Color.rgba(0.96, 0.97, 0.98, 1.0))
+            }
+        }
+    }
+}
+
+/// Renders a compiled DrawList into a deterministic RGBA8 software Framebuffer.
+pub fn render_draw_list(dl: DrawList, textures: Map<str, RgbaImage>) -> Framebuffer {
+    let fb = Framebuffer.new(dl.viewport.width, dl.viewport.height, dl.clear_color)
+    for q in dl.quads {
+        // Two triangles per quad: (0, 1, 2) and (0, 2, 3)
+        rasterize_triangle(
+            mut fb, dl.lighting, textures, q,
+            q.sx0, q.sy0, q.u0, q.v0, q.wx0, q.wy0,
+            q.sx1, q.sy1, q.u1, q.v1, q.wx1, q.wy1,
+            q.sx2, q.sy2, q.u2, q.v2, q.wx2, q.wy2
+        )
+        rasterize_triangle(
+            mut fb, dl.lighting, textures, q,
+            q.sx0, q.sy0, q.u0, q.v0, q.wx0, q.wy0,
+            q.sx2, q.sy2, q.u2, q.v2, q.wx2, q.wy2,
+            q.sx3, q.sy3, q.u3, q.v3, q.wx3, q.wy3
+        )
+    }
+    rasterize_hud(mut fb, dl.hud)
+    move fb
+}
+
+/// Encodes the Framebuffer as a binary PPM (P6) image.
+pub fn Framebuffer.to_ppm(fb: Framebuffer) -> std.bytes.Bytes {
+    let header = "P6\n${fb.width} ${fb.height}\n255\n"
+    let out = std.bytes.Bytes.with_capacity(header.len() + fb.width * fb.height * 3)
+    out.push_str(header)
+    let count = fb.width * fb.height
+    for i in 0..count {
+        let off = i * 4
+        out.push_byte(fb.pixels[off])
+        out.push_byte(fb.pixels[off + 1])
+        out.push_byte(fb.pixels[off + 2])
+    }
+    move out
+}
+
+priv fn hex_digit(n: u8) -> str {
+    match n {
+        0u8 => "0"
+        1u8 => "1"
+        2u8 => "2"
+        3u8 => "3"
+        4u8 => "4"
+        5u8 => "5"
+        6u8 => "6"
+        7u8 => "7"
+        8u8 => "8"
+        9u8 => "9"
+        10u8 => "a"
+        11u8 => "b"
+        12u8 => "c"
+        13u8 => "d"
+        14u8 => "e"
+        _ => "f"
+    }
+}
+
+/// Computes a deterministic SHA-256 hex digest over dimensions and RGBA8 pixels.
+pub fn Framebuffer.digest_hex(fb: Framebuffer) -> str {
+    let buf = std.bytes.Bytes.with_capacity(16 + fb.pixels.len())
+    buf.push_u64_le(fb.width)
+    buf.push_u64_le(fb.height)
+    buf.push_bytes(fb.pixels)
+    let digest = std.crypto.sha256(buf.view_of())
+    let out = ""
+    for i in 0..32u64 {
+        let b = digest[i]
+        out.push(hex_digit(b >> 4u8))
+        out.push(hex_digit(b & 15u8))
+    }
+    move out
+}
+
+/// Compiles and software-renders a Frame2D with optional texture atlas, returning pixels + SHA-256 digest.
+pub fn render_frame(
+    frame: game2d.types.Frame2D
+    viewport: Viewport2D
+    textures: Map<str, RgbaImage>
+) -> SoftwareRenderResult fails { game2d.types.GameError } {
+    let dl = compile_frame(frame, viewport)?
+    let stats = dl.stats.clone()
+    let fb = render_draw_list(dl, textures)
+    let digest = Framebuffer.digest_hex(fb)
+    SoftwareRenderResult { fb: move fb, stats: move stats, digest: move digest }
+}
+
+/// Compiles and software-renders a Frame2D using solid tinted shapes (no external textures required).
+pub fn render_frame_solid(
+    frame: game2d.types.Frame2D
+    viewport: Viewport2D
+) -> SoftwareRenderResult fails { game2d.types.GameError } {
+    let empty: Map<str, RgbaImage> = Map.new()
+    render_frame(frame, viewport, empty)?
+}

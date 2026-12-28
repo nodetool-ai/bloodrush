@@ -1,0 +1,230 @@
+namespace game2d.sim
+
+/// Read-only view of entities exposed to typed behaviors during a tick or flush round.
+/// Behaviors never mutate ECS storage directly; they inspect `WorldView` and emit `Vec<Command>`.
+@derive(Eq, Show)
+pub struct WorldView {
+    pub entities: Vec<game2d.types.RuntimeEntity2D> = []
+    pub index_by_id: Map<str, u64> = Map.new()
+}
+
+pub fn WorldView.from_entities(move entities: Vec<game2d.types.RuntimeEntity2D>) -> WorldView {
+    let idx: Map<str, u64> = Map.new()
+    for i in 0..entities.len() {
+        idx.insert(entities[i].authored.id.clone(), i)
+    }
+    WorldView { entities: move entities, index_by_id: move idx }
+}
+
+pub fn WorldView.count(w: WorldView) -> u64 {
+    w.entities.len()
+}
+
+pub fn WorldView.has(w: WorldView, id: str) -> bool {
+    w.index_by_id.contains(id)
+}
+
+pub fn WorldView.get(w: WorldView, id: str) -> Option<game2d.types.RuntimeEntity2D> {
+    if w.index_by_id.get_view(id) is .Some(idx) {
+        return w.entities.get_cloned(idx)
+    }
+    .None
+}
+
+/// Declares which lifecycle hooks a behavior implements so unused hot-path hooks
+/// (notably `on_late_update` and `on_destroy`) can be skipped with zero overhead.
+@derive(Copy, Eq, Show)
+pub struct BehaviorHooks {
+    pub on_start: bool = true
+    pub on_scene_enter: bool = true
+    pub on_contact: bool = true
+    pub on_event: bool = true
+    pub on_timer: bool = true
+    pub on_fixed_update: bool = true
+    pub on_late_update: bool = false
+    pub on_destroy: bool = true
+}
+
+pub fn BehaviorHooks.default_hooks() -> BehaviorHooks {
+    BehaviorHooks {}
+}
+
+pub fn BehaviorHooks.all() -> BehaviorHooks {
+    BehaviorHooks {
+        on_start: true
+        on_scene_enter: true
+        on_contact: true
+        on_event: true
+        on_timer: true
+        on_fixed_update: true
+        on_late_update: true
+        on_destroy: true
+    }
+}
+
+pub fn BehaviorHooks.none() -> BehaviorHooks {
+    BehaviorHooks {
+        on_start: false
+        on_scene_enter: false
+        on_contact: false
+        on_event: false
+        on_timer: false
+        on_fixed_update: false
+        on_late_update: false
+        on_destroy: false
+    }
+}
+
+/// Immutable per-invocation context passed to typed Blood behaviors.
+@derive(Eq, Show)
+pub struct BehaviorContext {
+    pub tick: u64 = 0
+    pub generation: u64 = 1
+    pub scene_id: str = ""
+    pub entity_id: str = ""
+    pub binding_id: str = ""
+    pub behavior_id: str = ""
+    pub props: Map<str, game2d.types.PropValue> = Map.new()
+    pub input: game2d.types.TickInput = game2d.types.TickInput {}
+    pub query_results: Vec<game2d.types.SpatialQueryResult> = []
+    pub world: WorldView = WorldView {}
+    pub rng: u32 = 1u32
+}
+
+/// Pure output returned by a behavior hook: updated state, emitted commands, and optional RNG advance.
+@derive(Eq, Show)
+pub struct BehaviorOutput {
+    pub state: game2d.types.PropValue = game2d.types.PropValue.Null
+    pub commands: Vec<game2d.types.Command> = []
+    pub rng: Option<u32> = .None
+}
+
+pub fn BehaviorOutput.unchanged(state: game2d.types.PropValue) -> BehaviorOutput {
+    BehaviorOutput { state: state.clone(), commands: [], rng: .None }
+}
+
+pub fn BehaviorOutput.with_commands(
+    move state: game2d.types.PropValue,
+    move commands: Vec<game2d.types.Command>,
+) -> BehaviorOutput {
+    BehaviorOutput { state: move state, commands: move commands, rng: .None }
+}
+
+pub fn BehaviorOutput.with_rng(
+    move state: game2d.types.PropValue,
+    move commands: Vec<game2d.types.Command>,
+    rng: u32,
+) -> BehaviorOutput {
+    BehaviorOutput { state: move state, commands: move commands, rng: .Some(rng) }
+}
+
+/// Typed Blood behavior dispatch service replacing embedded Luau.
+/// Games, demos, and tests implement a `layer` for `BehaviorHost` and wire it via `provide`.
+pub service BehaviorHost default BehaviorHost.Noop {
+    fn hooks(behavior_id: str) -> BehaviorHooks
+    fn on_start(ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput fails { game2d.types.GameError }
+    fn on_scene_enter(ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput fails { game2d.types.GameError }
+    fn on_contact(ctx: BehaviorContext, contact: game2d.types.ContactEvent, state: game2d.types.PropValue) -> BehaviorOutput fails { game2d.types.GameError }
+    fn on_event(ctx: BehaviorContext, event: game2d.types.GameEvent, state: game2d.types.PropValue) -> BehaviorOutput fails { game2d.types.GameError }
+    fn on_timer(ctx: BehaviorContext, timer_name: str, state: game2d.types.PropValue) -> BehaviorOutput fails { game2d.types.GameError }
+    fn on_fixed_update(ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput fails { game2d.types.GameError }
+    fn on_late_update(ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput fails { game2d.types.GameError }
+    fn on_destroy(ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput fails { game2d.types.GameError }
+}
+
+pub layer BehaviorHost.Noop: BehaviorHost {
+    fn hooks(_behavior_id: str) -> BehaviorHooks {
+        BehaviorHooks.none()
+    }
+    fn on_start(_ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput {
+        BehaviorOutput.unchanged(state)
+    }
+    fn on_scene_enter(_ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput {
+        BehaviorOutput.unchanged(state)
+    }
+    fn on_contact(_ctx: BehaviorContext, _contact: game2d.types.ContactEvent, state: game2d.types.PropValue) -> BehaviorOutput {
+        BehaviorOutput.unchanged(state)
+    }
+    fn on_event(_ctx: BehaviorContext, _event: game2d.types.GameEvent, state: game2d.types.PropValue) -> BehaviorOutput {
+        BehaviorOutput.unchanged(state)
+    }
+    fn on_timer(_ctx: BehaviorContext, _timer_name: str, state: game2d.types.PropValue) -> BehaviorOutput {
+        BehaviorOutput.unchanged(state)
+    }
+    fn on_fixed_update(_ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput {
+        BehaviorOutput.unchanged(state)
+    }
+    fn on_late_update(_ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput {
+        BehaviorOutput.unchanged(state)
+    }
+    fn on_destroy(_ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput {
+        BehaviorOutput.unchanged(state)
+    }
+}
+
+/// Host edge capability for persisting/loading bounded save slots (`progress` / `settings`).
+/// Headless simulation and replay stay 100% pure by providing `SaveStore.Noop` or `SaveStore.Memory`.
+pub service SaveStore default SaveStore.Noop {
+    fn save(scope: game2d.types.SaveScope, slot: str, data: str) -> () fails { game2d.types.GameError }
+    fn load(scope: game2d.types.SaveScope, slot: str) -> Option<str> fails { game2d.types.GameError }
+}
+
+pub layer SaveStore.Noop: SaveStore {
+    fn save(_scope: game2d.types.SaveScope, _slot: str, _data: str) -> () { () }
+    fn load(_scope: game2d.types.SaveScope, _slot: str) -> Option<str> { .None }
+}
+
+priv fn save_slot_key(scope: game2d.types.SaveScope, slot: str) -> str {
+    let prefix = match scope {
+        .Progress => "progress:"
+        .Settings => "settings:"
+    }
+    let out = prefix.clone()
+    out.push(slot)
+    out
+}
+
+pub layer SaveStore.Memory: SaveStore {
+    let store: std.sync.Shared<std.sync.Mutex<Map<str, str>>> =
+        std.sync.Shared.new_mutex<Map<str, str>>(Map.new())
+
+    fn save(scope: game2d.types.SaveScope, slot: str, data: str) -> () fails { game2d.types.GameError } {
+        validate_save_slot(scope, slot)?
+        validate_save_data(data)?
+        let key = save_slot_key(scope, slot)
+        store.with_mutex { mut m =>
+            m.insert(move key, data.clone())
+        }
+    }
+
+    fn load(scope: game2d.types.SaveScope, slot: str) -> Option<str> fails { game2d.types.GameError } {
+        validate_save_slot(scope, slot)?
+        let key = save_slot_key(scope, slot)
+        store.with_mutex { mut m =>
+            m.lookup(key)
+        }
+    }
+}
+
+/// Host edge capability for looking up audio PCM clips and asset availability without filesystem I/O.
+pub service GameAssets default GameAssets.Empty {
+    fn has_asset(asset_id: str) -> bool
+    fn audio_clip(asset_id: str) -> Option<game2d.audio.PcmClip>
+}
+
+pub layer GameAssets.Empty: GameAssets {
+    fn has_asset(_asset_id: str) -> bool { false }
+    fn audio_clip(_asset_id: str) -> Option<game2d.audio.PcmClip> { .None }
+}
+
+pub layer GameAssets.Memory(clips: Map<str, game2d.audio.PcmClip>): GameAssets {
+    fn has_asset(asset_id: str) -> bool {
+        clips.contains(asset_id)
+    }
+    fn audio_clip(asset_id: str) -> Option<game2d.audio.PcmClip> {
+        clips.lookup(asset_id)
+    }
+}
+
+/// Pure default host-edge bundle for deterministic headless simulation and tests.
+pub bundle PureSim = { BehaviorHost.Noop, GameAssets.Empty, SaveStore.Noop }

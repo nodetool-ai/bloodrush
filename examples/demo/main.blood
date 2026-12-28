@@ -1,3 +1,239 @@
 namespace game2d.demo
-// Stub entry registration; owned by @render2d.
-pub fn main() -> u8 { 0 }
+
+@derive(Copy, Eq)
+priv enum DemoMsg {
+    Tick
+    Left
+    Right
+    Stop
+    Jump
+    Reset
+    Quit
+}
+
+priv struct DemoWindowState {
+    session: game2d.sim.Session
+    initial_snapshot: game2d.sim.SessionSnapshot
+    clips: Map<str, game2d.audio.PcmClip>
+    frame: game2d.types.Frame2D
+    viewport: game2d.render2d.Viewport2D
+    move_x: f64 = 0.0
+    jump_queued: bool = false
+    started: bool = false
+    last_error: Option<str> = .None
+}
+
+priv fn draw_demo_window(s: DemoWindowState, mut v: ui.View<DemoMsg>) {
+    let none = ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }
+    v.key(.Left, none, .Left)
+    v.key(.Right, none, .Right)
+    v.key(.Char { ch: 97u32 }, none, .Left)
+    v.key(.Char { ch: 100u32 }, none, .Right)
+    v.key(.Down, none, .Stop)
+    v.key(.Char { ch: 115u32 }, none, .Stop)
+    v.key(.Space, none, .Jump)
+    v.key(.Up, none, .Jump)
+    v.key(.Char { ch: 119u32 }, none, .Jump)
+    v.key(.Char { ch: 114u32 }, none, .Reset)
+    v.key(.Escape, none, .Quit)
+
+    try {
+        game2d.render2d.render_frame_to_view(s.frame, s.viewport, mut v)?
+    } catch {
+        game2d.types.GameError { message, .. } => {
+            let err_style = v.style(ui.Style { color: .Some(ui.Color { r: 1.0f32, g: 0.3f32, b: 0.3f32, a: 1.0f32 }), ..ui.Style.plain() })
+            v.text("demo_render_error", "Render error: $message", err_style)
+        }
+    }
+}
+
+priv fn on_demo_window(mut s: DemoWindowState, move msg: DemoMsg, mut cmds: ui.Cmds<DemoMsg>) {
+    if !s.started {
+        s.started = true
+        cmds.after(std.time.Duration { ns: 16666667i64 }, .Tick)
+    }
+    match move msg {
+        .Left => { s.move_x = -1.0 }
+        .Right => { s.move_x = 1.0 }
+        .Stop => { s.move_x = 0.0 }
+        .Jump => { s.jump_queued = true }
+        .Reset => {
+            s.move_x = 0.0
+            s.jump_queued = false
+            s.last_error = .None
+            try {
+                s.session.restore(s.initial_snapshot)?
+                s.frame = s.session.frame()?
+            } catch {
+                game2d.types.GameError { message, .. } => { s.last_error = .Some(message) }
+            }
+        }
+        .Quit => { cmds.quit() }
+        .Tick => {
+            let input = game2d.types.TickInput {
+                move_vec: .Some(game2d.types.Vec2.new(s.move_x, 0.0))
+                jump: s.jump_queued
+            }
+            s.jump_queued = false
+            try {
+                provide { DemoBehaviors, game2d.sim.GameAssets.Memory(s.clips.clone()) } {
+                    s.frame = s.session.step(input)?
+                }
+                s.last_error = .None
+            } catch {
+                game2d.types.GameError { message, .. } => { s.last_error = .Some(message) }
+            }
+            cmds.after(std.time.Duration { ns: 16666667i64 }, .Tick)
+        }
+    }
+}
+
+priv fn demo_usage() -> str {
+    "Ember Leap — Blood Game2D Standalone Demo\n\nUsage:\n  demo [--headless] [--ticks N] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav]\n  demo --window [--width W] [--height H]\n  demo --help\n\nControls (window mode): Left/Right or A/D move, Down/S stop, Space/Up/W jump, R reset, Esc quit.\n"
+}
+
+priv fn write_demo_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("stdout write error: $err")
+            1u8
+        }
+    }
+}
+
+priv fn write_demo_file(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.write(path, data)?
+        true
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("failed to write $path: $err")
+            false
+        }
+    }
+}
+
+priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let args = std.os.args()
+    let headless = false
+    let ticks: Option<u64> = .None
+    let width: u64 = 640
+    let height: u64 = 360
+    let ppm_out: Option<str> = .None
+    let wav_out: Option<str> = .None
+
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--help" || arg == "-h" {
+            return write_demo_stdout(demo_usage())
+        } else if arg == "--headless" || arg == "--replay" {
+            headless = true
+            i = i + 1
+        } else if arg == "--window" {
+            headless = false
+            i = i + 1
+        } else if arg == "--ticks" && i + 1 < args.len() {
+            let n = try { std.num.parse_u64(args[i + 1])? } catch {
+                _ => { std.sys.Stdio.eprintln("invalid --ticks value"); return 1u8 }
+            }
+            ticks = .Some(n)
+            headless = true
+            i = i + 2
+        } else if arg == "--width" && i + 1 < args.len() {
+            let w = try { std.num.parse_u64(args[i + 1])? } catch {
+                _ => { std.sys.Stdio.eprintln("invalid --width value"); return 1u8 }
+            }
+            width = w
+            i = i + 2
+        } else if arg == "--height" && i + 1 < args.len() {
+            let h = try { std.num.parse_u64(args[i + 1])? } catch {
+                _ => { std.sys.Stdio.eprintln("invalid --height value"); return 1u8 }
+            }
+            height = h
+            i = i + 2
+        } else if arg == "--ppm" && i + 1 < args.len() {
+            ppm_out = .Some(args[i + 1].clone())
+            headless = true
+            i = i + 2
+        } else if arg == "--wav" && i + 1 < args.len() {
+            wav_out = .Some(args[i + 1].clone())
+            headless = true
+            i = i + 2
+        } else {
+            std.sys.Stdio.eprintln("unknown argument: $arg")
+            return 1u8
+        }
+    }
+
+    if headless {
+        let res = try {
+            run_demo_headless(ticks, width, height)?
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("demo failed: ${err.message}")
+                return 1u8
+            }
+        }
+        let (summary, fb, pcm) = move res
+        if ppm_out is .Some(pp) {
+            let ppm = game2d.render2d.Framebuffer.to_ppm(fb)
+            if !write_demo_file(pp, std.bytes.Bytes.into_vec(move ppm)) {
+                return 1u8
+            }
+            summary.ppm_written = .Some(pp)
+        }
+        if wav_out is .Some(wp) {
+            let wav = try {
+                game2d.audio.encode_wav(pcm.view_of(), game2d.types.AUDIO_SAMPLE_RATE.to_u32())?
+            } catch {
+                err => {
+                    std.sys.Stdio.eprintln("failed to encode WAV: ${err.message}")
+                    return 1u8
+                }
+            }
+            if !write_demo_file(wp, wav) {
+                return 1u8
+            }
+            summary.wav_written = .Some(wp)
+        }
+        let out = std.json.encode(summary)
+        return write_demo_stdout("$out\n")
+    }
+
+    let doc = build_demo_document()
+    let clips = try { build_demo_audio_clips()? } catch {
+        err => { std.sys.Stdio.eprintln("audio init failed: ${err.message}"); return 1u8 }
+    }
+    let state = try {
+        let sess = game2d.sim.Session.new(doc, 2026u32)?
+        let snap = sess.snapshot()?
+        let frame = sess.frame()?
+        DemoWindowState {
+            session: move sess
+            initial_snapshot: move snap
+            clips: move clips
+            frame: move frame
+            viewport: game2d.render2d.Viewport2D.new(width, height)
+        }
+    } catch {
+        err => { std.sys.Stdio.eprintln("session init failed: ${err.message}"); return 1u8 }
+    }
+    game2d.render2d.run_native_window(
+        "Ember Leap — Blood Game2D",
+        width.to_f32(),
+        height.to_f32(),
+        move state,
+        draw_demo_window,
+        on_demo_window
+    )
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        run_demo_entry()
+    }
+}

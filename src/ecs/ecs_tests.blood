@@ -1,0 +1,335 @@
+namespace game2d.ecs
+
+test "create find duplicate and empty id rejection" {
+    let reg = SceneRegistry.new()
+    assert reg.live_count() == 0u64
+
+    let a = reg.create_entity("alpha", "Alpha")?
+    let b = reg.create_entity("beta", "Beta")?
+    assert reg.live_count() == 2u64
+    assert reg.find_by_id("alpha") == .Some(a)
+    assert reg.find_by_id("beta") == .Some(b)
+    assert reg.find_by_id("missing") == .None
+    assert reg.id_of(a) == .Some("alpha")
+    assert reg.name_of(b) == .Some("Beta")
+    assert reg.is_alive(a) && reg.is_valid(a)
+
+    let empty_err = try {
+        let _ = reg.create_entity("", "NoId")?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .CommandError
+    }
+    assert empty_err
+
+    let dup_err = try {
+        let _ = reg.create_entity("alpha", "Dup")?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .CommandError
+    }
+    assert dup_err
+}
+
+test "generational entity handles invalidate after destroy and reuse" {
+    let reg = SceneRegistry.new()
+    let e1 = reg.create_entity("first", "First")?
+    assert e1.index == 0u32 && e1.generation == 0u32
+
+    reg.mark_pending_destroy(e1)
+    let rounds = reg.flush_pending_destroys_now()?
+    assert rounds == 1u64
+    assert !reg.is_alive(e1)
+    assert !reg.is_valid(e1)
+
+    let e2 = reg.create_entity("second", "Second")?
+    assert e2.index == 0u32
+    assert e2.generation == 1u32
+    assert e1 != e2
+    assert !reg.is_alive(e1)
+    assert reg.is_alive(e2)
+}
+
+test "hierarchy parent reparent detach depth and cycle rejection" {
+    let reg = SceneRegistry.new()
+    let root = reg.create_entity("root", "Root")?
+    let child = reg.create_entity("child", "Child")?
+    let grand = reg.create_entity("grand", "Grand")?
+    let other = reg.create_entity("other", "Other")?
+
+    reg.set_parent(child, .Some(root))?
+    reg.set_parent(grand, .Some(child))?
+    assert reg.parent_of(root) == .None && reg.depth_of(root) == 0u32
+    assert reg.parent_of(child) == .Some(root) && reg.depth_of(child) == 1u32
+    assert reg.parent_of(grand) == .Some(child) && reg.depth_of(grand) == 2u32
+    assert reg.children_of(root).len() == 1u64
+
+    // Reparent child under other -> depth of child and grandchild updates.
+    reg.set_parent(other, .Some(root))?
+    reg.set_parent(child, .Some(other))?
+    assert reg.depth_of(other) == 1u32
+    assert reg.depth_of(child) == 2u32
+    assert reg.depth_of(grand) == 3u32
+    let root_children = reg.children_of(root)
+    assert root_children.len() == 1u64 && root_children[0] == other
+
+    // Self-parent rejected.
+    let self_err = try {
+        reg.set_parent(root, .Some(root))?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert self_err
+
+    // Ancestor-descendant cycle rejected.
+    let cycle_err = try {
+        reg.set_parent(root, .Some(grand))?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert cycle_err
+
+    // Detach resets subtree depths.
+    reg.detach_parent(child)
+    assert reg.parent_of(child) == .None && reg.depth_of(child) == 0u32
+    assert reg.depth_of(grand) == 1u32
+}
+
+test "deep iterative cascade destroy order and reverse-id tie-break" {
+    let reg = SceneRegistry.new()
+    let chain: Vec<EntityId> = Vec.with_capacity(1000u64)
+    let i: u64 = 0u64
+    while i < 1000u64 {
+        let id = "node_$i"
+        let e = reg.create_entity(id, id)?
+        if i > 0u64 {
+            reg.set_parent(e, .Some(chain[i - 1u64]))?
+        }
+        chain.push(e)
+        i = i + 1u64
+    }
+    assert reg.depth_of(chain[999]) == 999u32
+
+    let sib_a = reg.create_entity("sib_a", "SibA")?
+    let sib_z = reg.create_entity("sib_z", "SibZ")?
+    reg.set_parent(sib_a, .Some(chain[0]))?
+    reg.set_parent(sib_z, .Some(chain[0]))?
+
+    reg.mark_pending_destroy(chain[0])
+    assert reg.has_pending_destroys()
+    assert reg.is_alive(chain[999]) && !reg.is_valid(chain[999])
+
+    let ordered = reg.collect_cascade_destroy_order()
+    assert ordered.len() == 1002u64
+    assert ordered[0] == chain[999]
+    assert ordered[1001] == chain[0]
+
+    // Verify reverse-id tie-break among depth-1 siblings: sib_z before sib_a before node_1.
+    let idx_z: u64 = 9999u64
+    let idx_a: u64 = 9999u64
+    let idx_n1: u64 = 9999u64
+    let k: u64 = 0u64
+    while k < ordered.len() {
+        if ordered[k] == sib_z { idx_z = k }
+        if ordered[k] == sib_a { idx_a = k }
+        if ordered[k] == chain[1] { idx_n1 = k }
+        k = k + 1u64
+    }
+    assert idx_z < idx_a && idx_a < idx_n1
+
+    reg.flush_destroyed_phase2(ordered.view_of())
+    assert reg.live_count() == 0u64
+    assert !reg.has_pending_destroys()
+    assert !reg.is_alive(chain[0]) && !reg.is_alive(chain[999])
+}
+
+test "16-round cascade cap succeeds at 16 and fails with ResourceLimit at 17" {
+    // 16 rounds succeeds, and Phase 1 sees intact hierarchy before removal.
+    let reg16 = SceneRegistry.new()
+    let ents16: Vec<EntityId> = []
+    let i: u64 = 0u64
+    while i < 16u64 {
+        ents16.push(reg16.create_entity("r_$i", "R")?)
+        i = i + 1u64
+    }
+    reg16.mark_pending_destroy(ents16[0])
+    let idx: u64 = 0u64
+    let rounds = reg16.flush_pending_destroys { mut r, batch =>
+        assert batch.len() == 1u64
+        assert batch[0] == ents16[idx]
+        assert r.is_alive(batch[0])
+        idx = idx + 1u64
+        if idx < ents16.len() {
+            r.mark_pending_destroy(ents16[idx])
+        }
+    }?
+    assert rounds == 16u64
+    assert reg16.live_count() == 0u64
+
+    // 17th round fails with ResourceLimit.
+    let reg17 = SceneRegistry.new()
+    let ents17: Vec<EntityId> = []
+    let j: u64 = 0u64
+    while j < 17u64 {
+        ents17.push(reg17.create_entity("cap_$j", "Cap")?)
+        j = j + 1u64
+    }
+    reg17.mark_pending_destroy(ents17[0])
+    let idx2: u64 = 0u64
+    let hit_limit = try {
+        let _ = reg17.flush_pending_destroys { mut r, _batch =>
+            idx2 = idx2 + 1u64
+            if idx2 < ents17.len() {
+                r.mark_pending_destroy(ents17[idx2])
+            }
+        }?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ResourceLimit
+    }
+    assert hit_limit
+}
+
+test "deterministic pool order after swap-and-pop churn" {
+    let reg = SceneRegistry.new()
+    let ids: Vec<str> = ["delta", "alpha", "echo", "charlie", "bravo", "foxtrot"]
+    for id in ids {
+        let e = reg.create_entity(id, id)?
+        reg.physics_states.insert(e, PhysicsState2D { velocity: .Some(game2d.types.Vec2.zero()) })
+    }
+
+    if reg.find_by_id("alpha") is .Some(ea) { reg.mark_pending_destroy(ea) }
+    if reg.find_by_id("echo") is .Some(ee) { reg.mark_pending_destroy(ee) }
+    let _ = reg.flush_pending_destroys_now()?
+
+    let zed = reg.create_entity("zed", "Zed")?
+    reg.physics_states.insert(zed, PhysicsState2D { velocity: .Some(game2d.types.Vec2.zero()) })
+    let aardvark = reg.create_entity("aardvark", "Aardvark")?
+    reg.physics_states.insert(aardvark, PhysicsState2D { velocity: .Some(game2d.types.Vec2.zero()) })
+
+    assert reg.pools_dirty()
+    reg.sync_pool_order()
+    assert !reg.pools_dirty()
+
+    let expected: Vec<str> = ["aardvark", "bravo", "charlie", "delta", "foxtrot", "zed"]
+    let ident_vals = reg.identities.values_view()
+    assert ident_vals.len() == expected.len()
+    let i: u64 = 0u64
+    while i < expected.len() {
+        assert ident_vals[i].id == expected[i]
+        i = i + 1u64
+    }
+
+    let phys_ents = reg.physics_states.entities()
+    assert phys_ents.len() == expected.len()
+    let j: u64 = 0u64
+    while j < expected.len() {
+        assert reg.id_of(phys_ents[j]) == .Some(expected[j].clone())
+        j = j + 1u64
+    }
+}
+
+test "exact handle and free-list preservation across clone_mutable" {
+    let src = SceneRegistry.new()
+    let e0 = src.create_entity("e0", "E0")?
+    let e1 = src.create_entity("e1", "E1")?
+    let e2 = src.create_entity("e2", "E2")?
+    let e3 = src.create_entity("e3", "E3")?
+    let _ = src.create_entity("e4", "E4")?
+
+    src.transforms.insert(e2, game2d.types.Transform2D.from_pos(1.0, 2.0))
+
+    src.mark_pending_destroy(e1)
+    src.mark_pending_destroy(e3)
+    let _ = src.flush_pending_destroys_now()?
+    let _ = src.create_entity("e5", "E5")?
+    src.mark_pending_destroy(e0)
+    let _ = src.flush_pending_destroys_now()?
+
+    let dst = src.clone_mutable()
+    dst.transforms.insert(e2, game2d.types.Transform2D.from_pos(99.0, 2.0))
+    assert src.transforms.get_cloned(e2) == .Some(game2d.types.Transform2D.from_pos(1.0, 2.0))
+
+    let k: u64 = 0u64
+    while k < 6u64 {
+        let id = "next_$k"
+        let h_src = src.create_entity(id, id)?
+        let h_dst = dst.create_entity(id, id)?
+        assert h_src == h_dst
+        k = k + 1u64
+    }
+}
+
+test "on_destroy never fires twice for the same entity in one flush" {
+    let reg = SceneRegistry.new()
+    let parent = reg.create_entity("parent", "Parent")?
+    let child = reg.create_entity("child", "Child")?
+    reg.set_parent(child, .Some(parent))?
+    reg.mark_pending_destroy(parent)
+
+    let seen: Vec<EntityId> = []
+    let rounds = reg.flush_pending_destroys { mut r, batch =>
+        for e in batch {
+            // Re-marking an already pending entity must never trigger a second callback.
+            r.mark_pending_destroy(parent)
+            seen.push(e)
+        }
+    }?
+    assert rounds == 1u64
+    assert seen.len() == 2u64
+    // Strict child-before-parent order.
+    assert seen[0] == child
+    assert seen[1] == parent
+    assert reg.live_count() == 0u64
+}
+
+test "spawn_from_authored world transforms and physics sync roundtrip" {
+    let reg = SceneRegistry.new()
+    let parent_def = game2d.types.Entity2D {
+        id: "parent"
+        name: "Parent"
+        transform: game2d.types.Transform2D.from_pos(10.0, 5.0)
+    }
+    let child_def = game2d.types.Entity2D {
+        id: "child"
+        name: "Child"
+        parent_id: .Some("parent")
+        transform: game2d.types.Transform2D.from_pos(2.0, -3.0)
+        body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, velocity: game2d.types.Vec2.zero(), gravity_scale: 1.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 1.0, height: 1.0 })
+    }
+    let p = reg.spawn_from_authored(parent_def, 0u64, 1u64)?
+    let c = reg.spawn_from_authored(child_def, 1u64, 1u64)?
+    reg.set_parent(c, .Some(p))?
+
+    reg.recompute_world_transforms()
+    let cw = reg.world_transforms.get_cloned(c) ?? game2d.types.Transform2D.identity()
+    assert std.f64.abs(cw.x - 12.0) < 0.0001
+    assert std.f64.abs(cw.y - 2.0) < 0.0001
+
+    let phys_inputs = reg.extract_physics_entities()
+    assert phys_inputs.len() == 2u64
+    assert phys_inputs[0].id == "child"
+    assert phys_inputs[1].id == "parent"
+
+    let synced: Vec<game2d.types.SpatialEntityState2D> = [
+        game2d.types.SpatialEntityState2D {
+            id: "child"
+            transform: game2d.types.Transform2D.from_pos(4.0, -1.0)
+            velocity: game2d.types.Vec2 { x: 1.5, y: 0.0 }
+            touching: game2d.types.Touching2D { down: true }
+            grounded: true
+        }
+    ]
+    reg.apply_spatial_states(synced.view_of())
+    let updated_t = reg.transforms.get_cloned(c) ?? game2d.types.Transform2D.identity()
+    assert std.f64.abs(updated_t.x - 4.0) < 0.0001
+    let .Some(ps) = reg.physics_states.get_cloned(c) else {
+        assert false
+        return
+    }
+    assert ps.grounded == .Some(true)
+    assert ps.velocity == .Some(game2d.types.Vec2 { x: 1.5, y: 0.0 })
+}

@@ -1,0 +1,74 @@
+namespace game2d.sim
+
+/// Deterministic 64-bit FNV-1a offset basis.
+pub const FNV1A_OFFSET: u64 = 14695981039346656037u64
+/// Deterministic 64-bit FNV-1a prime.
+pub const FNV1A_PRIME: u64 = 1099511628211u64
+
+@overflow(wrap)
+pub fn fnv1a_byte(h: u64, b: u8) -> u64 {
+    (h ^ b.to_u64()) * FNV1A_PRIME
+}
+
+@overflow(wrap)
+pub fn fnv1a_bytes(h: u64, data: [u8]) -> u64 {
+    let acc = h
+    for i in 0..data.len() {
+        acc = (acc ^ data[i].to_u64()) * FNV1A_PRIME
+    }
+    acc
+}
+
+@overflow(wrap)
+pub fn fnv1a_u32(h: u64, v: u32) -> u64 {
+    let a = fnv1a_byte(h, (v & 255u32).to_u8())
+    let b = fnv1a_byte(a, ((v >> 8u32) & 255u32).to_u8())
+    let c = fnv1a_byte(b, ((v >> 16u32) & 255u32).to_u8())
+    fnv1a_byte(c, ((v >> 24u32) & 255u32).to_u8())
+}
+
+@overflow(wrap)
+pub fn fnv1a_u64(h: u64, v: u64) -> u64 {
+    let lo = fnv1a_u32(h, (v & 4294967295u64).to_u32())
+    fnv1a_u32(lo, ((v >> 32u64) & 4294967295u64).to_u32())
+}
+
+/// Deterministic FNV-1a 64-bit digest of a `Frame2D` (canonicalized via `std.json.encode`).
+pub fn digest_frame(frame: game2d.types.Frame2D) -> u64 {
+    let encoded = std.json.encode(frame)
+    let bytes: [u8] = encoded
+    fnv1a_bytes(FNV1A_OFFSET, bytes)
+}
+
+/// Deterministic FNV-1a 64-bit digest of a sequence of `Frame2D`s.
+pub fn digest_frames(frames: Vec<game2d.types.Frame2D>) -> u64 {
+    let acc = FNV1A_OFFSET
+    for i in 0..frames.len() {
+        let f_hash = digest_frame(frames[i])
+        acc = fnv1a_u64(acc, f_hash)
+    }
+    acc
+}
+
+/// Deterministic FNV-1a 64-bit digest of mixed stereo f32 PCM samples (normalizing -0.0 to +0.0).
+pub fn digest_pcm(samples: Vec<f32>) -> u64 {
+    let acc = FNV1A_OFFSET
+    for i in 0..samples.len() {
+        let s = samples[i]
+        let norm = if s == 0.0f32 { 0.0f32 } else { s }
+        acc = fnv1a_u32(acc, std.f32.to_bits(norm))
+    }
+    acc
+}
+
+/// Formats a 64-bit digest as a 16-character lowercase hex string.
+pub fn format_digest_hex(h: u64) -> str {
+    let hex_chars: [u8] = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(16)
+    for i in 0..16u64 {
+        let shift = (15u64 - i) * 4u64
+        let nibble = ((h >> shift) & 15u64)
+        out.push_byte(hex_chars[nibble])
+    }
+    out.to_str() ?? "0000000000000000"
+}

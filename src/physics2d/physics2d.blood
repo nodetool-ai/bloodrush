@@ -1,2 +1,1297 @@
 namespace game2d.physics2d
-// Stub module registration; owned by @ecs-physics.
+
+/// Canonical pair key (min_id, max_id) for deterministic contact deduplication and phase diffing.
+@derive(Eq, Hash, Show)
+pub struct ContactPairKey {
+    pub first: str
+    pub second: str
+}
+
+priv fn make_contact_key(a: str, b: str) -> ContactPairKey {
+    if a < b {
+        ContactPairKey { first: a.clone(), second: b.clone() }
+    } else {
+        ContactPairKey { first: b.clone(), second: a.clone() }
+    }
+}
+
+/// Internal per-entity simulation state inside `World2D`.
+@derive(Eq, Show)
+pub struct BodyState {
+    pub entity: game2d.types.PhysicsEntity2D
+    pub id: str
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub vx: f64 = 0.0
+    pub vy: f64 = 0.0
+    pub parent_x: f64 = 0.0
+    pub parent_y: f64 = 0.0
+    pub gravity_scale: f64 = 1.0
+    pub half_w: f64 = 0.0
+    pub half_h: f64 = 0.0
+    pub collider_category: u32 = 1u32
+    pub collider_mask: u32 = 4294967295u32
+    pub has_body: bool = false
+    pub is_static_body: bool = false
+    pub actor: bool = false
+    pub has_collider: bool = false
+    pub collider_sensor: bool = false
+    pub collider_one_way: bool = false
+    pub has_tilemap: bool = false
+    pub has_physical_descendant: bool = false
+    pub active: bool = true
+}
+
+priv fn BodyState.aabb(s: BodyState) -> Aabb {
+    Aabb { x: s.x, y: s.y, w: s.half_w, h: s.half_h }
+}
+
+/// Static collider or tilemap tile registered in the obstacle broadphase grid.
+@derive(Copy, Eq, Show)
+pub struct Obstacle {
+    pub owner: u64 = 0u64
+    pub local: Aabb = Aabb {}
+    pub solid: bool = false
+    pub sensor: bool = false
+    pub one_way: bool = false
+    pub internal: u32 = 0u32
+    pub category: u32 = 1u32
+    pub mask: u32 = 4294967295u32
+}
+
+/// Complete deterministic snapshot of a `World2D` instance for atomic rollback & replay.
+@derive(Eq, Show, std.Json)
+pub struct PhysicsSnapshot2D {
+    pub entities: Vec<game2d.types.PhysicsEntity2D> = []
+    pub prev_contacts: Vec<game2d.types.ContactEvent> = []
+    pub classified_contacts: Vec<game2d.types.ContactEvent> = []
+    pub gravity: game2d.types.Vec2 = game2d.types.Vec2.zero()
+    pub tick_rate: f64 = 60.0
+}
+
+/// Deterministic fixed-step swept-AABB 2D physics world.
+@derive(Eq, Show)
+pub struct World2D {
+    pub states: Vec<BodyState> = []
+    pub ids: Map<str, u64> = Map.new()
+    pub obstacles: Vec<Obstacle> = []
+    pub owned: Vec<Vec<u64>> = []
+    pub grid: SpatialGrid = SpatialGrid.new()
+    pub actor_index: SpatialGrid = SpatialGrid.new()
+    pub raw_contacts: Vec<game2d.types.ContactEvent> = []
+    pub prev_contacts: Vec<game2d.types.ContactEvent> = []
+    pub classified_contacts: Vec<game2d.types.ContactEvent> = []
+    pub gravity: game2d.types.Vec2 = game2d.types.Vec2.zero()
+    pub dt: f64 = game2d.types.FIXED_DT
+}
+
+priv struct RecordedPair {
+    pub key: ContactPairKey
+    pub event: game2d.types.ContactEvent
+}
+
+priv struct SweptFound {
+    pub obstacle_idx: u64
+    pub owner_id: str
+    pub hit: SweepHit
+    pub blocks: bool
+}
+
+@derive(Copy, Eq, Show)
+priv struct PlatformCarry {
+    pub dx: f64
+    pub dy: f64
+    pub platform: u64
+}
+
+priv fn World2D.obstacle_box(w: World2D, obs_idx: u64) -> Aabb {
+    let obs = w.obstacles[obs_idx]
+    let owner = w.states[obs.owner]
+    Aabb {
+        x: obs.local.x + owner.x
+        y: obs.local.y + owner.y
+        w: obs.local.w
+        h: obs.local.h
+    }
+}
+
+priv fn World2D.add_obstacle(mut w: World2D, obs: Obstacle) -> () fails { game2d.types.GameError } {
+    if w.obstacles.len() >= MAX_OBSTACLES_2D {
+        fail game2d.types.GameError.resource_limit("2D obstacle capacity exceeded")
+    }
+    if obs.local.w <= 0.0 || obs.local.h <= 0.0 || !std.f64.is_finite(obs.local.w)
+        || !std.f64.is_finite(obs.local.h) || obs.local.w > WORLD_BOUND || obs.local.h > WORLD_BOUND
+    {
+        fail game2d.types.GameError.validation("Invalid 2D collision dimensions", .None)
+    }
+    let idx = w.obstacles.len()
+    w.owned[obs.owner].push(idx)
+    w.obstacles.push(obs)
+    let b = w.obstacle_box(idx)
+    w.grid.insert(idx, b)
+}
+
+priv fn World2D.build_entity_obstacles(mut w: World2D, state_idx: u64) -> () fails { game2d.types.GameError } {
+    let active = w.states[state_idx].active
+    let actor = w.states[state_idx].actor
+    if !active || actor {
+        return
+    }
+    if w.states[state_idx].has_collider {
+        let s = w.states[state_idx]
+        w.add_obstacle(Obstacle {
+            owner: state_idx
+            local: Aabb { x: 0.0, y: 0.0, w: s.half_w, h: s.half_h }
+            solid: s.is_static_body
+            sensor: s.collider_sensor
+            one_way: s.collider_one_way
+            internal: 0u32
+            category: s.collider_category
+            mask: s.collider_mask
+        })?
+    }
+    if !w.states[state_idx].has_tilemap {
+        return
+    }
+    let .Some(tm) = w.states[state_idx].entity.tilemap.clone() else {
+        return
+    }
+    let default_solid = tm.solid
+    let tile_cat = tm.category
+    let tile_mask = tm.mask
+    let start = w.obstacles.len()
+    let ti: u64 = 0u64
+    while ti < tm.tiles.len() {
+        let tile = tm.tiles[ti]
+        let is_solid = tile.solid ?? default_solid
+        if is_solid {
+            let tx = finite_bound(tile.x)?
+            let ty = finite_bound(tile.y)?
+            let tw = finite_bound(tile.width)?
+            let th = finite_bound(tile.height)?
+            w.add_obstacle(Obstacle {
+                owner: state_idx
+                local: Aabb { x: tx, y: ty, w: tw / 2.0, h: th / 2.0 }
+                solid: true
+                sensor: false
+                one_way: tile.one_way ?? false
+                internal: 0u32
+                category: tile_cat
+                mask: tile_mask
+            })?
+        }
+        ti = ti + 1u64
+    }
+
+    // Detect shared internal edges between adjacent solid non-one-way tiles in the same tilemap
+    // so kinematic actors sliding across a tile floor or wall do not snag on internal seams.
+    let j = start
+    while j < w.obstacles.len() {
+        if w.obstacles[j].one_way {
+            j = j + 1u64
+            continue
+        }
+        let b = w.obstacle_box(j)
+        let grown = Aabb { x: b.x, y: b.y, w: b.w + TILE_SEAM_EPSILON, h: b.h + TILE_SEAM_EPSILON }
+        let neighbors = w.grid.query(grown)?
+        let internal_mask = w.obstacles[j].internal
+        let ni: u64 = 0u64
+        while ni < neighbors.len() {
+            let k = neighbors[ni]
+            let o = w.obstacles[k]
+            if k == j || k < start || o.owner != state_idx || o.one_way {
+                ni = ni + 1u64
+                continue
+            }
+            let c = w.obstacle_box(k)
+            let spans_y = (c.y - c.h <= b.y - b.h + TILE_SEAM_EPSILON)
+                && (c.y + c.h >= b.y + b.h - TILE_SEAM_EPSILON)
+            let spans_x = (c.x - c.w <= b.x - b.w + TILE_SEAM_EPSILON)
+                && (c.x + c.w >= b.x + b.w - TILE_SEAM_EPSILON)
+            if spans_y && std.f64.abs((c.x - c.w) - (b.x + b.w)) <= TILE_SEAM_EPSILON {
+                internal_mask = internal_mask | 2u32
+            }
+            if spans_y && std.f64.abs((c.x + c.w) - (b.x - b.w)) <= TILE_SEAM_EPSILON {
+                internal_mask = internal_mask | 1u32
+            }
+            if spans_x && std.f64.abs((c.y - c.h) - (b.y + b.h)) <= TILE_SEAM_EPSILON {
+                internal_mask = internal_mask | 8u32
+            }
+            if spans_x && std.f64.abs((c.y + c.h) - (b.y - b.h)) <= TILE_SEAM_EPSILON {
+                internal_mask = internal_mask | 4u32
+            }
+            ni = ni + 1u64
+        }
+        w.obstacles[j].internal = internal_mask
+        j = j + 1u64
+    }
+}
+
+/// Constructs a deterministic 2D physics world from compact `PhysicsEntity2D` descriptors.
+pub fn World2D.new(
+    entities: [game2d.types.PhysicsEntity2D],
+    gravity: game2d.types.Vec2,
+    tick_rate: f64,
+) -> World2D fails { game2d.types.GameError } {
+    if !std.f64.is_finite(tick_rate) || tick_rate < 1.0 || tick_rate > 1000.0 {
+        fail game2d.types.GameError.validation("Invalid 2D tick rate", .None)
+    }
+    let _ = finite_bound(gravity.x)?
+    let _ = finite_bound(gravity.y)?
+    if entities.len() > MAX_ENTITIES_2D {
+        fail game2d.types.GameError.resource_limit("2D entity capacity exceeded")
+    }
+
+    let w = World2D {
+        states: Vec.with_capacity(entities.len())
+        ids: Map.new()
+        obstacles: []
+        owned: []
+        grid: SpatialGrid.new()
+        actor_index: SpatialGrid.new()
+        raw_contacts: []
+        prev_contacts: []
+        classified_contacts: []
+        gravity
+        dt: 1.0 / tick_rate
+    }
+
+    let ei: u64 = 0u64
+    while ei < entities.len() {
+        let e = entities[ei].clone()
+        let x = finite_bound(e.transform.x)?
+        let y = finite_bound(e.transform.y)?
+
+        let has_collider = false
+        let half_w = 0.0
+        let half_h = 0.0
+        let collider_sensor = false
+        let collider_one_way = false
+        let collider_category = 1u32
+        let collider_mask = 4294967295u32
+        if e.collider2d is .Some(c) {
+            let width = finite_bound(c.width)?
+            let height = finite_bound(c.height)?
+            if width <= 0.0 || height <= 0.0 {
+                fail game2d.types.GameError.validation("Invalid 2D collider dimensions", .None)
+            }
+            has_collider = true
+            half_w = width / 2.0
+            half_h = height / 2.0
+            collider_sensor = c.sensor
+            collider_one_way = c.one_way
+            collider_category = c.category
+            collider_mask = c.mask
+        }
+
+        let has_body = false
+        let gravity_scale = 1.0
+        let actor = false
+        let is_static_body = false
+        let vx = 0.0
+        let vy = 0.0
+        if e.body2d is .Some(b) {
+            has_body = true
+            gravity_scale = finite_bound(b.gravity_scale)?
+            actor = b.body_type == .Kinematic
+            is_static_body = b.body_type == .Static
+            vx = finite_bound(b.velocity.x)?
+            vy = finite_bound(b.velocity.y)?
+        }
+        if e.velocity is .Some(v) {
+            vx = finite_bound(v.x)?
+            vy = finite_bound(v.y)?
+        }
+        let has_tilemap = e.tilemap.is_some()
+        if (has_body || has_collider || has_tilemap)
+            && (e.transform.rotation != 0.0 || e.transform.scale_x != 1.0 || e.transform.scale_y != 1.0)
+        {
+            fail game2d.types.GameError.validation("2D physics requires identity rotation and scale", .None)
+        }
+        if w.ids.contains(e.id) {
+            fail game2d.types.GameError.validation("Duplicate 2D entity identity", .None)
+        }
+        let state_idx = w.states.len()
+        let id_copy = e.id.clone()
+        w.ids.insert(e.id.clone(), state_idx)
+        w.states.push(BodyState {
+            entity: move e
+            id: move id_copy
+            x
+            y
+            vx
+            vy
+            parent_x: 0.0
+            parent_y: 0.0
+            gravity_scale
+            half_w
+            half_h
+            collider_category
+            collider_mask
+            has_body
+            is_static_body
+            actor
+            has_collider
+            collider_sensor
+            collider_one_way
+            has_tilemap
+            has_physical_descendant: false
+            active: true
+        })
+        ei = ei + 1u64
+    }
+
+    // Iterative topological resolution of ancestry (rejects missing parents and cycles).
+    let n = w.states.len()
+    let parents: Vec<Option<u64>> = Vec.filled(n, .None)
+    let visited: Vec<u8> = Vec.filled(n, 0u8)
+    let order: Vec<u64> = Vec.with_capacity(n)
+
+    let pi: u64 = 0u64
+    while pi < n {
+        if w.states[pi].entity.parent_id is .Some(pid) {
+            let .Some(parent_idx) = w.ids.lookup(pid) else {
+                fail game2d.types.GameError.validation("Missing 2D parent", .None)
+            }
+            parents[pi] = .Some(parent_idx)
+        }
+        pi = pi + 1u64
+    }
+
+    let ti: u64 = 0u64
+    while ti < n {
+        let path: Vec<u64> = []
+        let cur: Option<u64> = .Some(ti)
+        while cur is .Some(curr_idx) {
+            if visited[curr_idx] != 0u8 {
+                break
+            }
+            visited[curr_idx] = 1u8
+            path.push(curr_idx)
+            cur = parents[curr_idx]
+        }
+        if cur is .Some(cycle_idx) {
+            if visited[cycle_idx] == 1u8 {
+                fail game2d.types.GameError.validation("Cyclic 2D hierarchy", .None)
+            }
+        }
+        while !path.is_empty() {
+            let pop_res = try path.pop()
+            let .Ok(node) = pop_res else { break }
+            visited[node] = 2u8
+            order.push(node)
+        }
+        ti = ti + 1u64
+    }
+
+    let unsafe_anc: Vec<bool> = Vec.filled(n, false)
+    let moving_anc: Vec<bool> = Vec.filled(n, false)
+    let oi: u64 = 0u64
+    while oi < order.len() {
+        let idx = order[oi]
+        let t = w.states[idx].entity.transform
+        let is_unsafe = t.rotation != 0.0 || t.scale_x != 1.0 || t.scale_y != 1.0
+        let is_moving = w.states[idx].actor || w.states[idx].vx != 0.0 || w.states[idx].vy != 0.0
+        if parents[idx] is .Some(p) {
+            let px = w.states[p].x
+            let py = w.states[p].y
+            w.states[idx].parent_x = px
+            w.states[idx].parent_y = py
+            let physical = w.states[idx].has_body || w.states[idx].has_collider || w.states[idx].has_tilemap
+            if physical && (unsafe_anc[p] || moving_anc[p]) {
+                fail game2d.types.GameError.validation(
+                    "2D physics ancestors require fixed identity rotation and scale",
+                    .None,
+                )
+            }
+            is_unsafe = is_unsafe || unsafe_anc[p]
+            is_moving = is_moving || moving_anc[p]
+        }
+        unsafe_anc[idx] = is_unsafe
+        moving_anc[idx] = is_moving
+        let world_x = finite_bound(w.states[idx].x + w.states[idx].parent_x)?
+        let world_y = finite_bound(w.states[idx].y + w.states[idx].parent_y)?
+        w.states[idx].x = world_x
+        w.states[idx].y = world_y
+        oi = oi + 1u64
+    }
+
+    let ri = order.len()
+    while ri > 0u64 {
+        ri = ri - 1u64
+        let idx = order[ri]
+        let physical = w.states[idx].has_body || w.states[idx].has_collider || w.states[idx].has_tilemap
+        if parents[idx] is .Some(p) {
+            if physical || w.states[idx].has_physical_descendant {
+                w.states[p].has_physical_descendant = true
+            }
+        }
+    }
+
+    w.owned = Vec.with_capacity(n)
+    let wi: u64 = 0u64
+    while wi < n {
+        w.owned.push([])
+        wi = wi + 1u64
+    }
+
+    let bi: u64 = 0u64
+    while bi < n {
+        w.build_entity_obstacles(bi)?
+        if w.states[bi].active && w.states[bi].actor && w.states[bi].has_collider {
+            let b = w.states[bi].aabb()
+            w.actor_index.insert(bi, b)
+        }
+        bi = bi + 1u64
+    }
+    w
+}
+
+/// Convenience constructor that extracts valid entities from a `SceneRegistry`.
+pub fn World2D.from_registry(
+    reg: game2d.ecs.SceneRegistry,
+    gravity: game2d.types.Vec2,
+    tick_rate: f64,
+) -> World2D fails { game2d.types.GameError } {
+    let entities = reg.extract_physics_entities()
+    World2D.new(entities.view_of(), gravity, tick_rate)?
+}
+
+priv fn World2D.can_collide(w: World2D, state_idx: u64, obs: Obstacle) -> bool {
+    let a = w.states[state_idx]
+    if !a.active || obs.owner == state_idx || !a.has_collider {
+        return false
+    }
+    ((a.collider_mask & obs.category) != 0u32) && ((obs.mask & a.collider_category) != 0u32)
+}
+
+priv fn record_pair(
+    mut pairs: Map<ContactPairKey, game2d.types.ContactEvent>,
+    w: World2D,
+    a_idx: u64,
+    b_idx: u64,
+    hit: SweepHit,
+    sensor: bool,
+) -> () fails { game2d.types.GameError } {
+    let id_a = w.states[a_idx].id
+    let id_b = w.states[b_idx].id
+    let key = make_contact_key(id_a, id_b)
+    if !pairs.contains(key) {
+        if pairs.len() >= MAX_CONTACTS_2D {
+            fail game2d.types.GameError.resource_limit("2D contact capacity exceeded")
+        }
+        pairs.insert(move key, game2d.types.ContactEvent {
+            a: id_a.clone()
+            b: id_b.clone()
+            sensor
+            phase: .Enter
+            normal: game2d.types.Vec2 { x: hit.x, y: hit.y }
+        })
+    }
+}
+
+priv fn World2D.move_actor(
+    mut w: World2D,
+    mut pairs: Map<ContactPairKey, game2d.types.ContactEvent>,
+    state_idx: u64,
+    dx_in: f64,
+    dy_in: f64,
+    exclude_owner: Option<u64>,
+) -> SweepHit fails { game2d.types.GameError } {
+    let dx = dx_in
+    let dy = dy_in
+    if !w.states[state_idx].has_collider {
+        w.states[state_idx].x = w.states[state_idx].x + dx
+        w.states[state_idx].y = w.states[state_idx].y + dy
+        return SweepHit {}
+    }
+
+    let blocked_x = 0.0
+    let blocked_y = 0.0
+    let sensor = w.states[state_idx].collider_sensor
+
+    let pass: u64 = 0u64
+    while pass < 2u64 && (dx != 0.0 || dy != 0.0) {
+        let cur_box = w.states[state_idx].aabb()
+        let candidates = w.grid.query(swept(cur_box, dx, dy))?
+        let hits: Vec<SweptFound> = []
+
+        let ci: u64 = 0u64
+        while ci < candidates.len() {
+            let obs_idx = candidates[ci]
+            let obs = w.obstacles[obs_idx]
+            if exclude_owner == .Some(obs.owner) || !w.can_collide(state_idx, obs) {
+                ci = ci + 1u64
+                continue
+            }
+            let b = w.obstacle_box(obs_idx)
+            if sweep(cur_box, b, dx, dy, sensor || obs.sensor) is .Some(h) {
+                let blocks = obs.solid && !sensor && !obs.sensor
+                if blocks {
+                    let hit_internal = (obs.internal & face_mask(h)) != 0u32
+                    let skip_one_way = obs.one_way
+                        && !(h.y > 0.0 && (w.states[state_idx].y - cur_box.h) >= (b.y + b.h - TOUCH_EPSILON))
+                    if hit_internal || skip_one_way {
+                        ci = ci + 1u64
+                        continue
+                    }
+                }
+                hits.push(SweptFound {
+                    obstacle_idx: obs_idx
+                    owner_id: w.states[obs.owner].id.clone()
+                    hit: h
+                    blocks
+                })
+            }
+            ci = ci + 1u64
+        }
+
+        hits.sort_by { a, b =>
+            if a.hit.time < b.hit.time {
+                .Less
+            } else if a.hit.time > b.hit.time {
+                .Greater
+            } else {
+                let id_ord = a.owner_id.cmp(b.owner_id)
+                if id_ord != .Equal {
+                    id_ord
+                } else {
+                    a.obstacle_idx.cmp(b.obstacle_idx)
+                }
+            }
+        }
+
+        let solid_idx: Option<u64> = .None
+        let hi: u64 = 0u64
+        while hi < hits.len() {
+            if hits[hi].blocks {
+                solid_idx = .Some(hi)
+                break
+            }
+            hi = hi + 1u64
+        }
+
+        let travel = if solid_idx is .Some(si) { hits[si].hit.time } else { 1.0 }
+        let ri: u64 = 0u64
+        while ri < hits.len() {
+            let h = hits[ri]
+            if h.hit.time > travel {
+                break
+            }
+            let is_first_solid = solid_idx == .Some(ri)
+            if !h.blocks || is_first_solid {
+                let obs = w.obstacles[h.obstacle_idx]
+                record_pair(mut pairs, w, state_idx, obs.owner, h.hit, sensor || obs.sensor)?
+            }
+            ri = ri + 1u64
+        }
+
+        w.states[state_idx].x = w.states[state_idx].x + dx * travel
+        w.states[state_idx].y = w.states[state_idx].y + dy * travel
+
+        let .Some(si) = solid_idx else {
+            break
+        }
+        let sh = hits[si].hit
+        if sh.x != 0.0 {
+            blocked_x = sh.x
+        }
+        if sh.y != 0.0 {
+            blocked_y = sh.y
+        }
+        dx = if sh.x == 0.0 { dx * (1.0 - travel) } else { 0.0 }
+        dy = if sh.y == 0.0 { dy * (1.0 - travel) } else { 0.0 }
+        pass = pass + 1u64
+    }
+
+    SweepHit { time: 0.0, x: blocked_x, y: blocked_y }
+}
+
+priv fn World2D.compute_touching(
+    w: World2D,
+    state_idx: u64,
+) -> game2d.types.Touching2D fails { game2d.types.GameError } {
+    let out = game2d.types.Touching2D {}
+    let s = w.states[state_idx]
+    if !s.has_collider || s.collider_sensor {
+        return out
+    }
+    let a = s.aabb()
+    let grown = Aabb { x: a.x, y: a.y, w: a.w + TOUCH_EPSILON, h: a.h + TOUCH_EPSILON }
+    let candidates = w.grid.query(grown)?
+    let ci: u64 = 0u64
+    while ci < candidates.len() {
+        let obs_idx = candidates[ci]
+        let obs = w.obstacles[obs_idx]
+        if !obs.solid || obs.sensor || !w.can_collide(state_idx, obs) {
+            ci = ci + 1u64
+            continue
+        }
+        let b = w.obstacle_box(obs_idx)
+        let overlap_x = std.f64.min(a.x + a.w, b.x + b.w) - std.f64.max(a.x - a.w, b.x - b.w)
+        let overlap_y = std.f64.min(a.y + a.h, b.y + b.h) - std.f64.max(a.y - a.h, b.y - b.h)
+        if overlap_x > TOUCH_EPSILON && std.f64.abs((a.y - a.h) - (b.y + b.h)) <= TOUCH_EPSILON {
+            out.down = true
+        }
+        if obs.one_way {
+            ci = ci + 1u64
+            continue
+        }
+        if overlap_x > TOUCH_EPSILON && std.f64.abs((a.y + a.h) - (b.y - b.h)) <= TOUCH_EPSILON {
+            out.up = true
+        }
+        if overlap_y > TOUCH_EPSILON && (obs.internal & 2u32) == 0u32
+            && std.f64.abs((a.x - a.w) - (b.x + b.w)) <= TOUCH_EPSILON
+        {
+            out.left = true
+        }
+        if overlap_y > TOUCH_EPSILON && (obs.internal & 1u32) == 0u32
+            && std.f64.abs((a.x + a.w) - (b.x - b.w)) <= TOUCH_EPSILON
+        {
+            out.right = true
+        }
+        ci = ci + 1u64
+    }
+    out
+}
+
+priv fn sorted_contact_list(
+    pairs: Map<ContactPairKey, game2d.types.ContactEvent>,
+) -> Vec<RecordedPair> {
+    let list: Vec<RecordedPair> = Vec.with_capacity(pairs.len())
+    pairs.for_each { k, v =>
+        list.push(RecordedPair { key: k.clone(), event: v.clone() })
+    }
+    list.sort_by { a, b =>
+        let first_ord = a.key.first.cmp(b.key.first)
+        if first_ord != .Equal {
+            first_ord
+        } else {
+            a.key.second.cmp(b.key.second)
+        }
+    }
+    list
+}
+
+/// Steps the 2D physics world forward by one fixed timestep (`dt = 1 / tick_rate`),
+/// integrating gravity, moving static platforms, swept-AABB kinematic motion,
+/// actor-vs-actor & static overlap contacts, and classifying `Enter` / `Stay` / `Exit`.
+pub fn World2D.step(
+    mut w: World2D,
+    intents: Map<str, game2d.types.MovementIntent>,
+) -> () fails { game2d.types.GameError } {
+    let pairs: Map<ContactPairKey, game2d.types.ContactEvent> = Map.new()
+    let n = w.states.len()
+    let actors: Vec<u64> = []
+    let starts: Vec<Aabb> = Vec.with_capacity(n)
+
+    let i: u64 = 0u64
+    while i < n {
+        starts.push(w.states[i].aabb())
+        if w.states[i].actor && w.states[i].active {
+            actors.push(i)
+            let id = w.states[i].id
+            if intents.lookup(id) is .Some(intent) {
+                w.states[i].vx = finite_bound(intent.move_vec.x)?
+                w.states[i].vy = finite_bound(intent.move_vec.y)?
+            }
+            let gs = w.states[i].gravity_scale
+            w.states[i].vx = finite_bound(w.states[i].vx + w.gravity.x * gs * w.dt)?
+            w.states[i].vy = finite_bound(w.states[i].vy + w.gravity.y * gs * w.dt)?
+            if w.states[i].has_collider {
+                let b = w.states[i].aabb()
+                w.actor_index.insert(i, b)
+            }
+        }
+        i = i + 1u64
+    }
+
+    // Moving static platforms: detect riding actors, advance platform, and push blocked actors.
+    let carries: Map<u64, PlatformCarry> = Map.new()
+    let p: u64 = 0u64
+    while p < n {
+        let plat = w.states[p]
+        if !plat.active || plat.actor || !plat.is_static_body || (plat.vx == 0.0 && plat.vy == 0.0) {
+            p = p + 1u64
+            continue
+        }
+        let dx = plat.vx * w.dt
+        let dy = plat.vy * w.dt
+        let cand_set: Set<u64> = Set.new()
+        let owned_obs = w.owned[p].view_of()
+        let oi: u64 = 0u64
+        while oi < owned_obs.len() {
+            let obs_idx = owned_obs[oi]
+            let sbox = swept(w.obstacle_box(obs_idx), dx, dy)
+            let area = Aabb { x: sbox.x, y: sbox.y, w: sbox.w + 0.02, h: sbox.h + 0.02 }
+            let near = w.actor_index.query(area)?
+            let ni: u64 = 0u64
+            while ni < near.len() {
+                let _ = cand_set.insert(near[ni])
+                ni = ni + 1u64
+            }
+            oi = oi + 1u64
+        }
+        let candidates = cand_set.items()
+        candidates.sort_u64()
+
+        let ci: u64 = 0u64
+        while ci < candidates.len() {
+            let ai = candidates[ci]
+            if carries.contains(ai) || w.states[ai].collider_sensor {
+                ci = ci + 1u64
+                continue
+            }
+            let a = w.states[ai].aabb()
+            let nearby = Aabb { x: a.x, y: a.y, w: a.w + 0.02, h: a.h + 0.02 }
+            let near_obs = w.grid.query(nearby)?
+            let noi: u64 = 0u64
+            while noi < near_obs.len() {
+                let obs_idx = near_obs[noi]
+                let obs = w.obstacles[obs_idx]
+                if obs.owner != p {
+                    noi = noi + 1u64
+                    continue
+                }
+                let b = w.obstacle_box(obs_idx)
+                let overlap_x = std.f64.min(a.x + a.w, b.x + b.w) - std.f64.max(a.x - a.w, b.x - b.w)
+                if obs.solid && !obs.sensor && w.can_collide(ai, obs)
+                    && overlap_x > TOUCH_EPSILON
+                    && std.f64.abs((a.y - a.h) - (b.y + b.h)) <= 0.02
+                {
+                    carries.insert(ai, PlatformCarry { dx, dy, platform: p })
+                    break
+                }
+                noi = noi + 1u64
+            }
+            ci = ci + 1u64
+        }
+
+        w.states[p].x = finite_bound(w.states[p].x + dx)?
+        w.states[p].y = finite_bound(w.states[p].y + dy)?
+        let oi2: u64 = 0u64
+        while oi2 < w.owned[p].len() {
+            let obs_idx = w.owned[p][oi2]
+            let b = w.obstacle_box(obs_idx)
+            w.grid.insert(obs_idx, b)
+            oi2 = oi2 + 1u64
+        }
+
+        let ci2: u64 = 0u64
+        while ci2 < candidates.len() {
+            let ai = candidates[ci2]
+            let carried_by_this = if carries.lookup(ai) is .Some(c) { c.platform == p } else { false }
+            if carried_by_this || w.states[ai].collider_sensor {
+                ci2 = ci2 + 1u64
+                continue
+            }
+            let cur_box = w.states[ai].aabb()
+            let near_obs = w.grid.query(swept(cur_box, dx, dy))?
+            let noi: u64 = 0u64
+            while noi < near_obs.len() {
+                let obs_idx = near_obs[noi]
+                let obs = w.obstacles[obs_idx]
+                if obs.owner != p || !obs.solid || obs.sensor || obs.one_way || !w.can_collide(ai, obs) {
+                    noi = noi + 1u64
+                    continue
+                }
+                let b = w.obstacle_box(obs_idx)
+                let prev_b = Aabb { x: b.x - dx, y: b.y - dy, w: b.w, h: b.h }
+                if sweep(w.states[ai].aabb(), prev_b, -dx, -dy, false) is .Some(hit) {
+                    if (obs.internal & face_mask(hit)) != 0u32 {
+                        noi = noi + 1u64
+                        continue
+                    }
+                    record_pair(mut pairs, w, ai, p, hit, false)?
+                    let a = w.states[ai].aabb()
+                    let push_x = hit.x * std.f64.max(0.0, (b.x - w.states[ai].x) * hit.x + b.w + a.w)
+                    let push_y = hit.y * std.f64.max(0.0, (b.y - w.states[ai].y) * hit.y + b.h + a.h)
+                    let _ = w.move_actor(mut pairs, ai, push_x, push_y, .Some(p))?
+                    let updated = w.states[ai].aabb()
+                    w.actor_index.insert(ai, updated)
+                }
+                noi = noi + 1u64
+            }
+            ci2 = ci2 + 1u64
+        }
+        p = p + 1u64
+    }
+
+    // Move all active kinematic actors with carry + 2-pass swept resolution.
+    let ai_idx: u64 = 0u64
+    while ai_idx < actors.len() {
+        let ai = actors[ai_idx]
+        if carries.lookup(ai) is .Some(c) {
+            let _ = w.move_actor(mut pairs, ai, c.dx, c.dy, .Some(c.platform))?
+        }
+        let step_dx = w.states[ai].vx * w.dt
+        let step_dy = w.states[ai].vy * w.dt
+        let blocked = w.move_actor(mut pairs, ai, step_dx, step_dy, .None)?
+        if blocked.x * w.states[ai].vx < 0.0 {
+            w.states[ai].vx = 0.0
+        }
+        if blocked.y * w.states[ai].vy < 0.0 {
+            w.states[ai].vy = 0.0
+        }
+        let _ = finite_bound(w.states[ai].x)?
+        let _ = finite_bound(w.states[ai].y)?
+        if w.states[ai].has_collider {
+            let b = w.states[ai].aabb()
+            w.actor_index.insert(ai, b)
+        }
+        ai_idx = ai_idx + 1u64
+    }
+
+    // Swept actor envelopes index relative actor-vs-actor contacts without O(N^2) all-pairs scans.
+    let motion = SpatialGrid.new()
+    let mi: u64 = 0u64
+    while mi < actors.len() {
+        let ai = actors[mi]
+        if w.states[ai].has_collider {
+            let s0 = starts[ai]
+            let mdx = w.states[ai].x - s0.x
+            let mdy = w.states[ai].y - s0.y
+            motion.insert(ai, swept(s0, mdx, mdy))
+        }
+        mi = mi + 1u64
+    }
+
+    let ci_idx: u64 = 0u64
+    while ci_idx < actors.len() {
+        let ai = actors[ci_idx]
+        if !w.states[ai].has_collider {
+            ci_idx = ci_idx + 1u64
+            continue
+        }
+        let a_box = w.states[ai].aabb()
+        if motion.box_of(ai) is .Some(m_box) {
+            let peers = motion.query(m_box)?
+            let pi2: u64 = 0u64
+            while pi2 < peers.len() {
+                let bi = peers[pi2]
+                if bi <= ai {
+                    pi2 = pi2 + 1u64
+                    continue
+                }
+                let sa = w.states[ai]
+                let sb = w.states[bi]
+                if ((sa.collider_mask & sb.collider_category) == 0u32)
+                    || ((sb.collider_mask & sa.collider_category) == 0u32)
+                {
+                    pi2 = pi2 + 1u64
+                    continue
+                }
+                let sensor = sa.collider_sensor || sb.collider_sensor
+                let rel_dx = (sa.x - starts[ai].x) - (sb.x - starts[bi].x)
+                let rel_dy = (sa.y - starts[ai].y) - (sb.y - starts[bi].y)
+                if sweep(starts[ai], starts[bi], rel_dx, rel_dy, sensor) is .Some(h) {
+                    record_pair(mut pairs, w, ai, bi, h, sensor)?
+                } else {
+                    let b_box = sb.aabb()
+                    if std.f64.abs(a_box.x - b_box.x) < a_box.w + b_box.w
+                        && std.f64.abs(a_box.y - b_box.y) < a_box.h + b_box.h
+                    {
+                        let gx = std.f64.abs(a_box.x - b_box.x) - a_box.w - b_box.w
+                        let gy = std.f64.abs(a_box.y - b_box.y) - a_box.h - b_box.h
+                        let pick_x = gx >= gy
+                        let h_ov = SweepHit {
+                            time: 0.0
+                            x: if pick_x { sign(a_box.x - b_box.x) } else { 0.0 }
+                            y: if pick_x { 0.0 } else { sign(a_box.y - b_box.y) }
+                        }
+                        record_pair(mut pairs, w, ai, bi, h_ov, sensor)?
+                    }
+                }
+                pi2 = pi2 + 1u64
+            }
+        }
+
+        // Resting / overlapping static & sensor obstacle contacts.
+        let static_hits = w.grid.query(a_box)?
+        let si: u64 = 0u64
+        while si < static_hits.len() {
+            let obs_idx = static_hits[si]
+            let obs = w.obstacles[obs_idx]
+            if !w.can_collide(ai, obs) {
+                si = si + 1u64
+                continue
+            }
+            let b = w.obstacle_box(obs_idx)
+            let gx = std.f64.abs(a_box.x - b.x) - a_box.w - b.w
+            let gy = std.f64.abs(a_box.y - b.y) - a_box.h - b.h
+            if (gx < 0.0 && gy < 0.0) || (gx <= 0.0 && gy <= 0.0 && obs.solid && !obs.sensor) {
+                let pick_x = gx >= gy
+                let h_ov = SweepHit {
+                    time: 0.0
+                    x: if pick_x { sign(a_box.x - b.x) } else { 0.0 }
+                    y: if pick_x { 0.0 } else { sign(a_box.y - b.y) }
+                }
+                record_pair(mut pairs, w, ai, obs.owner, h_ov, obs.sensor || w.states[ai].collider_sensor)?
+            }
+            si = si + 1u64
+        }
+        ci_idx = ci_idx + 1u64
+    }
+
+    // Classify Enter / Stay / Exit contacts deterministically against previous tick's active contacts.
+    let prev_keys: Set<ContactPairKey> = Set.new()
+    let prev_i: u64 = 0u64
+    while prev_i < w.prev_contacts.len() {
+        let c = w.prev_contacts[prev_i]
+        let _ = prev_keys.insert(make_contact_key(c.a, c.b))
+        prev_i = prev_i + 1u64
+    }
+
+    let sorted_curr = sorted_contact_list(pairs)
+    let curr_keys: Set<ContactPairKey> = Set.new()
+    let next_raw: Vec<game2d.types.ContactEvent> = Vec.with_capacity(sorted_curr.len())
+    let classified: Vec<game2d.types.ContactEvent> = Vec.with_capacity(sorted_curr.len() + w.prev_contacts.len())
+
+    let sci: u64 = 0u64
+    while sci < sorted_curr.len() {
+        let entry = sorted_curr[sci]
+        let _ = curr_keys.insert(entry.key.clone())
+        let phase: game2d.types.ContactPhase = if prev_keys.contains(entry.key) { .Stay } else { .Enter }
+        let ev = game2d.types.ContactEvent {
+            a: entry.event.a.clone()
+            b: entry.event.b.clone()
+            sensor: entry.event.sensor
+            phase
+            normal: entry.event.normal
+        }
+        next_raw.push(ev.clone())
+        classified.push(move ev)
+        sci = sci + 1u64
+    }
+
+    let pi3: u64 = 0u64
+    while pi3 < w.prev_contacts.len() {
+        let prev_c = w.prev_contacts[pi3]
+        let pkey = make_contact_key(prev_c.a, prev_c.b)
+        if !curr_keys.contains(pkey) {
+            classified.push(game2d.types.ContactEvent {
+                a: prev_c.a.clone()
+                b: prev_c.b.clone()
+                sensor: prev_c.sensor
+                phase: .Exit
+                normal: prev_c.normal
+            })
+        }
+        pi3 = pi3 + 1u64
+    }
+
+    w.raw_contacts = next_raw.clone()
+    w.prev_contacts = move next_raw
+    w.classified_contacts = move classified
+}
+
+/// Applies an imperative physics command (`SetPosition`, `SetVelocity`, or `ApplyImpulse`).
+pub fn World2D.apply_command(
+    mut w: World2D,
+    command: game2d.types.PhysicsCommand,
+) -> () fails { game2d.types.GameError } {
+    match command {
+        .SetPosition { entity_id, position } => {
+            let .Some(idx) = w.ids.lookup(entity_id) else {
+                fail game2d.types.GameError.command("Unknown 2D entity: $entity_id", .None)
+            }
+            if w.states[idx].has_physical_descendant {
+                fail game2d.types.GameError.command("Moving 2D physics ancestors are unsupported", .None)
+            }
+            let px = finite_bound(position.x)?
+            let py = finite_bound(position.y)?
+            w.states[idx].x = finite_bound(px + w.states[idx].parent_x)?
+            w.states[idx].y = finite_bound(py + w.states[idx].parent_y)?
+            if w.states[idx].active && w.states[idx].actor && w.states[idx].has_collider {
+                let b = w.states[idx].aabb()
+                w.actor_index.insert(idx, b)
+            }
+            let oi: u64 = 0u64
+            while oi < w.owned[idx].len() {
+                let obs_idx = w.owned[idx][oi]
+                let b = w.obstacle_box(obs_idx)
+                w.grid.insert(obs_idx, b)
+                oi = oi + 1u64
+            }
+        }
+        .SetVelocity { entity_id, velocity } => {
+            let .Some(idx) = w.ids.lookup(entity_id) else {
+                fail game2d.types.GameError.command("Unknown 2D entity: $entity_id", .None)
+            }
+            if !w.states[idx].has_body {
+                fail game2d.types.GameError.command("2D velocity requires a body", .None)
+            }
+            if w.states[idx].has_physical_descendant {
+                fail game2d.types.GameError.command("Moving 2D physics ancestors are unsupported", .None)
+            }
+            w.states[idx].vx = finite_bound(velocity.x)?
+            w.states[idx].vy = finite_bound(velocity.y)?
+        }
+        .ApplyImpulse { entity_id, impulse } => {
+            let .Some(idx) = w.ids.lookup(entity_id) else {
+                fail game2d.types.GameError.command("Unknown 2D entity: $entity_id", .None)
+            }
+            if !w.states[idx].has_body {
+                fail game2d.types.GameError.command("2D impulse requires a body", .None)
+            }
+            if w.states[idx].has_physical_descendant {
+                fail game2d.types.GameError.command("Moving 2D physics ancestors are unsupported", .None)
+            }
+            let ix = finite_bound(impulse.x)?
+            let iy = finite_bound(impulse.y)?
+            w.states[idx].vx = finite_bound(w.states[idx].vx + ix)?
+            w.states[idx].vy = finite_bound(w.states[idx].vy + iy)?
+        }
+    }
+}
+
+/// Reconciles the physics world after spawns/despawns while preserving live kinematics
+/// (`x, y, vx, vy`) for surviving entity IDs and active contact history.
+pub fn World2D.reconcile(
+    mut w: World2D,
+    entities: [game2d.types.PhysicsEntity2D],
+) -> () fails { game2d.types.GameError } {
+    let next = World2D.new(entities, w.gravity, 1.0 / w.dt)?
+    let i: u64 = 0u64
+    while i < next.states.len() {
+        let id = next.states[i].id
+        if w.ids.lookup(id) is .Some(old_idx) {
+            let before = w.states[old_idx]
+            next.states[i].x = before.x
+            next.states[i].y = before.y
+            next.states[i].vx = before.vx
+            next.states[i].vy = before.vy
+        }
+        i = i + 1u64
+    }
+    let oi: u64 = 0u64
+    while oi < next.obstacles.len() {
+        let b = next.obstacle_box(oi)
+        next.grid.insert(oi, b)
+        oi = oi + 1u64
+    }
+    let si: u64 = 0u64
+    while si < next.states.len() {
+        if next.states[si].active && next.states[si].actor && next.states[si].has_collider {
+            let b = next.states[si].aabb()
+            next.actor_index.insert(si, b)
+        }
+        si = si + 1u64
+    }
+    next.raw_contacts = w.raw_contacts.clone()
+    next.prev_contacts = w.prev_contacts.clone()
+    next.classified_contacts = w.classified_contacts.clone()
+    w = move next
+}
+
+/// Convenience reconcile driven directly from a `SceneRegistry`.
+pub fn World2D.reconcile_from_registry(
+    mut w: World2D,
+    reg: game2d.ecs.SceneRegistry,
+) -> () fails { game2d.types.GameError } {
+    let entities = reg.extract_physics_entities()
+    w.reconcile(entities.view_of())?
+}
+
+/// Returns current local transform, velocity, `touching`, and `grounded` for every entity.
+pub fn World2D.entities(
+    w: World2D,
+) -> Vec<game2d.types.SpatialEntityState2D> fails { game2d.types.GameError } {
+    let out: Vec<game2d.types.SpatialEntityState2D> = Vec.with_capacity(w.states.len())
+    let i: u64 = 0u64
+    while i < w.states.len() {
+        let s = w.states[i]
+        let t = game2d.types.Transform2D {
+            x: s.x - s.parent_x
+            y: s.y - s.parent_y
+            rotation: s.entity.transform.rotation
+            scale_x: s.entity.transform.scale_x
+            scale_y: s.entity.transform.scale_y
+        }
+        let touch = w.compute_touching(i)?
+        out.push(game2d.types.SpatialEntityState2D {
+            id: s.id.clone()
+            transform: t
+            velocity: game2d.types.Vec2 { x: s.vx, y: s.vy }
+            touching: touch
+            grounded: touch.down
+        })
+        i = i + 1u64
+    }
+    out
+}
+
+/// Returns classified `Enter` / `Stay` / `Exit` contact events from the most recent `step`.
+pub fn World2D.contacts(w: World2D) -> Vec<game2d.types.ContactEvent> {
+    w.classified_contacts.clone()
+}
+
+/// Returns currently active (non-`Exit`) contacts from the most recent `step`.
+pub fn World2D.active_contacts(w: World2D) -> Vec<game2d.types.ContactEvent> {
+    w.raw_contacts.clone()
+}
+
+priv fn ray_aabb_hit(ox: f64, oy: f64, dx: f64, dy: f64, b: Aabb) -> Option<f64> {
+    let low = 0.0
+    let high = 1.0
+    if dx == 0.0 {
+        if ox < b.x - b.w || ox > b.x + b.w {
+            return .None
+        }
+    } else {
+        let a = (b.x - b.w - ox) / dx
+        let z = (b.x + b.w - ox) / dx
+        let lo = std.f64.min(a, z)
+        let hi = std.f64.max(a, z)
+        low = std.f64.max(low, lo)
+        high = std.f64.min(high, hi)
+        if low > high {
+            return .None
+        }
+    }
+    if dy == 0.0 {
+        if oy < b.y - b.h || oy > b.y + b.h {
+            return .None
+        }
+    } else {
+        let a = (b.y - b.h - oy) / dy
+        let z = (b.y + b.h - oy) / dy
+        let lo = std.f64.min(a, z)
+        let hi = std.f64.max(a, z)
+        low = std.f64.max(low, lo)
+        high = std.f64.min(high, hi)
+        if low > high {
+            return .None
+        }
+    }
+    .Some(low)
+}
+
+/// Executes a deterministic 2D raycast query against static obstacles and active actors.
+pub fn World2D.query(
+    w: World2D,
+    q: game2d.types.SpatialQuery,
+) -> game2d.types.SpatialQueryResult fails { game2d.types.GameError } {
+    let ox = finite_bound(q.origin.x)?
+    let oy = finite_bound(q.origin.y)?
+    let vx = finite_bound(q.direction.x)?
+    let vy = finite_bound(q.direction.y)?
+    let length = std.f64.hypot(vx, vy)
+    let distance = finite_bound(q.max_distance)?
+    if length == 0.0 || distance < 0.0 {
+        fail game2d.types.GameError.command("Invalid 2D ray", .None)
+    }
+    let dx = (vx / length) * distance
+    let dy = (vy / length) * distance
+    let ray_box = swept(Aabb { x: ox, y: oy, w: 0.0, h: 0.0 }, dx, dy)
+
+    let best = 2.0
+    let best_id = ""
+    let has_best = false
+
+    let obs_cands = w.grid.query(ray_box)?
+    let oi: u64 = 0u64
+    while oi < obs_cands.len() {
+        let obs_idx = obs_cands[oi]
+        let obs = w.obstacles[obs_idx]
+        if (obs.category & q.mask) != 0u32 {
+            if ray_aabb_hit(ox, oy, dx, dy, w.obstacle_box(obs_idx)) is .Some(t) {
+                let name = w.states[obs.owner].id
+                if t < best || (t == best && (!has_best || name < best_id)) {
+                    best = t
+                    best_id = name.clone()
+                    has_best = true
+                }
+            }
+        }
+        oi = oi + 1u64
+    }
+
+    let act_cands = w.actor_index.query(ray_box)?
+    let ai: u64 = 0u64
+    while ai < act_cands.len() {
+        let idx = act_cands[ai]
+        let s = w.states[idx]
+        if s.active && s.actor && s.has_collider && (s.collider_category & q.mask) != 0u32 {
+            if ray_aabb_hit(ox, oy, dx, dy, s.aabb()) is .Some(t) {
+                if t < best || (t == best && (!has_best || s.id < best_id)) {
+                    best = t
+                    best_id = s.id.clone()
+                    has_best = true
+                }
+            }
+        }
+        ai = ai + 1u64
+    }
+
+    let hit = has_best && best <= 1.0
+    if hit {
+        game2d.types.SpatialQueryResult {
+            query_id: q.query_id.clone()
+            owner_id: q.owner_id.clone()
+            hit: true
+            entity_id: .Some(move best_id)
+            fraction: .Some(best)
+            position: .Some(game2d.types.Vec2 { x: ox + dx * best, y: oy + dy * best })
+        }
+    } else {
+        game2d.types.SpatialQueryResult {
+            query_id: q.query_id.clone()
+            owner_id: q.owner_id.clone()
+            hit: false
+            entity_id: .None
+            fraction: .None
+            position: .None
+        }
+    }
+}
+
+/// Captures an exact deterministic snapshot of all bodies, velocities, contact history, and world parameters.
+pub fn World2D.snapshot(w: World2D) -> PhysicsSnapshot2D fails { game2d.types.GameError } {
+    let states = w.entities()?
+    let snap_entities: Vec<game2d.types.PhysicsEntity2D> = Vec.with_capacity(w.states.len())
+    let i: u64 = 0u64
+    while i < w.states.len() {
+        let base = w.states[i].entity.clone()
+        let st = states[i]
+        snap_entities.push(game2d.types.PhysicsEntity2D {
+            id: base.id.clone()
+            parent_id: base.parent_id.clone()
+            transform: st.transform
+            body2d: base.body2d
+            collider2d: base.collider2d
+            tilemap: base.tilemap.clone()
+            velocity: .Some(st.velocity)
+        })
+        i = i + 1u64
+    }
+    PhysicsSnapshot2D {
+        entities: move snap_entities
+        prev_contacts: w.prev_contacts.clone()
+        classified_contacts: w.classified_contacts.clone()
+        gravity: w.gravity
+        tick_rate: 1.0 / w.dt
+    }
+}
+
+/// Restores the world to the exact state captured by `snapshot()`.
+pub fn World2D.restore(
+    mut w: World2D,
+    saved: PhysicsSnapshot2D,
+) -> () fails { game2d.types.GameError } {
+    let next = try {
+        World2D.new(saved.entities.view_of(), saved.gravity, saved.tick_rate)?
+    } catch {
+        game2d.types.GameError { message, .. } => {
+            fail game2d.types.GameError.snapshot("Invalid 2D spatial snapshot: $message")
+        }
+    }
+    next.raw_contacts = saved.prev_contacts.clone()
+    next.prev_contacts = saved.prev_contacts.clone()
+    next.classified_contacts = saved.classified_contacts.clone()
+    w = move next
+}
+
+pub fn World2D.clone_world(w: World2D) -> World2D {
+    w.clone()
+}

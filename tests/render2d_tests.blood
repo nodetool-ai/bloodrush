@@ -1,0 +1,158 @@
+namespace game2d.tests
+
+test "render2d property: DrawList and software Framebuffer are strictly deterministic" {
+    verify.property(verify.TrialOptions { seed: 303, trials: 60, name: "render2d_determinism" }) { mut t =>
+        let tick = t.pick(500)
+        let score = t.pick(1000).to_f64()
+        let x1 = (t.pick(13).to_i64() - 6).to_f64()
+        let y1 = (t.pick(7).to_i64() - 3).to_f64()
+        let x2 = (t.pick(13).to_i64() - 6).to_f64()
+        let y2 = (t.pick(7).to_i64() - 3).to_f64()
+        let layer1 = t.pick(5).to_i64() - 2
+        let layer2 = t.pick(5).to_i64() - 2
+
+        let e1 = game2d.types.FrameEntity2D {
+            id: "a"
+            authored_order: 1
+            transform: game2d.types.Transform2D.from_pos(x1, y1)
+            world_transform: game2d.types.Transform2D.from_pos(x1, y1)
+            sprite: .Some(game2d.types.Sprite2D {
+                width: 2.0
+                height: 2.0
+                layer: layer1
+                tint: game2d.types.Color.rgb(0.9, 0.2, 0.2)
+            })
+        }
+        let e2 = game2d.types.FrameEntity2D {
+            id: "b"
+            authored_order: 2
+            transform: game2d.types.Transform2D.from_pos(x2, y2)
+            world_transform: game2d.types.Transform2D.from_pos(x2, y2)
+            sprite: .Some(game2d.types.Sprite2D {
+                width: 2.0
+                height: 2.0
+                layer: layer2
+                tint: game2d.types.Color.rgb(0.2, 0.3, 0.9)
+            })
+        }
+        let frame = game2d.types.Frame2D {
+            tick
+            generation: 1
+            scene_id: "prop"
+            score
+            health: 80.0
+            entities: [e1, e2]
+            hud: [
+                game2d.types.HudWidget.Text {
+                    id: "t"
+                    bounds: game2d.types.HudBounds { x: 0.05, y: 0.05, width: 0.4, height: 0.1 }
+                    text: "T:{tick} S:{score}"
+                    color: game2d.types.Color.white()
+                }
+            ]
+        }
+        let vp = game2d.render2d.Viewport2D.new(64, 36)
+        try {
+            let dl1 = game2d.render2d.compile_frame(frame, vp)?
+            let dl2 = game2d.render2d.compile_frame(frame, vp)?
+            let r1 = game2d.render2d.render_frame_solid(frame, vp)?
+            let r2 = game2d.render2d.render_frame_solid(frame, vp)?
+            let ppm1 = game2d.render2d.Framebuffer.to_ppm(r1.fb)
+            let ppm2 = game2d.render2d.Framebuffer.to_ppm(r2.fb)
+            dl1 == dl2
+                && r1.fb == r2.fb
+                && r1.digest == r2.digest
+                && r1.digest.len() == 64
+                && ppm1.view_of() == ppm2.view_of()
+        } catch {
+            game2d.types.GameError { .. } => false
+        }
+    }
+}
+
+test "render2d: z-sort layer and authored_order pixel precedence" {
+    let vp = game2d.render2d.Viewport2D.new(64, 36)
+    let back = game2d.types.FrameEntity2D {
+        id: "back"
+        authored_order: 10
+        transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        world_transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        sprite: .Some(game2d.types.Sprite2D {
+            width: 4.0
+            height: 4.0
+            layer: 0
+            unlit: true
+            tint: game2d.types.Color.rgb(1.0, 0.0, 0.0)
+        })
+    }
+    let front = game2d.types.FrameEntity2D {
+        id: "front"
+        authored_order: 1
+        transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        world_transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        sprite: .Some(game2d.types.Sprite2D {
+            width: 4.0
+            height: 4.0
+            layer: 1
+            unlit: true
+            tint: game2d.types.Color.rgb(0.0, 0.0, 1.0)
+        })
+    }
+    let frame = game2d.types.Frame2D {
+        scene_id: "sort"
+        entities: [front, back]
+    }
+    let res = game2d.render2d.render_frame_solid(frame, vp)?
+    let (r, g, b, a) = game2d.render2d.Framebuffer.get_rgba(res.fb, 32, 18)
+    assert r == 0u8 && g == 0u8 && b == 255u8 && a == 255u8
+}
+
+test "render2d: bounded 32-light cap, viewport validation, and headless GPU report" {
+    let vp = game2d.render2d.Viewport2D.new(64, 36)
+    // 0-sized viewport rejected
+    let zero_bad = try {
+        let _ = game2d.render2d.compile_frame(game2d.types.Frame2D.empty("s"), game2d.render2d.Viewport2D.new(0, 36))?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert zero_bad
+
+    // >32 scene lights rejected with ResourceLimit
+    let too_many_lights: Vec<game2d.types.PointLight2D> = []
+    for i in 0..33u64 {
+        too_many_lights.push(game2d.types.PointLight2D { x: i.to_f64(), y: 0.0 })
+    }
+    let over_lit = game2d.types.Frame2D {
+        scene_id: "lights"
+        lighting: game2d.types.SceneLighting2D { points: move too_many_lights }
+    }
+    let light_capped = try {
+        let _ = game2d.render2d.compile_frame(over_lit, vp)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ResourceLimit
+    }
+    assert light_capped
+
+    // Headless GPU check
+    let e = game2d.types.FrameEntity2D {
+        id: "hero"
+        authored_order: 0
+        sprite: .Some(game2d.types.Sprite2D { width: 2.0, height: 2.0, tint: game2d.types.Color.rgb(0.2, 0.8, 0.4) })
+    }
+    let frame = game2d.types.Frame2D {
+        tick: 7
+        scene_id: "gpu"
+        score: 42.0
+        health: 90.0
+        entities: [e]
+        hud: [game2d.types.HudWidget.Text { id: "h", bounds: game2d.types.HudBounds {}, text: "{tick}/{score}/{health}", color: game2d.types.Color.white() }]
+    }
+    let dl = game2d.render2d.compile_frame(frame, vp)?
+    assert dl.stats.quads == 1
+    assert dl.stats.hud_commands == 1
+    let report = game2d.render2d.verify_gpu_headless(dl)
+    assert report.presented >= 1
+    assert report.triangles == 2
+}

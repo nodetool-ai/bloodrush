@@ -1,0 +1,412 @@
+namespace game2d.physics2d
+
+priv fn make_static_box(id: str, x: f64, y: f64, w: f64, h: f64) -> game2d.types.PhysicsEntity2D {
+    game2d.types.PhysicsEntity2D {
+        id: id.clone()
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, velocity: game2d.types.Vec2.zero(), gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: w, height: h })
+    }
+}
+
+priv fn make_actor(id: str, x: f64, y: f64, w: f64, h: f64, vx: f64, vy: f64, g_scale: f64) -> game2d.types.PhysicsEntity2D {
+    game2d.types.PhysicsEntity2D {
+        id: id.clone()
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D {
+            body_type: .Kinematic
+            velocity: game2d.types.Vec2 { x: vx, y: vy }
+            gravity_scale: g_scale
+        })
+        collider2d: .Some(game2d.types.Collider2D { width: w, height: h })
+    }
+}
+
+priv fn find_state(states: [game2d.types.SpatialEntityState2D], id: str) -> Option<game2d.types.SpatialEntityState2D> {
+    let i: u64 = 0u64
+    while i < states.len() {
+        if states[i].id == id {
+            return .Some(states[i].clone())
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+test "gravity floor landing grounded and touching flags" {
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [
+        make_static_box("floor", 0.0, 0.0, 20.0, 1.0)
+        make_actor("player", 0.0, 3.0, 1.0, 2.0, 0.0, 0.0, 1.0)
+    ]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2 { x: 0.0, y: -20.0 }, 60.0)?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+
+    // Step 40 ticks so the player falls onto the floor (top at y=0.5, player half_h=1.0 -> lands at y=1.5).
+    let tick: u64 = 0u64
+    while tick < 40u64 {
+        world.step(empty)?
+        tick = tick + 1u64
+    }
+
+    let states = world.entities()?
+    let .Some(p) = find_state(states.view_of(), "player") else {
+        assert false
+        return
+    }
+    assert std.f64.abs(p.transform.y - 1.5) < 0.001
+    assert p.grounded
+    assert p.touching.down
+    assert !p.touching.up && !p.touching.left && !p.touching.right
+    assert p.velocity.y == 0.0
+}
+
+test "swept aabb prevents high-speed tunneling through thin wall" {
+    // Thin wall centered at x=5.0, width=0.2 (spans x=[4.9, 5.1]).
+    // Player centered at x=0.0, width=1.0 (half_w=0.5), moving at vx=600.0 (10 units per tick!).
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [
+        make_static_box("thin_wall", 5.0, 0.0, 0.2, 10.0)
+        make_actor("bullet", 0.0, 0.0, 1.0, 1.0, 600.0, 0.0, 0.0)
+    ]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2.zero(), 60.0)?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+
+    world.step(empty)?
+    let states = world.entities()?
+    let .Some(b) = find_state(states.view_of(), "bullet") else {
+        assert false
+        return
+    }
+    // Bullet must stop flush at x = 4.9 - 0.5 = 4.4, never tunnel past 5.1!
+    assert std.f64.abs(b.transform.x - 4.4) < 0.001
+    assert b.velocity.x == 0.0
+    assert b.touching.right
+}
+
+test "contact enter stay exit classification symmetry" {
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [
+        make_static_box("wall", 2.0, 0.0, 1.0, 4.0)
+        make_actor("hero", 0.9, 0.0, 1.0, 1.0, 60.0, 0.0, 0.0)
+    ]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2.zero(), 60.0)?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+
+    // Tick 1: hero hits wall -> Enter.
+    world.step(empty)?
+    let c1 = world.contacts()
+    assert c1.len() == 1u64
+    assert c1[0].phase == .Enter
+
+    // Tick 2: hero remains touching wall -> Stay.
+    world.step(empty)?
+    let c2 = world.contacts()
+    assert c2.len() == 1u64
+    assert c2[0].phase == .Stay
+
+    // Tick 3: hero moves away -> Exit.
+    let intents: Map<str, game2d.types.MovementIntent> = Map.new()
+    intents.insert("hero", game2d.types.MovementIntent {
+        move_vec: game2d.types.Vec2 { x: -60.0, y: 0.0 }
+        jump: false
+    })
+    world.step(intents)?
+    let c3 = world.contacts()
+    assert c3.len() == 1u64
+    assert c3[0].phase == .Exit
+
+    // Tick 4: no longer touching -> empty contacts.
+    world.step(empty)?
+    let c4 = world.contacts()
+    assert c4.is_empty()
+}
+
+test "one-way platform passes from below and lands from above" {
+    let platform = game2d.types.PhysicsEntity2D {
+        id: "ledge"
+        transform: game2d.types.Transform2D.from_pos(0.0, 2.0)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, velocity: game2d.types.Vec2.zero(), gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 6.0, height: 0.4, one_way: true })
+    }
+    let hero = make_actor("hero", 0.0, 0.0, 1.0, 1.0, 0.0, 12.0, 0.0)
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [move platform, move hero]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2.zero(), 60.0)?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+
+    // Move upward through the one-way platform (top is y=2.2, hero reaches y=4.0).
+    let t: u64 = 0u64
+    while t < 20u64 {
+        world.step(empty)?
+        t = t + 1u64
+    }
+    let s_up = world.entities()?
+    let .Some(h_up) = find_state(s_up.view_of(), "hero") else {
+        assert false
+        return
+    }
+    assert h_up.transform.y > 3.5
+
+    // Now fall back down onto the one-way platform.
+    world.apply_command(game2d.types.PhysicsCommand.SetVelocity {
+        entity_id: "hero"
+        velocity: game2d.types.Vec2 { x: 0.0, y: -12.0 }
+    })?
+    let t2: u64 = 0u64
+    while t2 < 20u64 {
+        world.step(empty)?
+        t2 = t2 + 1u64
+    }
+    let s_down = world.entities()?
+    let .Some(h_down) = find_state(s_down.view_of(), "hero") else {
+        assert false
+        return
+    }
+    // Platform top is 2.2, hero half_h is 0.5 -> lands at 2.7.
+    assert std.f64.abs(h_down.transform.y - 2.7) < 0.001
+    assert h_down.grounded
+}
+
+test "tilemap internal seam suppression allows smooth sliding" {
+    let tilemap = game2d.types.Tilemap2D {
+        asset_id: "tiles"
+        tiles: [
+            game2d.types.Tile2D { x: 0.0, y: 0.0, width: 1.0, height: 1.0, solid: .Some(true) }
+            game2d.types.Tile2D { x: 1.0, y: 0.0, width: 1.0, height: 1.0, solid: .Some(true) }
+            game2d.types.Tile2D { x: 2.0, y: 0.0, width: 1.0, height: 1.0, solid: .Some(true) }
+        ]
+        solid: true
+    }
+    let map_ent = game2d.types.PhysicsEntity2D {
+        id: "ground"
+        transform: game2d.types.Transform2D.identity()
+        tilemap: .Some(move tilemap)
+    }
+    let runner = make_actor("runner", 0.0, 1.0, 0.8, 1.0, 6.0, 0.0, 1.0)
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [move map_ent, move runner]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2 { x: 0.0, y: -20.0 }, 60.0)?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+
+    let t: u64 = 0u64
+    while t < 20u64 {
+        world.step(empty)?
+        t = t + 1u64
+    }
+    let states = world.entities()?
+    let .Some(r) = find_state(states.view_of(), "runner") else {
+        assert false
+        return
+    }
+    // Should slide smoothly from x=0.0 to x=2.0 without catching on the tile seam at x=0.5 or x=1.5.
+    assert std.f64.abs(r.transform.x - 2.0) < 0.01
+    assert r.grounded
+}
+
+test "spatial query raycast hits nearest matching target" {
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [
+        make_static_box("far_wall", 10.0, 0.0, 1.0, 4.0)
+        make_static_box("near_wall", 4.0, 0.0, 1.0, 4.0)
+    ]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2.zero(), 60.0)?
+    let res = world.query(game2d.types.SpatialQuery {
+        query_id: "q1"
+        owner_id: "player"
+        origin: game2d.types.Vec2 { x: 0.0, y: 0.0 }
+        direction: game2d.types.Vec2 { x: 1.0, y: 0.0 }
+        max_distance: 20.0
+    })?
+    assert res.hit
+    assert res.entity_id == .Some("near_wall")
+    if res.position is .Some(pos) {
+        assert std.f64.abs(pos.x - 3.5) < 0.001
+    } else {
+        assert false
+    }
+}
+
+test "snapshot restore parity preserves exact kinematics and contact phases" {
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [
+        make_static_box("floor", 0.0, 0.0, 20.0, 1.0)
+        make_actor("box", 0.0, 2.0, 1.0, 1.0, 3.0, 0.0, 1.0)
+    ]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2 { x: 0.0, y: -15.0 }, 60.0)?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+
+    // Warm up 10 ticks, then take snapshot.
+    let i: u64 = 0u64
+    while i < 10u64 {
+        world.step(empty)?
+        i = i + 1u64
+    }
+    let snap = world.snapshot()?
+
+    // Advance 25 ticks and record trace (states + classified contacts).
+    let expected_contacts: Vec<Vec<game2d.types.ContactEvent>> = []
+    let j: u64 = 0u64
+    while j < 25u64 {
+        world.step(empty)?
+        expected_contacts.push(world.contacts())
+        j = j + 1u64
+    }
+    let expected_states = world.entities()?
+
+    // Restore snapshot and replay exact same 25 ticks.
+    world.restore(snap)?
+    let actual_contacts: Vec<Vec<game2d.types.ContactEvent>> = []
+    let k: u64 = 0u64
+    while k < 25u64 {
+        world.step(empty)?
+        actual_contacts.push(world.contacts())
+        k = k + 1u64
+    }
+    let actual_states = world.entities()?
+
+    assert actual_states == expected_states
+    assert actual_contacts == expected_contacts
+}
+
+test "reconcile preserves surviving kinematics and removes despawned bodies" {
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [
+        make_actor("a", 0.0, 0.0, 1.0, 1.0, 6.0, 0.0, 0.0)
+        make_actor("b", 5.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    ]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2.zero(), 60.0)?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+    world.step(empty)?
+
+    // Reconcile: drop "b", keep "a" (with authored x=0.0 — live x=0.1 must be preserved!), add "c".
+    let next_entities: Vec<game2d.types.PhysicsEntity2D> = [
+        make_actor("a", 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+        make_actor("c", 10.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    ]
+    world.reconcile(next_entities.view_of())?
+    let states = world.entities()?
+    assert states.len() == 2u64
+    let .Some(sa) = find_state(states.view_of(), "a") else {
+        assert false
+        return
+    }
+    assert std.f64.abs(sa.transform.x - 0.1) < 0.001
+    assert std.f64.abs(sa.velocity.x - 6.0) < 0.001
+    assert find_state(states.view_of(), "b") == .None
+    assert find_state(states.view_of(), "c").is_some()
+}
+
+test "sensor triggers enter stay exit without blocking motion" {
+    let sensor = game2d.types.PhysicsEntity2D {
+        id: "zone"
+        transform: game2d.types.Transform2D.from_pos(2.0, 0.0)
+        collider2d: .Some(game2d.types.Collider2D { width: 2.0, height: 2.0, sensor: true })
+    }
+    // Actor starts at x=0.0, half_w=0.5, moves at vx=60.0 (1.0 unit/tick).
+    // Zone spans x=[1.0, 3.0].
+    let hero = make_actor("hero", 0.0, 0.0, 1.0, 1.0, 60.0, 0.0, 0.0)
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [move sensor, move hero]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2.zero(), 60.0)?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+
+    // Tick 1: hero moves to x=1.0 -> overlaps zone -> Enter (and is NOT blocked).
+    world.step(empty)?
+    let c1 = world.contacts()
+    assert c1.len() == 1u64 && c1[0].sensor && c1[0].phase == .Enter
+    let s1 = world.entities()?
+    let .Some(h1) = find_state(s1.view_of(), "hero") else { assert false; return }
+    assert std.f64.abs(h1.transform.x - 1.0) < 0.001
+
+    // Tick 2: hero moves to x=2.0 -> still inside zone -> Stay.
+    world.step(empty)?
+    let c2 = world.contacts()
+    assert c2.len() == 1u64 && c2[0].sensor && c2[0].phase == .Stay
+
+    // Tick 3: hero moves to x=3.0 (spans [2.5, 3.5], overlaps zone [1.0, 3.0]) -> Stay.
+    world.step(empty)?
+    let c3 = world.contacts()
+    assert c3.len() == 1u64 && c3[0].sensor && c3[0].phase == .Stay
+    // Tick 4: hero starts tick overlapping [2.5, 3.5] and exits to x=4.0 ([3.5, 4.5]) -> still Stay during sweep.
+    world.step(empty)?
+    let c4 = world.contacts()
+    assert c4.len() == 1u64 && c4[0].sensor && c4[0].phase == .Stay
+    // Tick 5: hero starts at x=4.0 ([3.5, 4.5], fully outside zone) -> Exit.
+    world.step(empty)?
+    let c5 = world.contacts()
+    assert c5.len() == 1u64 && c5[0].sensor && c5[0].phase == .Exit
+
+    // Tick 6: cleared.
+    world.step(empty)?
+    assert world.contacts().is_empty()
+}
+
+test "moving static platform carries riding actor" {
+    let platform = game2d.types.PhysicsEntity2D {
+        id: "mover"
+        transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        body2d: .Some(game2d.types.Body2D {
+            body_type: .Static
+            velocity: game2d.types.Vec2 { x: 6.0, y: 0.0 }
+            gravity_scale: 0.0
+        })
+        collider2d: .Some(game2d.types.Collider2D { width: 4.0, height: 1.0 })
+    }
+    // Platform top is y=0.5; actor half_h=0.5 -> standing on top at y=1.0.
+    let rider = make_actor("rider", 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+    let entities: Vec<game2d.types.PhysicsEntity2D> = [move platform, move rider]
+    let world = World2D.new(entities.view_of(), game2d.types.Vec2 { x: 0.0, y: -20.0 }, 60.0)?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+
+    let t: u64 = 0u64
+    while t < 30u64 {
+        world.step(empty)?
+        t = t + 1u64
+    }
+    let states = world.entities()?
+    let .Some(r) = find_state(states.view_of(), "rider") else { assert false; return }
+    let .Some(m) = find_state(states.view_of(), "mover") else { assert false; return }
+    assert std.f64.abs(m.transform.x - 3.0) < 0.01
+    assert std.f64.abs(r.transform.x - 3.0) < 0.01
+    assert r.grounded
+}
+
+test "apply_command impulse set_position validation and ecs integration" {
+    let reg = game2d.ecs.SceneRegistry.new()
+    let hero_def = game2d.types.Entity2D {
+        id: "hero"
+        name: "Hero"
+        transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+        body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, velocity: game2d.types.Vec2.zero(), gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 1.0, height: 1.0 })
+    }
+    let _ = reg.spawn_from_authored(hero_def, 0u64, 0u64)?
+    let world = World2D.from_registry(reg, game2d.types.Vec2.zero(), 60.0)?
+
+    world.apply_command(game2d.types.PhysicsCommand.ApplyImpulse {
+        entity_id: "hero"
+        impulse: game2d.types.Vec2 { x: 12.0, y: 6.0 }
+    })?
+    let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+    world.step(empty)?
+    let states = world.entities()?
+    reg.apply_spatial_states(states.view_of())
+
+    let .Some(e) = reg.find_by_id("hero") else { assert false; return }
+    let tr = reg.transforms.get_cloned(e) ?? game2d.types.Transform2D.identity()
+    assert std.f64.abs(tr.x - 0.2) < 0.001
+    assert std.f64.abs(tr.y - 0.1) < 0.001
+
+    // Unknown entity command fails with CommandError.
+    let bad_cmd = try {
+        world.apply_command(game2d.types.PhysicsCommand.SetPosition {
+            entity_id: "ghost"
+            position: game2d.types.Vec2.zero()
+        })?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .CommandError
+    }
+    assert bad_cmd
+
+    // Invalid snapshot fails with SnapshotError.
+    let bad_snap = try {
+        world.restore(PhysicsSnapshot2D { tick_rate: 0.0 })?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .SnapshotError
+    }
+    assert bad_snap
+}

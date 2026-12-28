@@ -1,0 +1,437 @@
+namespace game2d.tests
+
+// --- Invariant 3: ECS generational handles, hierarchy, and two-phase 16-round cascade destruction ---
+
+test "invariant 3: 500-deep iterative cascade destroy runs children-before-parents with intact hierarchy and reverse-ID tie-break" {
+    let reg = game2d.ecs.SceneRegistry.new()
+    let chain: Vec<game2d.ecs.EntityId> = Vec.with_capacity(500)
+    for i in 0..500u64 {
+        let e = reg.create_entity("node_$i", "N$i")?
+        if i > 0 {
+            reg.set_parent(e, .Some(chain[i - 1]))?
+        }
+        chain.push(e)
+    }
+    assert reg.depth_of(chain[499]) == 499u32
+
+    // Add depth-1 siblings to verify reverse-ID tie-break
+    let sib_a = reg.create_entity("sib_a", "A")?
+    let sib_z = reg.create_entity("sib_z", "Z")?
+    reg.set_parent(sib_a, .Some(chain[0]))?
+    reg.set_parent(sib_z, .Some(chain[0]))?
+
+    // Cycle rejection
+    let self_cyc = try {
+        reg.set_parent(chain[0], .Some(chain[0]))?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert self_cyc
+    let anc_cyc = try {
+        reg.set_parent(chain[0], .Some(chain[499]))?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert anc_cyc
+
+    reg.mark_pending_destroy(chain[0])
+    assert reg.has_pending_destroys()
+    assert reg.is_alive(chain[499]) && !reg.is_valid(chain[499])
+
+    let visited_ids: Vec<str> = []
+    let hierarchy_intact = true
+    let rounds = reg.flush_pending_destroys { mut r, batch =>
+        // Re-marking root mid-phase1 must not duplicate visits
+        r.mark_pending_destroy(chain[0])
+        for ent in batch {
+            if !r.is_alive(ent) { hierarchy_intact = false }
+            if r.parent_of(ent) is .Some(p) {
+                if !r.is_alive(p) { hierarchy_intact = false }
+            }
+            if r.id_of(ent) is .Some(id) {
+                visited_ids.push(move id)
+            }
+        }
+    }?
+
+    assert rounds == 1
+    assert hierarchy_intact
+    assert visited_ids.len() == 502
+    assert visited_ids[0] == "node_499"
+    assert visited_ids[501] == "node_0"
+    assert reg.live_count() == 0
+    assert !reg.has_pending_destroys()
+
+    // Check depth-1 reverse-ID tie-break: sib_z before sib_a before node_1
+    let idx_z: u64 = 999
+    let idx_a: u64 = 999
+    let idx_n1: u64 = 999
+    for i in 0..visited_ids.len() {
+        if visited_ids[i] == "sib_z" { idx_z = i }
+        if visited_ids[i] == "sib_a" { idx_a = i }
+        if visited_ids[i] == "node_1" { idx_n1 = i }
+    }
+    assert idx_z < idx_a && idx_a < idx_n1
+}
+
+test "invariant 3: exact 16-round cascade cap succeeds at 16 and fails ResourceLimit at 17" {
+    // 16 rounds succeeds
+    let reg16 = game2d.ecs.SceneRegistry.new()
+    let ents16: Vec<game2d.ecs.EntityId> = []
+    for i in 0..16u64 {
+        ents16.push(reg16.create_entity("r_$i", "R")?)
+    }
+    reg16.mark_pending_destroy(ents16[0])
+    let seen16: Set<game2d.ecs.EntityId> = Set.new()
+    let next16: u64 = 1
+    let rounds16 = reg16.flush_pending_destroys { mut r, batch =>
+        for e in batch {
+            assert seen16.insert(e)
+        }
+        if next16 < 16 {
+            r.mark_pending_destroy(ents16[next16])
+            next16 = next16 + 1
+        }
+    }?
+    assert rounds16 == 16
+    assert seen16.len() == 16
+    assert reg16.live_count() == 0
+
+    // 17 rounds fails with ResourceLimit
+    let reg17 = game2d.ecs.SceneRegistry.new()
+    let ents17: Vec<game2d.ecs.EntityId> = []
+    for i in 0..17u64 {
+        ents17.push(reg17.create_entity("c_$i", "C")?)
+    }
+    reg17.mark_pending_destroy(ents17[0])
+    let next17: u64 = 1
+    let capped = try {
+        let _ = reg17.flush_pending_destroys { mut r, _batch =>
+            if next17 < 17 {
+                r.mark_pending_destroy(ents17[next17])
+                next17 = next17 + 1
+            }
+        }?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ResourceLimit
+    }
+    assert capped
+}
+
+test "invariant 3 (property): generational EntityIds never collide after destroy and clone_mutable preserves free-list parity" {
+    verify.property(verify.TrialOptions { seed: 3030, trials: 100, name: "ecs_handles_clone_order" }) { mut t =>
+        try {
+            let reg = game2d.ecs.SceneRegistry.new()
+            let retired: Vec<game2d.ecs.EntityId> = []
+            let live_ids: Vec<str> = []
+            let steps = t.pick(20) + 5
+            for step in 0..steps {
+                let do_create = live_ids.len() == 0 || t.pick(3) != 0
+                if do_create {
+                    let name = "e_${t.pick(50)}_${step}"
+                    let e = reg.create_entity(name, "E")?
+                    // Freshly allocated handle must never equal any previously retired handle
+                    for old in retired {
+                        if old == e { return false }
+                    }
+                    live_ids.push(move name)
+                } else {
+                    let pick_i = t.pick(live_ids.len())
+                    let id = live_ids[pick_i].clone()
+                    if reg.find_by_id(id) is .Some(ent) {
+                        retired.push(ent)
+                        reg.mark_pending_destroy(ent)
+                        let _ = reg.flush_pending_destroys_now()?
+                    }
+                    let _ = live_ids.remove(pick_i)?
+                }
+            }
+
+            // Retired handles must all remain dead
+            for old in retired {
+                if reg.is_alive(old) || reg.is_valid(old) { return false }
+            }
+
+            // clone_mutable preserves exact allocator free-list & versions
+            let cloned = reg.clone_mutable()
+            for k in 0..4u64 {
+                let id = "post_$k"
+                let h1 = reg.create_entity(id, "P")?
+                let h2 = cloned.create_entity(id, "P")?
+                if h1 != h2 { return false }
+            }
+
+            // sync_pool_order sorts identity pool strictly ascending by string id
+            reg.sync_pool_order()
+            if reg.pools_dirty() { return false }
+            let vals = reg.identities.values_view()
+            if vals.len() > 1 {
+                for i in 1..vals.len() {
+                    if vals[i - 1].id >= vals[i].id { return false }
+                }
+            }
+            true
+        } catch {
+            game2d.types.GameError { .. } => false
+            NotFound => false
+        }
+    }
+}
+
+// --- Invariant 4: physics2d swept AABB non-tunneling, contact Enter/Stay/Exit symmetry, and snapshot/restore parity ---
+
+priv fn phys_box(
+    id: str,
+    x: f64,
+    y: f64,
+    body_type: game2d.types.BodyType2D,
+    w: f64,
+    h: f64,
+    sensor: bool,
+) -> game2d.types.PhysicsEntity2D {
+    game2d.types.PhysicsEntity2D {
+        id: id.clone()
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D { body_type, velocity: game2d.types.Vec2.zero(), gravity_scale: 1.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: w, height: h, sensor })
+    }
+}
+
+test "invariant 4 (property): swept AABB never tunnels through thin walls at high velocity" {
+    verify.property(verify.TrialOptions { seed: 4040, trials: 150, name: "physics2d_swept_non_tunneling" }) { mut t =>
+        let speed = (t.pick(5000) + 1200).to_f64()
+        let wall_w = (t.pick(10) + 1).to_f64() * 0.1
+        let wall_x = (t.pick(10) + 2).to_f64()
+        let vy = (t.pick(121).to_i64() - 60).to_f64()
+        let actor = phys_box("actor", 0.0, 0.0, .Kinematic, 1.0, 1.0, false)
+        let wall = phys_box("wall", wall_x, 0.0, .Static, wall_w, 40.0, false)
+        try {
+            let world = game2d.physics2d.World2D.new([actor, wall], game2d.types.Vec2.zero(), 60.0)?
+            world.apply_command(game2d.types.PhysicsCommand.SetVelocity {
+                entity_id: "actor"
+                velocity: game2d.types.Vec2.new(speed, vy)
+            })?
+            let empty_intents: Map<str, game2d.types.MovementIntent> = Map.new()
+            world.step(empty_intents)?
+            let states = world.entities()?
+            let actor_state = states[0]
+            let expected_x = wall_x - wall_w / 2.0 - 0.5
+            let no_tunnel = std.f64.abs(actor_state.transform.x - expected_x) < 0.0001
+            let wall_slide = std.f64.abs(actor_state.transform.y - vy / 60.0) < 0.0001
+            let touching_right = actor_state.touching.right
+            let contacts = world.contacts()
+            let entered_wall = contacts.len() == 1 && contacts[0].phase == .Enter && contacts[0].normal.x == -1.0
+            no_tunnel && wall_slide && touching_right && entered_wall
+        } catch {
+            game2d.types.GameError { .. } => false
+        }
+    }
+}
+
+// Model check: Enter / Stay / Exit contact phase state machine in World2D
+@derive(Copy, Eq, Hash, Show)
+priv enum ContactTrackState {
+    Absent
+    Entered
+    Staying
+    Exited
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum ContactMoveAction {
+    Overlap
+    Separate
+}
+
+@derive(Copy)
+priv struct ContactLifecycleModel {}
+
+impl verify.Named<ContactMoveAction> for ContactLifecycleModel {
+    fn action_name(_m: ContactLifecycleModel, a: ContactMoveAction) -> str {
+        match a {
+            .Overlap => "overlap"
+            .Separate => "separate"
+        }
+    }
+}
+
+impl verify.Model<ContactTrackState, ContactMoveAction> for ContactLifecycleModel {
+    fn init(_m: ContactLifecycleModel, mut out: Vec<ContactTrackState>) {
+        out.push(.Absent)
+    }
+
+    fn actions(_m: ContactLifecycleModel, _s: ContactTrackState, mut out: Vec<ContactMoveAction>) {
+        out.push(.Overlap)
+        out.push(.Separate)
+    }
+
+    fn step(_m: ContactLifecycleModel, s: ContactTrackState, a: ContactMoveAction) -> Option<ContactTrackState> {
+        match a {
+            .Overlap => {
+                match s {
+                    .Absent => .Some(.Entered)
+                    .Exited => .Some(.Entered)
+                    .Entered => .Some(.Staying)
+                    .Staying => .Some(.Staying)
+                }
+            }
+            .Separate => {
+                match s {
+                    .Entered => .Some(.Exited)
+                    .Staying => .Some(.Exited)
+                    .Absent => .Some(.Absent)
+                    .Exited => .Some(.Absent)
+                }
+            }
+        }
+    }
+}
+
+priv struct ContactLifecycleSut {
+    template: game2d.physics2d.World2D
+    world: game2d.physics2d.World2D
+}
+
+impl verify.Sut<ContactTrackState, ContactMoveAction> for ContactLifecycleSut {
+    fn reset(mut sut: ContactLifecycleSut) {
+        sut.world = sut.template.clone_world()
+    }
+
+    fn apply(mut sut: ContactLifecycleSut, a: ContactMoveAction) fails { verify.Refused } {
+        let target_x = match a {
+            .Overlap => 0.0
+            .Separate => 10.0
+        }
+        let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+        try {
+            sut.world.apply_command(game2d.types.PhysicsCommand.SetPosition {
+                entity_id: "actor"
+                position: game2d.types.Vec2.new(target_x, 0.0)
+            })?
+            sut.world.step(empty)?
+        } catch {
+            game2d.types.GameError { .. } => fail verify.Refused {}
+        }
+    }
+
+    fn observe(sut: ContactLifecycleSut) -> ContactTrackState {
+        let contacts = sut.world.contacts()
+        if contacts.len() == 0 { return .Absent }
+        match contacts[0].phase {
+            .Enter => .Entered
+            .Stay => .Staying
+            .Exit => .Exited
+        }
+    }
+}
+
+test "invariant 4 (model check): World2D contact lifecycle strictly conforms to Absent/Enter/Stay/Exit state machine" {
+    let actor = phys_box("actor", 10.0, 0.0, .Kinematic, 1.0, 1.0, false)
+    let zone = phys_box("zone", 0.0, 0.0, .Static, 2.0, 2.0, true)
+    let template = game2d.physics2d.World2D.new([actor, zone], game2d.types.Vec2.zero(), 60.0)?
+
+    let sp = verify.spec<ContactLifecycleModel, ContactTrackState, ContactMoveAction>(ContactLifecycleModel {})
+    let space = sp.explore(verify.ExploreOptions {
+        name: "contact_lifecycle_explore"
+        max_states: .Some(64)
+        max_depth: .None
+        deadlock: false
+    })
+    assert space.states_len() == 4
+    let sut = ContactLifecycleSut {
+        world: template.clone_world()
+        template: move template
+    }
+    sp.conform(space, mut sut, verify.ConformOptions { name: "contact_lifecycle_conform", mode: .FirstFailure })
+}
+
+test "invariant 4: actor-vs-actor contact symmetry and order independence" {
+    let a1 = phys_box("alpha", -1.0, 0.0, .Kinematic, 1.0, 1.0, false)
+    let b1 = phys_box("beta", 1.0, 0.0, .Kinematic, 1.0, 1.0, false)
+    let w1 = game2d.physics2d.World2D.new([a1.clone(), b1.clone()], game2d.types.Vec2.zero(), 60.0)?
+    let w2 = game2d.physics2d.World2D.new([move b1, move a1], game2d.types.Vec2.zero(), 60.0)?
+
+    let intents: Map<str, game2d.types.MovementIntent> = Map.new()
+    intents.insert("alpha", game2d.types.MovementIntent { move_vec: game2d.types.Vec2.new(120.0, 0.0) })
+    intents.insert("beta", game2d.types.MovementIntent { move_vec: game2d.types.Vec2.new(-120.0, 0.0) })
+
+    w1.step(intents)?
+    w2.step(intents)?
+    let c1 = w1.contacts()
+    let c2 = w2.contacts()
+    assert c1.len() == 1 && c2.len() == 1
+    assert c1[0].phase == .Enter && c2[0].phase == .Enter
+    // Order-independent pair deduplication and opposite-direction normal symmetry
+    assert (c1[0].a == "alpha" && c1[0].b == "beta") || (c1[0].a == "beta" && c1[0].b == "alpha")
+    assert std.f64.abs(c1[0].normal.x) == 1.0
+    assert std.f64.abs(c2[0].normal.x) == 1.0
+    if c1[0].a == c2[0].a {
+        assert c1[0].normal.x == c2[0].normal.x
+    } else {
+        assert c1[0].normal.x == -c2[0].normal.x
+    }
+}
+
+test "invariant 4 (property): physics2d restore(snapshot()) replays identical entities, contacts, and snapshots" {
+    verify.property(verify.TrialOptions { seed: 4141, trials: 80, name: "physics2d_snapshot_restore_parity" }) { mut t =>
+        let gx = (t.pick(21).to_i64() - 10).to_f64()
+        let gy = -(t.pick(80) + 10).to_f64()
+        let vx = (t.pick(121).to_i64() - 60).to_f64()
+        let vy = (t.pick(121).to_i64() - 60).to_f64()
+        let plat_vx = (t.pick(61).to_i64() - 30).to_f64()
+
+        let actor = phys_box("actor", 0.0, 2.0, .Kinematic, 1.0, 1.0, false)
+        let floor = phys_box("floor", 0.0, 0.0, .Static, 20.0, 1.0, false)
+        let wall = phys_box("wall", 5.0, 2.0, .Static, 1.0, 10.0, false)
+        let sensor = phys_box("sensor", 2.0, 2.0, .Static, 1.5, 4.0, true)
+
+        try {
+            let world = game2d.physics2d.World2D.new(
+                [actor, floor, wall, sensor],
+                game2d.types.Vec2.new(gx, gy),
+                60.0
+            )?
+            world.apply_command(game2d.types.PhysicsCommand.SetVelocity {
+                entity_id: "floor"
+                velocity: game2d.types.Vec2.new(plat_vx, 0.0)
+            })?
+            world.apply_command(game2d.types.PhysicsCommand.SetVelocity {
+                entity_id: "actor"
+                velocity: game2d.types.Vec2.new(vx, vy)
+            })?
+
+            let empty: Map<str, game2d.types.MovementIntent> = Map.new()
+            for _ in 0..4u64 {
+                world.step(empty)?
+            }
+
+            let snap = world.snapshot()?
+            let move_intents: Map<str, game2d.types.MovementIntent> = Map.new()
+            move_intents.insert("actor", game2d.types.MovementIntent {
+                move_vec: game2d.types.Vec2.new(vx * 0.5, 0.0)
+            })
+
+            for _ in 0..6u64 {
+                world.step(move_intents)?
+            }
+            let end_entities = world.entities()?
+            let end_contacts = world.contacts()
+            let end_snap = world.snapshot()?
+
+            world.restore(snap)?
+            for _ in 0..6u64 {
+                world.step(move_intents)?
+            }
+            let rep_entities = world.entities()?
+            let rep_contacts = world.contacts()
+            let rep_snap = world.snapshot()?
+
+            end_entities == rep_entities && end_contacts == rep_contacts && end_snap == rep_snap
+        } catch {
+            game2d.types.GameError { .. } => false
+        }
+    }
+}

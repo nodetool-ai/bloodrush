@@ -1,0 +1,227 @@
+namespace game2d.audio
+
+pub const MIN_SAMPLE_RATE: u32 = 8000u32
+pub const MAX_SAMPLE_RATE: u32 = 192000u32
+pub const MAX_WAV_BYTES: u64 = 67108864
+pub const MAX_ENCODE_SAMPLES: u64 = 16777216
+pub const MAX_CLIP_SAMPLES: u64 = 33554432
+
+/// Decoded interleaved stereo PCM audio clip (`[L0, R0, L1, R1, ...]`) in `[-1.0, 1.0]`.
+@derive(Eq, Show)
+pub struct PcmClip {
+    pub sample_rate: u32 = 48000u32
+    pub stereo: Vec<f32> = []
+}
+
+pub fn PcmClip.new(sample_rate: u32, move stereo: Vec<f32>) -> PcmClip {
+    PcmClip { sample_rate, stereo: move stereo }
+}
+
+pub fn PcmClip.frame_count(clip: PcmClip) -> u64 {
+    clip.stereo.len() / 2
+}
+
+priv fn read_u16_le(bytes: [u8], pos: u64) -> u16 fails { game2d.types.GameError } {
+    if pos + 2 > bytes.len() {
+        fail game2d.types.GameError.audio("truncated WAV")
+    }
+    let lo = bytes[pos].to_u16()
+    let hi = bytes[pos + 1].to_u16()
+    lo | (hi << 8u16)
+}
+
+priv fn read_u32_le(bytes: [u8], pos: u64) -> u32 fails { game2d.types.GameError } {
+    let lo = read_u16_le(bytes, pos)?.to_u32()
+    let hi = read_u16_le(bytes, pos + 2)?.to_u32()
+    lo | (hi << 16u32)
+}
+
+priv fn tag_eq(bytes: [u8], pos: u64, tag: str) -> bool {
+    let tb: [u8] = tag
+    if tb.len() != 4 || pos + 4 > bytes.len() {
+        return false
+    }
+    bytes[pos] == tb[0]
+        && bytes[pos + 1] == tb[1]
+        && bytes[pos + 2] == tb[2]
+        && bytes[pos + 3] == tb[3]
+}
+
+/// Decodes a mono or stereo PCM16 (format 1) or IEEE float32 (format 3) WAV buffer into stereo `PcmClip`.
+pub fn decode_wav(bytes: [u8]) -> PcmClip fails { game2d.types.GameError } {
+    if bytes.len() > MAX_WAV_BYTES || bytes.len() < 12 {
+        fail game2d.types.GameError.audio("unsupported or malformed WAV")
+    }
+    if !tag_eq(bytes, 0, "RIFF") || !tag_eq(bytes, 8, "WAVE") {
+        fail game2d.types.GameError.audio("unsupported or malformed WAV")
+    }
+    let riff_size = read_u32_le(bytes, 4)?.to_u64()
+    if riff_size != bytes.len() - 8 {
+        fail game2d.types.GameError.audio("unsupported or malformed WAV")
+    }
+
+    let format: u16 = 0u16
+    let channels: u16 = 0u16
+    let bits: u16 = 0u16
+    let align: u16 = 0u16
+    let rate: u32 = 0u32
+    let has_data = false
+    let data_start: u64 = 0
+    let data_size: u64 = 0
+
+    let p: u64 = 12
+    while p + 8 <= bytes.len() {
+        let size = read_u32_le(bytes, p + 4)?.to_u64()
+        let start = p + 8
+        if size > bytes.len() - start {
+            fail game2d.types.GameError.audio("WAV chunk outside file")
+        }
+        if tag_eq(bytes, p, "fmt ") {
+            if size < 16 {
+                fail game2d.types.GameError.audio("invalid WAV format")
+            }
+            format = read_u16_le(bytes, start)?
+            channels = read_u16_le(bytes, start + 2)?
+            rate = read_u32_le(bytes, start + 4)?
+            align = read_u16_le(bytes, start + 12)?
+            bits = read_u16_le(bytes, start + 14)?
+        }
+        if tag_eq(bytes, p, "data") {
+            if has_data {
+                fail game2d.types.GameError.audio("duplicate WAV data")
+            }
+            has_data = true
+            data_start = start
+            data_size = size
+        }
+        let pad = size & 1
+        if size > bytes.len() - start || pad > bytes.len() - (start + size) {
+            break
+        }
+        p = start + size + pad
+    }
+
+    let valid_format = (format == 1u16 && bits == 16u16) || (format == 3u16 && bits == 32u16)
+    let valid_channels = channels == 1u16 || channels == 2u16
+    let valid_rate = rate >= MIN_SAMPLE_RATE && rate <= MAX_SAMPLE_RATE
+    let expected_align = channels * (bits / 8u16)
+    if !valid_format || !valid_channels || !valid_rate || align != expected_align || !has_data || data_size == 0 {
+        fail game2d.types.GameError.audio("only mono/stereo PCM16 or float32 WAV is supported")
+    }
+    let align_u64 = align.to_u64()
+    if data_size % align_u64 != 0 {
+        fail game2d.types.GameError.audio("only mono/stereo PCM16 or float32 WAV is supported")
+    }
+
+    let frames = data_size / align_u64
+    let sample_bytes = (bits / 8u16).to_u64()
+    let ch_max = (channels - 1u16).to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+
+    for i in 0..frames {
+        let frame_base = data_start + i * align_u64
+        for c in 0..2 {
+            let ch_idx = if c < ch_max { c } else { ch_max }
+            let off = frame_base + ch_idx * sample_bytes
+            let sample: f32 = if format == 1u16 {
+                let raw_u16 = read_u16_le(bytes, off)?
+                raw_u16.to_i16().to_f32() / 32768.0f32
+            } else {
+                let raw_u32 = read_u32_le(bytes, off)?
+                let v = std.f32.from_bits(raw_u32)
+                if !std.f32.is_finite(v) {
+                    fail game2d.types.GameError.audio("nonfinite audio sample")
+                }
+                v
+            }
+            stereo.push(std.f32.clamp(sample, -1.0f32, 1.0f32))
+        }
+    }
+
+    PcmClip { sample_rate: rate, stereo: move stereo }
+}
+
+/// Encodes interleaved stereo `f32` samples (`[-1.0, 1.0]`) as a standard 16-bit PCM stereo WAV.
+pub fn encode_wav(stereo: [f32], sample_rate: u32) -> Vec<u8> fails { game2d.types.GameError } {
+    if stereo.len() % 2 != 0 || stereo.len() > MAX_ENCODE_SAMPLES {
+        fail game2d.types.GameError.audio("invalid offline WAV output")
+    }
+    if sample_rate < MIN_SAMPLE_RATE || sample_rate > MAX_SAMPLE_RATE {
+        fail game2d.types.GameError.audio("invalid offline WAV output")
+    }
+
+    let data_bytes = (stereo.len() * 2).to_u32()
+    let out = std.bytes.Bytes.new()
+    out.grow(44 + stereo.len() * 2)
+    out.push_str("RIFF")
+    out.push_u32_le(36u32 + data_bytes)
+    out.push_str("WAVE")
+    out.push_str("fmt ")
+    out.push_u32_le(16u32)
+    out.push_u16_le(1u16)
+    out.push_u16_le(2u16)
+    out.push_u32_le(sample_rate)
+    out.push_u32_le(sample_rate * 4u32)
+    out.push_u16_le(4u16)
+    out.push_u16_le(16u16)
+    out.push_str("data")
+    out.push_u32_le(data_bytes)
+
+    for s in stereo {
+        if !std.f32.is_finite(s) {
+            fail game2d.types.GameError.audio("nonfinite audio sample")
+        }
+        let clamped = std.f32.clamp(s, -1.0f32, 1.0f32)
+        let scaled = (clamped * 32767.0f32).to_i16()
+        out.push_u16_le(scaled.to_u16())
+    }
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Generates a deterministic stereo sine-wave `PcmClip` (useful for asset-free demos and tests).
+pub fn generate_sine_clip(freq_hz: f64, duration_secs: f64, sample_rate: u32, amplitude: f32) -> PcmClip fails { game2d.types.GameError } {
+    if sample_rate < MIN_SAMPLE_RATE || sample_rate > MAX_SAMPLE_RATE {
+        fail game2d.types.GameError.audio("invalid audio rate")
+    }
+    if !std.f64.is_finite(freq_hz) || freq_hz <= 0.0 || !std.f64.is_finite(duration_secs) || duration_secs <= 0.0 {
+        fail game2d.types.GameError.audio("invalid tone parameters")
+    }
+    if !std.f32.is_finite(amplitude) || amplitude < 0.0f32 || amplitude > 1.0f32 {
+        fail game2d.types.GameError.audio("invalid tone amplitude")
+    }
+    let frames = (duration_secs * sample_rate.to_f64()).to_u64()
+    if frames == 0 || frames * 2 > MAX_CLIP_SAMPLES {
+        fail game2d.types.GameError.audio("invalid tone length")
+    }
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sample_rate.to_f64()
+    let amp_f = amplitude.to_f64()
+    for i in 0..frames {
+        let phase = std.f64.TAU * freq_hz * (i.to_f64() / rate_f)
+        let v = std.f32.clamp((std.f64.sin(phase) * amp_f).to_f32(), -1.0f32, 1.0f32)
+        stereo.push(v)
+        stereo.push(v)
+    }
+    PcmClip { sample_rate, stereo: move stereo }
+}
+
+/// Computes a deterministic 64-bit FNV-1a digest over mixed stereo PCM samples.
+@overflow(wrap)
+pub fn pcm_digest(samples: [f32]) -> u64 {
+    let hash: u64 = 14695981039346656037u64
+    let prime: u64 = 1099511628211u64
+    for s in samples {
+        let canonical = if s == 0.0f32 { 0.0f32 } else { s }
+        let bits = std.f32.to_bits(canonical)
+        let b0 = (bits & 255u32).to_u64()
+        let b1 = ((bits >> 8u32) & 255u32).to_u64()
+        let b2 = ((bits >> 16u32) & 255u32).to_u64()
+        let b3 = ((bits >> 24u32) & 255u32).to_u64()
+        hash = (hash ^ b0) * prime
+        hash = (hash ^ b1) * prime
+        hash = (hash ^ b2) * prime
+        hash = (hash ^ b3) * prime
+    }
+    hash
+}

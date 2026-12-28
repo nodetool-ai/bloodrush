@@ -1,2 +1,796 @@
 namespace game2d.ecs
-// Stub module registration; owned by @ecs-physics.
+
+/// Maximum cascade destruction flush rounds permitted per simulation tick.
+pub const MAX_DESTROY_FLUSH_ROUNDS: u64 = game2d.types.MAX_FLUSH_ROUNDS
+
+/// Play-mode 2D Entity Component System registry.
+/// Owns generational EntityIds, dense 2D component pools in deterministic category order,
+/// parent/child hierarchy with cached depth, ID-sorted pool alignment, and iterative
+/// two-phase cascade destruction capped at 16 rounds.
+@derive(Eq, Show)
+pub struct SceneRegistry {
+    pub allocator: EntityAllocator = EntityAllocator.new()
+    pub id_index: Map<str, EntityId> = Map.new()
+    pub pools_dirty: bool = false
+
+    // 1. Identity
+    pub identities: ComponentPool<IdentityComponent> = ComponentPool.new()
+    pub authored_orders: ComponentPool<AuthoredOrderComponent> = ComponentPool.new()
+
+    // 2. Hierarchy & Lifecycle
+    pub hierarchies: ComponentPool<HierarchyComponent> = ComponentPool.new()
+    pub lifecycles: ComponentPool<LifecycleMeta> = ComponentPool.new()
+    pub pending_destroys: ComponentPool<bool> = ComponentPool.new()
+
+    // 3. Transforms
+    pub transforms: ComponentPool<game2d.types.Transform2D> = ComponentPool.new()
+    pub world_transforms: ComponentPool<game2d.types.Transform2D> = ComponentPool.new()
+
+    // 4. Physics
+    pub bodies: ComponentPool<game2d.types.Body2D> = ComponentPool.new()
+    pub colliders: ComponentPool<game2d.types.Collider2D> = ComponentPool.new()
+    pub tilemaps: ComponentPool<game2d.types.Tilemap2D> = ComponentPool.new()
+    pub physics_states: ComponentPool<PhysicsState2D> = ComponentPool.new()
+
+    // 5. Gameplay & Authored Extras
+    pub gameplays: ComponentPool<game2d.types.Gameplay> = ComponentPool.new()
+    pub authored_extras: ComponentPool<AuthoredExtras> = ComponentPool.new()
+
+    // 6. Presentation
+    pub sprites: ComponentPool<game2d.types.Sprite2D> = ComponentPool.new()
+    pub animators: ComponentPool<game2d.types.Animator2D> = ComponentPool.new()
+    pub cameras: ComponentPool<game2d.types.Camera2D> = ComponentPool.new()
+    pub lights: ComponentPool<game2d.types.EntityLight2D> = ComponentPool.new()
+    pub visual_overrides: ComponentPool<game2d.types.VisualOverride2D> = ComponentPool.new()
+    pub active_clips: ComponentPool<ActiveClip2D> = ComponentPool.new()
+}
+
+pub fn SceneRegistry.new() -> SceneRegistry {
+    SceneRegistry {}
+}
+
+pub fn SceneRegistry.create_entity(
+    mut reg: SceneRegistry,
+    id: str,
+    name: str,
+) -> EntityId fails { game2d.types.GameError } {
+    if id.is_empty() {
+        fail game2d.types.GameError.command("Entity id must not be empty", .None)
+    }
+    if reg.id_index.contains(id) {
+        fail game2d.types.GameError.command("Duplicate live entity id: $id", .None)
+    }
+    let entity = reg.allocator.allocate()
+    let resolved_name = if name.is_empty() { "Entity" } else { name.clone() }
+    reg.identities.insert(entity, IdentityComponent { id: id.clone(), name: move resolved_name })
+    reg.hierarchies.insert(entity, HierarchyComponent {})
+    reg.lifecycles.insert(entity, LifecycleMeta {})
+    reg.transforms.insert(entity, game2d.types.Transform2D.identity())
+    reg.world_transforms.insert(entity, game2d.types.Transform2D.identity())
+    reg.id_index.insert(id.clone(), entity)
+    reg.pools_dirty = true
+    entity
+}
+
+/// Inserts an authored `Entity2D` and all of its optional 2D components into the registry.
+/// Note: parent links should be wired via `set_parent` once all referenced parents exist.
+pub fn SceneRegistry.spawn_from_authored(
+    mut reg: SceneRegistry,
+    entity_def: game2d.types.Entity2D,
+    authored_order: u64,
+    spawn_tick: u64,
+) -> EntityId fails { game2d.types.GameError } {
+    let e = reg.create_entity(entity_def.id, entity_def.name)?
+    reg.authored_orders.insert(e, AuthoredOrderComponent { order: authored_order })
+    reg.lifecycles.insert(e, LifecycleMeta { spawn_tick, runtime_age: 0u64, transform_written: false })
+    reg.transforms.insert(e, entity_def.transform)
+    reg.world_transforms.insert(e, entity_def.transform)
+    if entity_def.body2d is .Some(b) {
+        reg.bodies.insert(e, b)
+        reg.physics_states.insert(e, PhysicsState2D {
+            velocity: .Some(b.velocity)
+            touching: .None
+            grounded: .None
+        })
+    }
+    if entity_def.collider2d is .Some(c) {
+        reg.colliders.insert(e, c)
+    }
+    if entity_def.tilemap is .Some(tm) {
+        reg.tilemaps.insert(e, tm.clone())
+    }
+    if entity_def.gameplay is .Some(gp) {
+        reg.gameplays.insert(e, gp)
+    }
+    if entity_def.sprite is .Some(sp) {
+        reg.sprites.insert(e, sp.clone())
+    }
+    if entity_def.animator is .Some(anim) {
+        reg.animators.insert(e, anim.clone())
+    }
+    if entity_def.camera2d is .Some(cam) {
+        reg.cameras.insert(e, cam)
+    }
+    if entity_def.light2d is .Some(light) {
+        reg.lights.insert(e, light.clone())
+    }
+    if !entity_def.props.is_empty() || !entity_def.asset_ids.is_empty() || !entity_def.behaviors.is_empty() {
+        reg.authored_extras.insert(e, AuthoredExtras {
+            props: entity_def.props.clone()
+            asset_ids: entity_def.asset_ids.clone()
+            behaviors: entity_def.behaviors.clone()
+        })
+    }
+    e
+}
+
+pub fn SceneRegistry.find_by_id(reg: SceneRegistry, id: str) -> Option<EntityId> {
+    if reg.id_index.lookup(id) is .Some(entity) {
+        if reg.allocator.is_alive(entity) {
+            return .Some(entity)
+        }
+    }
+    .None
+}
+
+pub fn SceneRegistry.id_of(reg: SceneRegistry, entity: EntityId) -> Option<str> {
+    if !reg.allocator.is_alive(entity) {
+        return .None
+    }
+    if reg.identities.get_view(entity) is .Some(ident) {
+        return .Some(ident.id.clone())
+    }
+    .None
+}
+
+pub fn SceneRegistry.name_of(reg: SceneRegistry, entity: EntityId) -> Option<str> {
+    if !reg.allocator.is_alive(entity) {
+        return .None
+    }
+    if reg.identities.get_view(entity) is .Some(ident) {
+        return .Some(ident.name.clone())
+    }
+    .None
+}
+
+pub fn SceneRegistry.is_alive(reg: SceneRegistry, entity: EntityId) -> bool {
+    reg.allocator.is_alive(entity)
+}
+
+pub fn SceneRegistry.is_pending_destroy(reg: SceneRegistry, entity: EntityId) -> bool {
+    reg.is_alive(entity) && reg.pending_destroys.contains(entity)
+}
+
+/// True iff entity is alive and NOT marked pending destroy.
+pub fn SceneRegistry.is_valid(reg: SceneRegistry, entity: EntityId) -> bool {
+    reg.is_alive(entity) && !reg.pending_destroys.contains(entity)
+}
+
+pub fn SceneRegistry.live_count(reg: SceneRegistry) -> u64 {
+    reg.id_index.len()
+}
+
+pub fn SceneRegistry.parent_of(reg: SceneRegistry, entity: EntityId) -> Option<EntityId> {
+    if !reg.is_alive(entity) {
+        return .None
+    }
+    if reg.hierarchies.get_view(entity) is .Some(h) {
+        return h.parent
+    }
+    .None
+}
+
+pub fn SceneRegistry.children_of(reg: SceneRegistry, entity: EntityId) -> Vec<EntityId> {
+    if !reg.is_alive(entity) {
+        return []
+    }
+    if reg.hierarchies.get_view(entity) is .Some(h) {
+        return h.children.clone()
+    }
+    []
+}
+
+pub fn SceneRegistry.depth_of(reg: SceneRegistry, entity: EntityId) -> u32 {
+    if !reg.is_alive(entity) {
+        return 0u32
+    }
+    if reg.hierarchies.get_view(entity) is .Some(h) {
+        return h.depth
+    }
+    0u32
+}
+
+priv fn remove_child_entry(children: [EntityId], target: EntityId) -> Vec<EntityId> {
+    let out: Vec<EntityId> = Vec.with_capacity(children.len())
+    for c in children {
+        if c != target {
+            out.push(c)
+        }
+    }
+    out
+}
+
+/// Iterative depth propagation (safe for 1,000+ deep hierarchies without stack overflow).
+priv fn SceneRegistry.recompute_subtree_depths(mut reg: SceneRegistry, root: EntityId) {
+    let stack: Vec<EntityId> = [root]
+    while !stack.is_empty() {
+        let cur_res = try stack.pop()
+        let .Ok(current) = cur_res else { break }
+        let cur_depth: u32 = reg.depth_of(current)
+        let children = reg.children_of(current)
+        let child_depth = cur_depth + 1u32
+        for child in children {
+            if !reg.is_alive(child) {
+                continue
+            }
+            if reg.hierarchies.get_cloned(child) is .Some(ch) {
+                let updated = HierarchyComponent {
+                    parent: ch.parent
+                    children: move ch.children
+                    depth: child_depth
+                }
+                reg.hierarchies.insert(child, move updated)
+                stack.push(child)
+            }
+        }
+    }
+}
+
+pub fn SceneRegistry.detach_parent(mut reg: SceneRegistry, child: EntityId) {
+    if !reg.is_alive(child) {
+        return
+    }
+    let .Some(child_h) = reg.hierarchies.get_cloned(child) else {
+        return
+    }
+    let .Some(old_parent) = child_h.parent else {
+        return
+    }
+    if reg.is_alive(old_parent) {
+        if reg.hierarchies.get_cloned(old_parent) is .Some(ph) {
+            let filtered = remove_child_entry(ph.children.view_of(), child)
+            reg.hierarchies.insert(old_parent, HierarchyComponent {
+                parent: ph.parent
+                children: move filtered
+                depth: ph.depth
+            })
+        }
+    }
+    reg.hierarchies.insert(child, HierarchyComponent {
+        parent: .None
+        children: move child_h.children
+        depth: 0u32
+    })
+    reg.recompute_subtree_depths(child)
+}
+
+pub fn SceneRegistry.set_parent(
+    mut reg: SceneRegistry,
+    child: EntityId,
+    parent_opt: Option<EntityId>,
+) -> () fails { game2d.types.GameError } {
+    if !reg.is_alive(child) {
+        fail game2d.types.GameError.command("Cannot set parent on invalid child entity", .None)
+    }
+    let .Some(parent) = parent_opt else {
+        reg.detach_parent(child)
+        return
+    }
+    if !reg.is_alive(parent) {
+        fail game2d.types.GameError.command("Cannot attach to invalid parent entity", .None)
+    }
+    if child == parent {
+        fail game2d.types.GameError.validation("Entity cannot be its own parent", .None)
+    }
+
+    // Iterative ancestor walk to reject cycles without recursion.
+    let cursor: Option<EntityId> = .Some(parent)
+    while cursor is .Some(curr) {
+        if curr == child {
+            fail game2d.types.GameError.validation("Cyclic entity hierarchy", .None)
+        }
+        cursor = reg.parent_of(curr)
+    }
+
+    let .Some(child_h) = reg.hierarchies.get_cloned(child) else {
+        return
+    }
+    if child_h.parent == .Some(parent) {
+        return
+    }
+    if child_h.parent is .Some(old_parent) {
+        if reg.is_alive(old_parent) {
+            if reg.hierarchies.get_cloned(old_parent) is .Some(old_ph) {
+                let filtered = remove_child_entry(old_ph.children.view_of(), child)
+                reg.hierarchies.insert(old_parent, HierarchyComponent {
+                    parent: old_ph.parent
+                    children: move filtered
+                    depth: old_ph.depth
+                })
+            }
+        }
+    }
+
+    let new_parent_depth: u32 = if reg.hierarchies.get_cloned(parent) is .Some(new_ph) {
+        let p_depth = new_ph.depth
+        let new_children = move new_ph.children
+        new_children.push(child)
+        reg.hierarchies.insert(parent, HierarchyComponent {
+            parent: new_ph.parent
+            children: move new_children
+            depth: p_depth
+        })
+        p_depth
+    } else {
+        0u32
+    }
+
+    reg.hierarchies.insert(child, HierarchyComponent {
+        parent: .Some(parent)
+        children: move child_h.children
+        depth: new_parent_depth + 1u32
+    })
+    reg.recompute_subtree_depths(child)
+}
+
+// --- Two-Phase 16-Round Cascade Destruction (strictly iterative) ---
+
+pub fn SceneRegistry.mark_pending_destroy(mut reg: SceneRegistry, root: EntityId) {
+    if !reg.is_alive(root) {
+        return
+    }
+    let stack: Vec<EntityId> = [root]
+    while !stack.is_empty() {
+        let cur_res = try stack.pop()
+        let .Ok(current) = cur_res else { break }
+        if !reg.is_alive(current) {
+            continue
+        }
+        if !reg.pending_destroys.contains(current) {
+            reg.pending_destroys.insert(current, true)
+        }
+        let children = reg.children_of(current)
+        for child in children {
+            if reg.is_alive(child) && !reg.pending_destroys.contains(child) {
+                stack.push(child)
+            }
+        }
+    }
+}
+
+pub fn SceneRegistry.mark_pending_destroy_by_id(mut reg: SceneRegistry, id: str) -> bool {
+    if reg.find_by_id(id) is .Some(entity) {
+        reg.mark_pending_destroy(entity)
+        return true
+    }
+    false
+}
+
+pub fn SceneRegistry.has_pending_destroys(reg: SceneRegistry) -> bool {
+    !reg.pending_destroys.is_empty()
+}
+
+/// Sort helper: descending depth, tie-break reverse string id (children before parents).
+priv struct DestroySortKey {
+    pub entity: EntityId
+    pub depth: u32
+    pub id: str
+}
+
+priv fn sort_destroy_order(reg: SceneRegistry, entities: [EntityId]) -> Vec<EntityId> {
+    let keyed: Vec<DestroySortKey> = Vec.with_capacity(entities.len())
+    for e in entities {
+        if reg.is_alive(e) {
+            let id = reg.id_of(e) ?? ""
+            keyed.push(DestroySortKey {
+                entity: e
+                depth: reg.depth_of(e)
+                id: move id
+            })
+        }
+    }
+    keyed.sort_by { a, b =>
+        if a.depth != b.depth {
+            // Descending depth: deeper children come first.
+            b.depth.cmp(a.depth)
+        } else {
+            // Tie-break: reverse lexicographical id.
+            b.id.cmp(a.id)
+        }
+    }
+    let ordered: Vec<EntityId> = Vec.with_capacity(keyed.len())
+    for k in keyed {
+        ordered.push(k.entity)
+    }
+    ordered
+}
+
+/// Collects all entities currently marked pending destroy in strict child-before-parent order
+/// (descending hierarchy depth, reverse string `id` tie-break).
+pub fn SceneRegistry.collect_cascade_destroy_order(reg: SceneRegistry) -> Vec<EntityId> {
+    if reg.pending_destroys.is_empty() {
+        return []
+    }
+    sort_destroy_order(reg, reg.pending_destroys.entities())
+}
+
+/// Collects the transitive subtree of `roots` iteratively in child-before-parent order
+/// without modifying pending destroy flags.
+pub fn SceneRegistry.collect_subtree_destroy_order(reg: SceneRegistry, roots: [EntityId]) -> Vec<EntityId> {
+    if roots.is_empty() {
+        return []
+    }
+    let visited: Set<EntityId> = Set.new()
+    let collected: Vec<EntityId> = []
+    let stack: Vec<EntityId> = Vec.with_capacity(roots.len())
+    for r in roots {
+        if reg.is_alive(r) && visited.insert(r) {
+            stack.push(r)
+        }
+    }
+    while !stack.is_empty() {
+        let cur_res = try stack.pop()
+        let .Ok(current) = cur_res else { break }
+        collected.push(current)
+        let children = reg.children_of(current)
+        for child in children {
+            if reg.is_alive(child) && visited.insert(child) {
+                stack.push(child)
+            }
+        }
+    }
+    sort_destroy_order(reg, collected.view_of())
+}
+
+/// Phase 2 destruction: removes entities in the supplied order (children before parents),
+/// unlinking hierarchy links, tearing down components in deterministic reverse category order
+/// (Presentation -> Gameplay -> Physics -> Transforms -> Hierarchy -> Identity),
+/// and releasing generational EntityIds.
+pub fn SceneRegistry.flush_destroyed_phase2(mut reg: SceneRegistry, ordered: [EntityId]) {
+    let destroyed_any = false
+    for entity in ordered {
+        if !reg.is_alive(entity) {
+            continue
+        }
+        if reg.hierarchies.get_cloned(entity) is .Some(h) {
+            if h.parent is .Some(parent) {
+                if reg.is_alive(parent) {
+                    if reg.hierarchies.get_cloned(parent) is .Some(ph) {
+                        let filtered = remove_child_entry(ph.children.view_of(), entity)
+                        reg.hierarchies.insert(parent, HierarchyComponent {
+                            parent: ph.parent
+                            children: move filtered
+                            depth: ph.depth
+                        })
+                    }
+                }
+            }
+            // Defensively detach any surviving children if a partial list was passed.
+            for child in h.children {
+                if reg.is_alive(child) {
+                    if reg.hierarchies.get_cloned(child) is .Some(ch) {
+                        reg.hierarchies.insert(child, HierarchyComponent {
+                            parent: .None
+                            children: move ch.children
+                            depth: 0u32
+                        })
+                        reg.recompute_subtree_depths(child)
+                    }
+                }
+            }
+        }
+        if reg.identities.get_view(entity) is .Some(ident) {
+            let _ = reg.id_index.remove(ident.id)
+        }
+
+        // Deterministic reverse category teardown:
+        // 6. Presentation
+        let _ = reg.active_clips.remove(entity)
+        let _ = reg.visual_overrides.remove(entity)
+        let _ = reg.lights.remove(entity)
+        let _ = reg.cameras.remove(entity)
+        let _ = reg.animators.remove(entity)
+        let _ = reg.sprites.remove(entity)
+        // 5. Gameplay & Authored Extras
+        let _ = reg.authored_extras.remove(entity)
+        let _ = reg.gameplays.remove(entity)
+        // 4. Physics
+        let _ = reg.physics_states.remove(entity)
+        let _ = reg.tilemaps.remove(entity)
+        let _ = reg.colliders.remove(entity)
+        let _ = reg.bodies.remove(entity)
+        // 3. Transforms
+        let _ = reg.world_transforms.remove(entity)
+        let _ = reg.transforms.remove(entity)
+        // 2. Hierarchy & Lifecycle
+        let _ = reg.pending_destroys.remove(entity)
+        let _ = reg.lifecycles.remove(entity)
+        let _ = reg.hierarchies.remove(entity)
+        // 1. Identity
+        let _ = reg.authored_orders.remove(entity)
+        let _ = reg.identities.remove(entity)
+
+        let _ = reg.allocator.destroy(entity)
+        destroyed_any = true
+    }
+    if destroyed_any {
+        reg.pools_dirty = true
+    }
+}
+
+/// Drives up to `MAX_DESTROY_FLUSH_ROUNDS` (16) rounds of Phase 1 -> Phase 2 destruction.
+/// Phase 1 exposes the intact hierarchy in child-before-parent order and never invokes
+/// `on_phase1` twice for the same entity within a single flush.
+/// Fails with `GameErrorCode.ResourceLimit` if pending destroys remain after 16 rounds.
+/// Returns the number of rounds executed.
+pub fn SceneRegistry.flush_pending_destroys(
+    mut reg: SceneRegistry,
+    on_phase1: |mut SceneRegistry, [EntityId]| -> () fails E,
+) -> u64 fails { game2d.types.GameError, E } {
+    let destroyed_this_tick: Set<EntityId> = Set.new()
+    let rounds: u64 = 0u64
+    while reg.has_pending_destroys() {
+        if rounds >= MAX_DESTROY_FLUSH_ROUNDS {
+            fail game2d.types.GameError.resource_limit("Cascade destruction exceeded 16 rounds per tick")
+        }
+        rounds = rounds + 1u64
+        let ordered = reg.collect_cascade_destroy_order()
+        let phase1_batch: Vec<EntityId> = Vec.with_capacity(ordered.len())
+        for entity in ordered {
+            if destroyed_this_tick.insert(entity) {
+                phase1_batch.push(entity)
+            }
+        }
+        if !phase1_batch.is_empty() {
+            on_phase1(mut reg, phase1_batch.view_of())?
+        }
+        reg.flush_destroyed_phase2(ordered.view_of())
+    }
+    rounds
+}
+
+/// Convenience overload for flushing pending destroys with no Phase 1 callback.
+pub fn SceneRegistry.flush_pending_destroys_now(mut reg: SceneRegistry) -> u64 fails { game2d.types.GameError } {
+    let rounds: u64 = 0u64
+    while reg.has_pending_destroys() {
+        if rounds >= MAX_DESTROY_FLUSH_ROUNDS {
+            fail game2d.types.GameError.resource_limit("Cascade destruction exceeded 16 rounds per tick")
+        }
+        rounds = rounds + 1u64
+        let ordered = reg.collect_cascade_destroy_order()
+        reg.flush_destroyed_phase2(ordered.view_of())
+    }
+    rounds
+}
+
+// --- Deterministic ID-Sorted Iteration ---
+
+pub fn SceneRegistry.mark_pools_dirty(mut reg: SceneRegistry) {
+    reg.pools_dirty = true
+}
+
+pub fn SceneRegistry.pools_dirty(reg: SceneRegistry) -> bool {
+    reg.pools_dirty
+}
+
+priv struct IdOrderEntry {
+    pub entity: EntityId
+    pub id: str
+}
+
+/// Sorts the identity pool by ascending string `id` and aligns every dense component pool
+/// to that exact order in-place.
+pub fn SceneRegistry.sync_pool_order(mut reg: SceneRegistry) {
+    let ents = reg.identities.entities()
+    let vals = reg.identities.values_view()
+    let keyed: Vec<IdOrderEntry> = Vec.with_capacity(ents.len())
+    let i: u64 = 0u64
+    while i < ents.len() {
+        keyed.push(IdOrderEntry {
+            entity: ents[i]
+            id: vals[i].id.clone()
+        })
+        i = i + 1u64
+    }
+    keyed.sort_by { a, b => a.id.cmp(b.id) }
+    let target: Vec<EntityId> = Vec.with_capacity(keyed.len())
+    for k in keyed {
+        target.push(k.entity)
+    }
+    let order = target.view_of()
+
+    reg.identities.align_to(order)
+    reg.authored_orders.align_to(order)
+    reg.hierarchies.align_to(order)
+    reg.lifecycles.align_to(order)
+    reg.pending_destroys.align_to(order)
+    reg.transforms.align_to(order)
+    reg.world_transforms.align_to(order)
+    reg.bodies.align_to(order)
+    reg.colliders.align_to(order)
+    reg.tilemaps.align_to(order)
+    reg.physics_states.align_to(order)
+    reg.gameplays.align_to(order)
+    reg.authored_extras.align_to(order)
+    reg.sprites.align_to(order)
+    reg.animators.align_to(order)
+    reg.cameras.align_to(order)
+    reg.lights.align_to(order)
+    reg.visual_overrides.align_to(order)
+    reg.active_clips.align_to(order)
+
+    reg.pools_dirty = false
+}
+
+/// Returns all alive entities in ascending string `id` order.
+pub fn SceneRegistry.sorted_entities(reg: SceneRegistry) -> Vec<EntityId> {
+    let ents = reg.identities.entities()
+    let vals = reg.identities.values_view()
+    let keyed: Vec<IdOrderEntry> = Vec.with_capacity(ents.len())
+    let i: u64 = 0u64
+    while i < ents.len() {
+        if reg.is_alive(ents[i]) {
+            keyed.push(IdOrderEntry {
+                entity: ents[i]
+                id: vals[i].id.clone()
+            })
+        }
+        i = i + 1u64
+    }
+    keyed.sort_by { a, b => a.id.cmp(b.id) }
+    let out: Vec<EntityId> = Vec.with_capacity(keyed.len())
+    for k in keyed {
+        out.push(k.entity)
+    }
+    out
+}
+
+/// Returns all valid (alive && !pending_destroy) entities in ascending string `id` order.
+pub fn SceneRegistry.valid_sorted_entities(reg: SceneRegistry) -> Vec<EntityId> {
+    let ents = reg.identities.entities()
+    let vals = reg.identities.values_view()
+    let keyed: Vec<IdOrderEntry> = Vec.with_capacity(ents.len())
+    let i: u64 = 0u64
+    while i < ents.len() {
+        if reg.is_valid(ents[i]) {
+            keyed.push(IdOrderEntry {
+                entity: ents[i]
+                id: vals[i].id.clone()
+            })
+        }
+        i = i + 1u64
+    }
+    keyed.sort_by { a, b => a.id.cmp(b.id) }
+    let out: Vec<EntityId> = Vec.with_capacity(keyed.len())
+    for k in keyed {
+        out.push(k.entity)
+    }
+    out
+}
+
+// --- World Transform Resolution & Physics Sync Helpers ---
+
+priv struct DepthOrderEntry {
+    pub entity: EntityId
+    pub depth: u32
+    pub id: str
+}
+
+/// Recomputes `world_transforms` for all alive entities in parent-before-child order
+/// (ascending hierarchy depth, ascending string `id` tie-break).
+pub fn SceneRegistry.recompute_world_transforms(mut reg: SceneRegistry) {
+    let ents = reg.identities.entities()
+    let vals = reg.identities.values_view()
+    let ordered: Vec<DepthOrderEntry> = Vec.with_capacity(ents.len())
+    let i: u64 = 0u64
+    while i < ents.len() {
+        let e = ents[i]
+        if reg.is_alive(e) {
+            ordered.push(DepthOrderEntry {
+                entity: e
+                depth: reg.depth_of(e)
+                id: vals[i].id.clone()
+            })
+        }
+        i = i + 1u64
+    }
+    ordered.sort_by { a, b =>
+        if a.depth != b.depth {
+            a.depth.cmp(b.depth)
+        } else {
+            a.id.cmp(b.id)
+        }
+    }
+    for entry in ordered {
+        let local = reg.transforms.get_cloned(entry.entity) ?? game2d.types.Transform2D.identity()
+        let world = if reg.parent_of(entry.entity) is .Some(parent) {
+            let pw = reg.world_transforms.get_cloned(parent) ?? game2d.types.Transform2D.identity()
+            let cos_r = std.f64.cos(pw.rotation)
+            let sin_r = std.f64.sin(pw.rotation)
+            let sx = local.x * pw.scale_x
+            let sy = local.y * pw.scale_y
+            game2d.types.Transform2D {
+                x: pw.x + sx * cos_r - sy * sin_r
+                y: pw.y + sx * sin_r + sy * cos_r
+                rotation: pw.rotation + local.rotation
+                scale_x: pw.scale_x * local.scale_x
+                scale_y: pw.scale_y * local.scale_y
+            }
+        } else {
+            local
+        }
+        reg.world_transforms.insert(entry.entity, world)
+    }
+}
+
+/// Extracts all valid (`!pending_destroy`) entities in deterministic ascending `id` order
+/// as compact `PhysicsEntity2D` DTOs for `World2D.new` or `World2D.reconcile`.
+pub fn SceneRegistry.extract_physics_entities(reg: SceneRegistry) -> Vec<game2d.types.PhysicsEntity2D> {
+    let ordered = reg.valid_sorted_entities()
+    let out: Vec<game2d.types.PhysicsEntity2D> = Vec.with_capacity(ordered.len())
+    for e in ordered {
+        let id = reg.id_of(e) ?? ""
+        let parent_id: Option<str> = if reg.parent_of(e) is .Some(p) {
+            if reg.is_valid(p) {
+                reg.id_of(p)
+            } else {
+                .None
+            }
+        } else {
+            .None
+        }
+        let transform = reg.transforms.get_cloned(e) ?? game2d.types.Transform2D.identity()
+        let body2d = reg.bodies.get_cloned(e)
+        let collider2d = reg.colliders.get_cloned(e)
+        let tilemap = reg.tilemaps.get_cloned(e)
+        let velocity: Option<game2d.types.Vec2> = if reg.physics_states.get_view(e) is .Some(ps) {
+            ps.velocity
+        } else {
+            .None
+        }
+        out.push(game2d.types.PhysicsEntity2D {
+            id: move id
+            parent_id: move parent_id
+            transform
+            body2d
+            collider2d
+            tilemap: move tilemap
+            velocity
+        })
+    }
+    out
+}
+
+/// Applies `SpatialEntityState2D` results from `World2D.entities()` back into transforms
+/// and `PhysicsState2D` components for live, valid entities.
+pub fn SceneRegistry.apply_spatial_states(
+    mut reg: SceneRegistry,
+    states: [game2d.types.SpatialEntityState2D],
+) {
+    for s in states {
+        if reg.find_by_id(s.id) is .Some(entity) {
+            if !reg.is_valid(entity) {
+                continue
+            }
+            reg.transforms.insert(entity, s.transform)
+            if reg.lifecycles.get_cloned(entity) is .Some(meta) {
+                reg.lifecycles.insert(entity, LifecycleMeta {
+                    spawn_tick: meta.spawn_tick
+                    runtime_age: meta.runtime_age
+                    transform_written: true
+                })
+            }
+            reg.physics_states.insert(entity, PhysicsState2D {
+                velocity: .Some(s.velocity)
+                touching: .Some(s.touching)
+                grounded: .Some(s.grounded)
+            })
+        }
+    }
+}
+
+/// Exact mutable clone for atomic tick rollback checkpoints.
+/// Preserves allocator slots, generations, free list, and aligned pool order.
+pub fn SceneRegistry.clone_mutable(reg: SceneRegistry) -> SceneRegistry {
+    reg.clone()
+}

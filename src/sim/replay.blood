@@ -1,0 +1,74 @@
+namespace game2d.sim
+
+/// Deterministic replay input trace: RNG seed plus ordered per-tick `TickInput`s.
+@derive(Eq, Show, std.Json)
+pub struct ReplayTrace {
+    pub seed: u32 = 1u32
+    pub inputs: Vec<game2d.types.TickInput> = []
+}
+
+/// Complete deterministic replay output with frames, concatenated stereo PCM, and 64-bit FNV-1a digests.
+@derive(Eq, Show)
+pub struct ReplayResult {
+    pub frames: Vec<game2d.types.Frame2D> = []
+    pub pcm_samples: Vec<f32> = []
+    pub frame_digest: u64 = FNV1A_OFFSET
+    pub audio_digest: u64 = FNV1A_OFFSET
+}
+
+/// Executes a pure deterministic headless replay of `(doc, trace)` and returns all frames,
+/// mixed 48 kHz stereo PCM audio, and canonical digests.
+pub fn run_replay(
+    doc: game2d.document.Document2D,
+    trace: ReplayTrace,
+) -> ReplayResult needs { BehaviorHost, GameAssets } fails { game2d.types.GameError } {
+    let session = Session.new(doc, trace.seed)?
+    let frames: Vec<game2d.types.Frame2D> = Vec.with_capacity(trace.inputs.len())
+    let pcm: Vec<f32> = Vec.with_capacity(trace.inputs.len() * game2d.types.AUDIO_FRAMES_PER_TICK * 2u64)
+
+    for i in 0..trace.inputs.len() {
+        let frame = session.step(trace.inputs[i])?
+        frames.push(move frame)
+        let tick_pcm = session.last_audio_pcm()
+        for si in 0..tick_pcm.len() {
+            pcm.push(tick_pcm[si])
+        }
+    }
+
+    let frame_digest = digest_frames(frames)
+    let audio_digest = digest_pcm(pcm)
+    ReplayResult {
+        frames: move frames
+        pcm_samples: move pcm
+        frame_digest
+        audio_digest
+    }
+}
+
+/// Executes a deterministic replay with `SaveStore` capability wired for save/load host edges.
+pub fn run_replay_with_saves(
+    doc: game2d.document.Document2D,
+    trace: ReplayTrace,
+) -> ReplayResult needs { BehaviorHost, GameAssets, SaveStore } fails { game2d.types.GameError } {
+    let session = Session.new(doc, trace.seed)?
+    let frames: Vec<game2d.types.Frame2D> = Vec.with_capacity(trace.inputs.len())
+    let pcm: Vec<f32> = Vec.with_capacity(trace.inputs.len() * game2d.types.AUDIO_FRAMES_PER_TICK * 2u64)
+
+    for i in 0..trace.inputs.len() {
+        let frame = session.step_with_saves(trace.inputs[i])?
+        frames.push(move frame)
+        let tick_pcm = session.last_audio_pcm()
+        for si in 0..tick_pcm.len() {
+            pcm.push(tick_pcm[si])
+        }
+    }
+
+    let frame_digest = digest_frames(frames)
+    let audio_digest = digest_pcm(pcm)
+    ReplayResult {
+        frames: move frames
+        pcm_samples: move pcm
+        frame_digest
+        audio_digest
+    }
+}

@@ -1,2 +1,520 @@
 namespace game2d.audio
-// Stub module registration; owned by @doc-audio.
+
+pub const MAX_CLIPS: u64 = 256
+pub const MAX_BUSES: u64 = 32
+pub const MAX_VOICES: u64 = 128
+pub const MAX_SEEN_EVENTS: u64 = 4096
+pub const MAX_MIX_FRAMES: u64 = 192000
+pub const MAX_ID_LEN: u64 = 128
+pub const MAX_BUS_VOLUME: f32 = 4.0f32
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct AudioBus {
+    pub volume: f32 = 1.0f32
+    pub muted: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BusEntry {
+    pub id: str
+    pub bus: AudioBus
+}
+
+/// Complete deterministic snapshot of mixer playback state for exact replay/rollback restore.
+@derive(Eq, Show, std.Json)
+pub struct MixerSnapshot {
+    pub sample_rate: u32 = 48000u32
+    pub generation: u64 = 0
+    pub tick: u64 = 0
+    pub listener: game2d.types.Vec2 = game2d.types.Vec2 { x: 0.0, y: 0.0 }
+    pub buses: Vec<BusEntry> = []
+    pub voices: Vec<game2d.types.VoiceState> = []
+    pub seen_ids: Vec<str> = []
+}
+
+priv struct ActiveVoice {
+    id: str
+    asset_id: str
+    bus: str
+    frame: f64
+    start_tick: u64
+    volume: f32
+    loop_audio: bool
+    music: bool
+    position: Option<game2d.types.Vec2>
+}
+
+priv fn active_to_state(v: ActiveVoice) -> game2d.types.VoiceState {
+    game2d.types.VoiceState {
+        id: v.id.clone()
+        asset_id: v.asset_id.clone()
+        bus: v.bus.clone()
+        volume: v.volume
+        loop_audio: v.loop_audio
+        music: v.music
+        start_tick: v.start_tick
+        frame: v.frame
+        position: v.position
+    }
+}
+
+priv fn check_volume(v: f32) -> f32 fails { game2d.types.GameError } {
+    if !std.f32.is_finite(v) || v < 0.0f32 || v > MAX_BUS_VOLUME {
+        fail game2d.types.GameError.audio("invalid audio volume")
+    }
+    v
+}
+
+priv fn check_id(id: str, label: str) fails { game2d.types.GameError } {
+    if id.len() == 0 || id.len() > MAX_ID_LEN {
+        fail game2d.types.GameError.audio("invalid audio $label")
+    }
+}
+
+priv fn check_position(pos: game2d.types.Vec2) fails { game2d.types.GameError } {
+    if !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) {
+        fail game2d.types.GameError.audio("invalid audio position")
+    }
+}
+
+/// Pure deterministic fixed-step stereo PCM mixer (48 kHz default, 800 frames per 60 Hz tick).
+pub struct AudioMixer {
+    priv sample_rate: u32
+    priv generation: u64
+    priv tick: u64
+    priv clips: Map<str, PcmClip>
+    priv buses: std.OrderedMap<str, AudioBus>
+    priv voices: Vec<ActiveVoice>
+    priv seen_ids: Set<str>
+    priv listener: game2d.types.Vec2
+}
+
+pub fn AudioMixer.new(sample_rate: u32) -> AudioMixer fails { game2d.types.GameError } {
+    if sample_rate < MIN_SAMPLE_RATE || sample_rate > MAX_SAMPLE_RATE {
+        fail game2d.types.GameError.audio("invalid audio rate")
+    }
+    AudioMixer {
+        sample_rate
+        generation: 0
+        tick: 0
+        clips: Map.new()
+        buses: std.OrderedMap.new()
+        voices: []
+        seen_ids: Set.new()
+        listener: game2d.types.Vec2.zero()
+    }
+}
+
+pub fn AudioMixer.default() -> AudioMixer {
+    AudioMixer {
+        sample_rate: 48000u32
+        generation: 0
+        tick: 0
+        clips: Map.new()
+        buses: std.OrderedMap.new()
+        voices: []
+        seen_ids: Set.new()
+        listener: game2d.types.Vec2.zero()
+    }
+}
+
+pub fn AudioMixer.sample_rate(m: AudioMixer) -> u32 {
+    m.sample_rate
+}
+
+pub fn AudioMixer.generation(m: AudioMixer) -> u64 {
+    m.generation
+}
+
+pub fn AudioMixer.tick(m: AudioMixer) -> u64 {
+    m.tick
+}
+
+pub fn AudioMixer.voice_count(m: AudioMixer) -> u64 {
+    m.voices.len()
+}
+
+pub fn AudioMixer.has_clip(m: AudioMixer, id: str) -> bool {
+    m.clips.contains(id)
+}
+
+pub fn AudioMixer.bus(m: AudioMixer, id: str) -> Option<AudioBus> {
+    m.buses.get_cloned(id)
+}
+
+pub fn AudioMixer.register_clip(mut m: AudioMixer, id: str, move clip: PcmClip) fails { game2d.types.GameError } {
+    if id.len() == 0 || id.len() > MAX_ID_LEN {
+        fail game2d.types.GameError.audio("invalid audio clip")
+    }
+    if clip.stereo.len() == 0 || clip.stereo.len() % 2 != 0 || clip.stereo.len() > MAX_CLIP_SAMPLES {
+        fail game2d.types.GameError.audio("invalid audio clip")
+    }
+    if clip.sample_rate < MIN_SAMPLE_RATE || clip.sample_rate > MAX_SAMPLE_RATE {
+        fail game2d.types.GameError.audio("invalid audio clip")
+    }
+    for s in clip.stereo {
+        if !std.f32.is_finite(s) {
+            fail game2d.types.GameError.audio("nonfinite audio sample")
+        }
+    }
+    if m.clips.len() >= MAX_CLIPS && !m.clips.contains(id) {
+        fail game2d.types.GameError.resource_limit("audio clip limit")
+    }
+    let total = clip.stereo.len()
+    m.clips.for_each { key, other =>
+        if key != id {
+            total = total + other.stereo.len()
+        }
+    }
+    if total > MAX_CLIP_SAMPLES {
+        fail game2d.types.GameError.resource_limit("audio clip memory limit")
+    }
+    m.clips.insert(id.clone(), move clip)
+}
+
+pub fn AudioMixer.unregister_clip(mut m: AudioMixer, id: str) {
+    let _ = m.clips.remove(id)
+    m.voices.retain { v => v.asset_id != id }
+}
+
+pub fn AudioMixer.set_bus(mut m: AudioMixer, id: str, volume: f32, muted: bool) fails { game2d.types.GameError } {
+    check_id(id, "bus")?
+    if m.buses.len() >= MAX_BUSES && !m.buses.contains(id) {
+        fail game2d.types.GameError.resource_limit("audio bus limit")
+    }
+    let vol = check_volume(volume)?
+    m.buses.insert(id.clone(), AudioBus { volume: vol, muted })
+}
+
+pub fn AudioMixer.set_listener(mut m: AudioMixer, position: game2d.types.Vec2) fails { game2d.types.GameError } {
+    if !std.f64.is_finite(position.x) || !std.f64.is_finite(position.y) {
+        fail game2d.types.GameError.audio("invalid listener")
+    }
+    m.listener = position
+}
+
+pub fn AudioMixer.consume(mut m: AudioMixer, event: game2d.types.AudioEvent) -> bool fails { game2d.types.GameError } {
+    check_id(event.id, "event id")?
+    if event.generation != m.generation || event.tick < m.tick {
+        return false
+    }
+    if event.tick == m.tick && m.seen_ids.contains(event.id) {
+        return false
+    }
+
+    let stop_target = if event.kind == .Stop {
+        if event.voice_id.len() > 0 { event.voice_id.clone() } else { event.id.clone() }
+    } else {
+        ""
+    }
+
+    let new_voice: Option<ActiveVoice> = .None
+    if event.kind == .Play {
+        if !m.clips.contains(event.asset_id) {
+            fail game2d.types.GameError.audio("audio asset unavailable: ${event.asset_id}")
+        }
+        let bus_name = if event.bus.len() == 0 { "sfx" } else { event.bus.clone() }
+        let vol = check_volume(event.volume)?
+        if event.position is .Some(pos) {
+            check_position(pos)?
+        }
+        if m.voices.len() >= MAX_VOICES {
+            fail game2d.types.GameError.resource_limit("audio voice limit")
+        }
+        let start_tick = match event.start_tick {
+            .Some(st) => st
+            .None => event.tick
+        }
+        new_voice = .Some(ActiveVoice {
+            id: event.id.clone()
+            asset_id: event.asset_id.clone()
+            bus: move bus_name
+            frame: 0.0
+            start_tick
+            volume: vol
+            loop_audio: event.loop_audio
+            music: event.music
+            position: event.position
+        })
+    }
+
+    if event.tick > m.tick {
+        m.tick = event.tick
+        m.seen_ids.clear()
+    }
+    if m.seen_ids.len() >= MAX_SEEN_EVENTS {
+        fail game2d.types.GameError.resource_limit("audio event limit")
+    }
+    let _ = m.seen_ids.insert(event.id.clone())
+
+    match event.kind {
+        .Stop => {
+            m.voices.retain { v => v.id != stop_target }
+        }
+        .Play => {
+            m.voices.retain { v => v.id != event.id }
+            if new_voice is .Some(voice) {
+                m.voices.push(move voice)
+            }
+        }
+    }
+    true
+}
+
+/// Resets playback to `(generation, tick)` and restores music voices transactionally.
+pub fn AudioMixer.reset(mut m: AudioMixer, generation: u64, tick: u64, music: [game2d.types.VoiceState]) fails { game2d.types.GameError } {
+    if music.len() > MAX_VOICES {
+        fail game2d.types.GameError.audio("invalid music restore")
+    }
+    let candidate_voices: Vec<ActiveVoice> = Vec.with_capacity(music.len())
+    let candidate_seen: Set<str> = Set.new()
+
+    for entry in music {
+        check_id(entry.id, "event id")?
+        if candidate_seen.contains(entry.id) {
+            fail game2d.types.GameError.audio("duplicate restored music voice")
+        }
+        let clip_frames: f64 = match m.clips.get_view(entry.asset_id) {
+            .Some(clip) => (clip.stereo.len() / 2).to_f64()
+            .None => fail game2d.types.GameError.audio("audio asset unavailable: ${entry.asset_id}")
+        }
+        let vol = check_volume(entry.volume)?
+        if entry.position is .Some(pos) {
+            check_position(pos)?
+        }
+        if !std.f64.is_finite(entry.frame) || entry.frame < 0.0 {
+            fail game2d.types.GameError.audio("invalid music offset")
+        }
+        let bus_name = if entry.bus.len() == 0 { "sfx" } else { entry.bus.clone() }
+        let frame = if entry.loop_audio {
+            std.f64.rem_euclid(entry.frame, clip_frames)
+        } else if entry.frame < clip_frames {
+            entry.frame
+        } else {
+            clip_frames
+        }
+        let _ = candidate_seen.insert(entry.id.clone())
+        candidate_voices.push(ActiveVoice {
+            id: entry.id.clone()
+            asset_id: entry.asset_id.clone()
+            bus: move bus_name
+            frame
+            start_tick: entry.start_tick
+            volume: vol
+            loop_audio: entry.loop_audio
+            music: true
+            position: entry.position
+        })
+    }
+
+    m.generation = generation
+    m.tick = tick
+    m.voices = move candidate_voices
+    m.seen_ids = move candidate_seen
+}
+
+/// Returns active music voices in deterministic order.
+pub fn AudioMixer.music_state(m: AudioMixer) -> Vec<game2d.types.VoiceState> {
+    let result: Vec<game2d.types.VoiceState> = []
+    for v in m.voices {
+        if v.music {
+            result.push(active_to_state(v))
+        }
+    }
+    result
+}
+
+/// Returns all active voices (SFX and music) in deterministic order.
+pub fn AudioMixer.voice_states(m: AudioMixer) -> Vec<game2d.types.VoiceState> {
+    let result: Vec<game2d.types.VoiceState> = Vec.with_capacity(m.voices.len())
+    for v in m.voices {
+        result.push(active_to_state(v))
+    }
+    result
+}
+
+/// Captures a complete deterministic mixer snapshot for replay/rollback parity.
+pub fn AudioMixer.snapshot(m: AudioMixer) -> MixerSnapshot {
+    let raw_buses = m.buses.entries()
+    let bus_entries: Vec<BusEntry> = Vec.with_capacity(raw_buses.len())
+    for pair in move raw_buses {
+        let (id, bus) = pair
+        bus_entries.push(BusEntry { id: move id, bus })
+    }
+    let seen = m.seen_ids.items()
+    seen.sort_by { a, b => a.cmp(b) }
+    MixerSnapshot {
+        sample_rate: m.sample_rate
+        generation: m.generation
+        tick: m.tick
+        listener: m.listener
+        buses: move bus_entries
+        voices: m.voice_states()
+        seen_ids: move seen
+    }
+}
+
+/// Transactionally restores mixer state from a snapshot without mutating on error.
+pub fn AudioMixer.restore(mut m: AudioMixer, snap: MixerSnapshot) fails { game2d.types.GameError } {
+    if snap.sample_rate != m.sample_rate {
+        fail game2d.types.GameError.snapshot("mixer snapshot sample_rate mismatch")
+    }
+    if !std.f64.is_finite(snap.listener.x) || !std.f64.is_finite(snap.listener.y) {
+        fail game2d.types.GameError.snapshot("invalid listener in mixer snapshot")
+    }
+    if snap.buses.len() > MAX_BUSES {
+        fail game2d.types.GameError.resource_limit("audio bus limit")
+    }
+    if snap.voices.len() > MAX_VOICES {
+        fail game2d.types.GameError.resource_limit("audio voice limit")
+    }
+    if snap.seen_ids.len() > MAX_SEEN_EVENTS {
+        fail game2d.types.GameError.resource_limit("audio event limit")
+    }
+
+    let candidate_buses: std.OrderedMap<str, AudioBus> = std.OrderedMap.new()
+    for entry in snap.buses {
+        check_id(entry.id, "bus")?
+        let vol = check_volume(entry.bus.volume)?
+        candidate_buses.insert(entry.id.clone(), AudioBus { volume: vol, muted: entry.bus.muted })
+    }
+
+    let candidate_voices: Vec<ActiveVoice> = Vec.with_capacity(snap.voices.len())
+    let voice_ids: Set<str> = Set.new()
+    for entry in snap.voices {
+        check_id(entry.id, "voice id")?
+        if voice_ids.contains(entry.id) {
+            fail game2d.types.GameError.snapshot("duplicate voice id in mixer snapshot")
+        }
+        let clip_frames: f64 = match m.clips.get_view(entry.asset_id) {
+            .Some(clip) => (clip.stereo.len() / 2).to_f64()
+            .None => fail game2d.types.GameError.snapshot("missing clip for restored voice: ${entry.asset_id}")
+        }
+        let vol = check_volume(entry.volume)?
+        if entry.position is .Some(pos) {
+            check_position(pos)?
+        }
+        if !std.f64.is_finite(entry.frame) || entry.frame < 0.0 {
+            fail game2d.types.GameError.snapshot("invalid voice frame in mixer snapshot")
+        }
+        let bus_name = if entry.bus.len() == 0 { "sfx" } else { entry.bus.clone() }
+        let frame = if entry.loop_audio {
+            std.f64.rem_euclid(entry.frame, clip_frames)
+        } else if entry.frame < clip_frames {
+            entry.frame
+        } else {
+            clip_frames
+        }
+        let _ = voice_ids.insert(entry.id.clone())
+        candidate_voices.push(ActiveVoice {
+            id: entry.id.clone()
+            asset_id: entry.asset_id.clone()
+            bus: move bus_name
+            frame
+            start_tick: entry.start_tick
+            volume: vol
+            loop_audio: entry.loop_audio
+            music: entry.music
+            position: entry.position
+        })
+    }
+
+    let candidate_seen: Set<str> = Set.new()
+    for sid in snap.seen_ids {
+        check_id(sid, "seen event id")?
+        let _ = candidate_seen.insert(sid.clone())
+    }
+
+    m.generation = snap.generation
+    m.tick = snap.tick
+    m.listener = snap.listener
+    m.buses = move candidate_buses
+    m.voices = move candidate_voices
+    m.seen_ids = move candidate_seen
+}
+
+/// Mixes `frames` interleaved stereo PCM samples deterministically and advances voice cursors.
+pub fn AudioMixer.mix(mut m: AudioMixer, frames: u64) -> Vec<f32> fails { game2d.types.GameError } {
+    if frames > MAX_MIX_FRAMES {
+        fail game2d.types.GameError.resource_limit("audio block limit")
+    }
+    let out = Vec.filled<f32>(frames * 2, 0.0f32)
+    let rate_f = m.sample_rate.to_f64()
+
+    for v in mut m.voices {
+        let gain = v.volume
+        if m.buses.get_view(v.bus) is .Some(bus) {
+            gain = if bus.muted { 0.0f32 } else { gain * bus.volume }
+        }
+        let left = 1.0f32
+        let right = 1.0f32
+        if v.position is .Some(pos) {
+            let dx = pos.x - m.listener.x
+            let dy = pos.y - m.listener.y
+            let dist = std.f64.hypot(dx, dy)
+            if !std.f64.is_finite(dx) || !std.f64.is_finite(dy) || !std.f64.is_finite(dist) {
+                gain = 0.0f32
+            } else {
+                let denom = if dist > 1.0 { dist } else { 1.0 }
+                let pan = std.f64.clamp(dx / denom, -1.0, 1.0).to_f32()
+                left = std.f32.sqrt((1.0f32 - pan) * 0.5f32)
+                right = std.f32.sqrt((1.0f32 + pan) * 0.5f32)
+                gain = (gain.to_f64() / denom).to_f32()
+            }
+        }
+
+        if m.clips.get_view(v.asset_id) is .Some(clip) {
+            let count = clip.stereo.len() / 2
+            let count_f = count.to_f64()
+            let step = clip.sample_rate.to_f64() / rate_f
+            let gain_l = gain * left
+            let gain_r = gain * right
+
+            for i in 0..frames {
+                if v.frame >= count_f {
+                    if v.loop_audio {
+                        v.frame = std.f64.rem_euclid(v.frame, count_f)
+                    } else {
+                        break
+                    }
+                }
+                let index = v.frame.to_u64()
+                let next = if v.loop_audio {
+                    (index + 1) % count
+                } else if index + 1 < count {
+                    index + 1
+                } else {
+                    count - 1
+                }
+                let frac = (v.frame - index.to_f64()).to_f32()
+                let l_sample = std.f32.lerp(clip.stereo[index * 2], clip.stereo[next * 2], frac)
+                let r_sample = std.f32.lerp(clip.stereo[index * 2 + 1], clip.stereo[next * 2 + 1], frac)
+                out[i * 2] = out[i * 2] + l_sample * gain_l
+                out[i * 2 + 1] = out[i * 2 + 1] + r_sample * gain_r
+                v.frame = v.frame + step
+            }
+        }
+    }
+
+    let clips_ref = m.clips.clone()
+    m.voices.retain { v =>
+        if v.loop_audio {
+            true
+        } else {
+            match clips_ref.get_view(v.asset_id) {
+                .Some(clip) => v.frame < (clip.stereo.len() / 2).to_f64()
+                .None => false
+            }
+        }
+    }
+
+    for i in 0..out.len() {
+        out[i] = std.f32.clamp(out[i], -1.0f32, 1.0f32)
+    }
+    out
+}
+
+/// Mixes one fixed 60 Hz simulation tick (`800` stereo frames = `1600` `f32` samples at 48 kHz).
+pub fn AudioMixer.mix_tick(mut m: AudioMixer) -> Vec<f32> fails { game2d.types.GameError } {
+    m.mix(game2d.types.AUDIO_FRAMES_PER_TICK)?
+}

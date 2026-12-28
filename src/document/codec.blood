@@ -1,0 +1,54 @@
+namespace game2d.document
+
+// Boundary-only JSON serialization for 2D documents and transactions.
+// Internal document and simulation modules must exchange typed structs directly.
+
+/// Decodes JSON text at the external boundary and validates the resulting `Document2D`.
+pub fn decode_document_json(text: str) -> Document2D fails { game2d.types.GameError } {
+    if text.len() > MAX_DOCUMENT_BYTES {
+        fail game2d.types.GameError.resource_limit("document JSON exceeds 4 MiB budget")
+    }
+    let decoded: Document2D = try {
+        std.json.decode<Document2D>(text)?
+    } catch {
+        err => fail game2d.types.GameError.validation(err.format(), err.path())
+    }
+    validate_document(decoded)?
+}
+
+/// Encodes a `Document2D` to compact JSON at the external boundary.
+pub fn encode_document_json(doc: Document2D) -> str {
+    std.json.encode(doc)
+}
+
+/// Encodes a `Document2D` to pretty-printed JSON at the external boundary.
+pub fn encode_document_json_pretty(doc: Document2D) -> str fails { game2d.types.GameError } {
+    let raw = std.json.encode(doc)
+    try {
+        std.json.format_pretty(raw)?
+    } catch {
+        err => fail game2d.types.GameError.document(err.format(), err.path())
+    }
+}
+
+/// Decodes a `Transaction2D` from JSON at the external boundary.
+pub fn decode_transaction_json(text: str) -> Transaction2D fails { game2d.types.GameError } {
+    if text.len() > MAX_DOCUMENT_BYTES {
+        fail game2d.types.GameError.resource_limit("transaction JSON exceeds 4 MiB budget")
+    }
+    try {
+        std.json.decode<Transaction2D>(text)?
+    } catch {
+        err => fail game2d.types.GameError.validation(err.format(), err.path())
+    }
+}
+
+/// Encodes a `Transaction2D` to JSON at the external boundary.
+pub fn encode_transaction_json(tx: Transaction2D) -> str {
+    std.json.encode(tx)
+}
+
+/// Encodes a `TransactionResult` to JSON at the external boundary.
+pub fn encode_transaction_result_json(res: TransactionResult) -> str {
+    std.json.encode(res)
+}

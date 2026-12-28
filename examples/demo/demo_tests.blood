@@ -1,0 +1,43 @@
+namespace game2d.demo
+
+test "demo document passes full document validation" {
+    let doc = build_demo_document()
+    let validated = game2d.document.validate_document(doc)?
+    assert validated.id == "ember_leap"
+    assert validated.scenes.len() == 1
+    assert validated.scenes[0].entities.len() == 10
+}
+
+test "demo rollback safety leaves session unchanged on failing tick" {
+    assert verify_demo_rollback()?
+}
+
+test "demo headless playthrough collects embers, mixes audio, renders PPM and GPU deterministically" {
+    let (s1, fb1, pcm1) = run_demo_headless(.None, 160, 90)?
+    let (s2, fb2, _) = run_demo_headless(.None, 160, 90)?
+
+    assert s1.ticks == 240
+    assert s1.replay_verified
+    assert s1.rollback_verified
+    assert s1.embers_collected >= 1
+    assert s1.score >= 10.0
+    assert s1.audio_samples == 240 * 800 * 2
+    assert s1.non_zero_audio_samples > 0
+    assert s1.frame_digest == s2.frame_digest
+    assert s1.audio_digest == s2.audio_digest
+    assert s1.render_digest == s2.render_digest
+    assert fb1 == fb2
+
+    let ppm = game2d.render2d.Framebuffer.to_ppm(fb1)
+    assert ppm.view_of().len() > 160 * 90 * 3
+
+    // Also verify the demo's initial frame encodes cleanly through Blood's headless GPU backend
+    let doc = build_demo_document()
+    let sess = game2d.sim.Session.new(doc, 2026u32)?
+    let frame = sess.frame()?
+    let dl = game2d.render2d.compile_frame(frame, game2d.render2d.Viewport2D.new(320, 180))?
+    let gpu = game2d.render2d.verify_gpu_headless(dl)
+    assert gpu.presented >= 1
+    assert gpu.triangles > 0
+    assert gpu.quads > 0
+}

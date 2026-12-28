@@ -1,0 +1,112 @@
+namespace game2d.physics2d
+
+pub const TOUCH_EPSILON: f64 = 0.001
+pub const WORLD_BOUND: f64 = 1000000.0
+pub const MAX_ENTITIES_2D: u64 = 20000u64
+pub const MAX_OBSTACLES_2D: u64 = 200000u64
+pub const MAX_BROADPHASE_CANDIDATES: u64 = 8192u64
+pub const MAX_CONTACTS_2D: u64 = 10000u64
+pub const TILE_SEAM_EPSILON: f64 = 0.000001
+
+/// Center + half-extents axis-aligned bounding box in 2D world space.
+@derive(Copy, Eq, Show)
+pub struct Aabb {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+}
+
+/// Result of a swept AABB intersection test.
+@derive(Copy, Eq, Show)
+pub struct SweepHit {
+    pub time: f64 = 0.0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}
+
+pub fn finite_bound(n: f64) -> f64 fails { game2d.types.GameError } {
+    if !std.f64.is_finite(n) || std.f64.abs(n) > WORLD_BOUND {
+        fail game2d.types.GameError.validation("2D spatial value exceeds finite world bounds", .None)
+    }
+    n
+}
+
+pub fn sign(n: f64) -> f64 {
+    if n > 0.0 {
+        return 1.0
+    }
+    if n < 0.0 {
+        return -1.0
+    }
+    0.0
+}
+
+pub fn face_mask(h: SweepHit) -> u32 {
+    if h.x < 0.0 { return 1u32 }
+    if h.x > 0.0 { return 2u32 }
+    if h.y < 0.0 { return 4u32 }
+    if h.y > 0.0 { return 8u32 }
+    0u32
+}
+
+pub fn intersects(a: Aabb, b: Aabb) -> bool {
+    std.f64.abs(a.x - b.x) <= a.w + b.w && std.f64.abs(a.y - b.y) <= a.h + b.h
+}
+
+pub fn swept(b: Aabb, dx: f64, dy: f64) -> Aabb {
+    Aabb {
+        x: b.x + dx / 2.0
+        y: b.y + dy / 2.0
+        w: b.w + std.f64.abs(dx) / 2.0
+        h: b.h + std.f64.abs(dy) / 2.0
+    }
+}
+
+/// Exact Minkowski-sum swept AABB test of box `a` moving by `(dx, dy)` against static box `b`.
+pub fn sweep(a: Aabb, b: Aabb, dx: f64, dy: f64, sensor: bool) -> Option<SweepHit> {
+    let hx = a.w + b.w
+    let hy = a.h + b.h
+    let ox = b.x - a.x
+    let oy = b.y - a.y
+
+    if std.f64.abs(ox) < hx && std.f64.abs(oy) < hy {
+        let pick_x = (hx - std.f64.abs(ox)) <= (hy - std.f64.abs(oy))
+        let nx = if pick_x {
+            if ox == 0.0 { -sign(dx) } else { sign(-ox) }
+        } else {
+            0.0
+        }
+        let ny = if pick_x {
+            0.0
+        } else {
+            if oy == 0.0 { -sign(dy) } else { sign(-oy) }
+        }
+        let h = SweepHit { time: 0.0, x: nx, y: ny }
+        if dx * h.x + dy * h.y >= 0.0 && !sensor {
+            return .None
+        }
+        return .Some(h)
+    }
+
+    if (dx == 0.0 && std.f64.abs(ox) >= hx) || (dy == 0.0 && std.f64.abs(oy) >= hy) {
+        return .None
+    }
+
+    let inf = std.f64.INFINITY
+    let xe = if dx > 0.0 { (ox - hx) / dx } else if dx < 0.0 { (ox + hx) / dx } else { -inf }
+    let xx = if dx > 0.0 { (ox + hx) / dx } else if dx < 0.0 { (ox - hx) / dx } else { inf }
+    let ye = if dy > 0.0 { (oy - hy) / dy } else if dy < 0.0 { (oy + hy) / dy } else { -inf }
+    let yx = if dy > 0.0 { (oy + hy) / dy } else if dy < 0.0 { (oy - hy) / dy } else { inf }
+
+    let entry = std.f64.max(xe, ye)
+    let exit_t = std.f64.min(xx, yx)
+    if entry > exit_t || entry < 0.0 || entry > 1.0 {
+        return .None
+    }
+    if xe >= ye {
+        .Some(SweepHit { time: entry, x: -sign(dx), y: 0.0 })
+    } else {
+        .Some(SweepHit { time: entry, x: 0.0, y: -sign(dy) })
+    }
+}

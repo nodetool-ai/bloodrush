@@ -1,0 +1,201 @@
+namespace game2d.tests
+
+priv fn contains_substr(haystack: str, needle: str) -> bool {
+    let hb: [u8] = haystack
+    let nb: [u8] = needle
+    if nb.len() == 0 { return true }
+    if nb.len() > hb.len() { return false }
+    let limit = hb.len() - nb.len()
+    for i in 0..=limit {
+        let matched = loop (j: u64 = 0) {
+            if j >= nb.len() { break true }
+            if hb[i + j] != nb[j] { break false }
+            continue(j + 1)
+        }
+        if matched { return true }
+    }
+    false
+}
+
+priv fn strip_line_comments_lower(text: str) -> str fails { std.Malformed } {
+    let bytes: [u8] = text
+    let out = std.bytes.Bytes.new()
+    let in_comment = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == '\n' {
+            in_comment = false
+            out.push_byte(b)
+            i = i + 1
+        } else if !in_comment && b == '/' && i + 1 < bytes.len() && bytes[i + 1] == '/' {
+            in_comment = true
+            i = i + 2
+        } else if !in_comment {
+            let lower = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+            out.push_byte(lower)
+            i = i + 1
+        } else {
+            i = i + 1
+        }
+    }
+    out.to_str()?
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn contains_word(haystack: str, needle: str) -> bool {
+    let hb: [u8] = haystack
+    let nb: [u8] = needle
+    if nb.len() == 0 { return true }
+    if nb.len() > hb.len() { return false }
+    let limit = hb.len() - nb.len()
+    for i in 0..=limit {
+        let matched = loop (j: u64 = 0) {
+            if j >= nb.len() { break true }
+            if hb[i + j] != nb[j] { break false }
+            continue(j + 1)
+        }
+        if matched {
+            let left_ok = i == 0 || !is_ident_byte(hb[i - 1])
+            let right_ok = i + nb.len() >= hb.len() || !is_ident_byte(hb[i + nb.len()])
+            if left_ok && right_ok { return true }
+        }
+    }
+    false
+}
+
+priv fn ends_with(s: str, suffix: str) -> bool {
+    let sb: [u8] = s
+    let tb: [u8] = suffix
+    if tb.len() > sb.len() { return false }
+    let off = sb.len() - tb.len()
+    for i in 0..tb.len() {
+        if sb[off + i] != tb[i] { return false }
+    }
+    true
+}
+
+priv fn collect_source_files(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    for entry in entries {
+        let name = entry.name
+        let full = "$dir/$name"
+        if entry.kind == .Dir {
+            collect_source_files(full, mut out)?
+        } else if ends_with(name, ".blood") && !ends_with(name, "_tests.blood") {
+            out.push(move full)
+        }
+    }
+}
+
+test "invariant 6: canonical bounded execution constants" {
+    assert game2d.types.FIXED_DT == 1.0 / 60.0
+    assert game2d.types.AUDIO_SAMPLE_RATE == 48000u64
+    assert game2d.types.AUDIO_FRAMES_PER_TICK == 800u64
+    assert game2d.types.MAX_FLUSH_ROUNDS == 16u64
+    assert game2d.types.MAX_TIMERS_PER_BEHAVIOR == 32u64
+    assert game2d.types.MAX_COMMANDS_PER_TICK == 4096u64
+    assert game2d.types.MAX_SAVE_SLOT_BYTES == 16384u64
+    assert game2d.types.MAX_LIGHTS_2D == 32u64
+}
+
+test "invariant 6: zero NodeTool, Qt, Jolt, EnTT, or Luau coupling in src and examples" {
+    provide { std.sys.Host } {
+        let files: Vec<str> = []
+        collect_source_files("src", mut files)?
+        collect_source_files("examples", mut files)?
+        assert files.len() > 0
+
+        let forbidden_substrs: Vec<str> = [
+            "asset://",
+            "jph::",
+            "entt::",
+            "luau::"
+        ]
+        let forbidden_words: Vec<str> = [
+            "nodetool",
+            "nlohmann",
+            "qquick",
+            "qrhi",
+            "qt6",
+            "qt5",
+            "jolt",
+            "entt",
+            "luau",
+            "lua_state",
+            "quickjs"
+        ]
+
+        for path in files {
+            let content = std.sys.Fs.read_text(path)?
+            let code_only = strip_line_comments_lower(content)?
+            for token in forbidden_substrs {
+                assert !contains_substr(code_only, token)
+            }
+            for word in forbidden_words {
+                assert !contains_word(code_only, word)
+            }
+        }
+    }
+}
+
+test "types property: Vec2 vector algebra laws" {
+    verify.property(verify.TrialOptions { seed: 101, trials: 200, name: "vec2_algebra" }) { mut t =>
+        let ax = (t.pick(201).to_i64() - 100).to_f64()
+        let ay = (t.pick(201).to_i64() - 100).to_f64()
+        let bx = (t.pick(201).to_i64() - 100).to_f64()
+        let by = (t.pick(201).to_i64() - 100).to_f64()
+        let s = (t.pick(21).to_i64() - 10).to_f64()
+        let a = game2d.types.Vec2.new(ax, ay)
+        let b = game2d.types.Vec2.new(bx, by)
+        let comm = game2d.types.Vec2.add(a, b) == game2d.types.Vec2.add(b, a)
+        let sub_cancel = game2d.types.Vec2.sub(game2d.types.Vec2.add(a, b), b) == a
+        let dot_comm = game2d.types.Vec2.dot(a, b) == game2d.types.Vec2.dot(b, a)
+        let scale_dist = game2d.types.Vec2.scale(game2d.types.Vec2.add(a, b), s)
+            == game2d.types.Vec2.add(game2d.types.Vec2.scale(a, s), game2d.types.Vec2.scale(b, s))
+        let len_nonneg = game2d.types.Vec2.len_sq(a) >= 0.0
+        comm && sub_cancel && dot_comm && scale_dist && len_nonneg
+    }
+}
+
+priv fn nibble_hex(n: u64) -> u8 {
+    if n < 10 { '0' + n.to_u8() } else { 'a' + (n - 10).to_u8() }
+}
+
+test "types property: Color.from_hex parses all valid RGB and RGBA hex strings" {
+    verify.property(verify.TrialOptions { seed: 202, trials: 200, name: "color_from_hex" }) { mut t =>
+        let r = t.pick(256)
+        let g = t.pick(256)
+        let b = t.pick(256)
+        let a = t.pick(256)
+        let with_hash = t.pick(2) == 1
+        let with_alpha = t.pick(2) == 1
+        let buf = std.bytes.Bytes.new()
+        if with_hash { buf.push_byte('#') }
+        buf.push_byte(nibble_hex(r / 16))
+        buf.push_byte(nibble_hex(r % 16))
+        buf.push_byte(nibble_hex(g / 16))
+        buf.push_byte(nibble_hex(g % 16))
+        buf.push_byte(nibble_hex(b / 16))
+        buf.push_byte(nibble_hex(b % 16))
+        if with_alpha {
+            buf.push_byte(nibble_hex(a / 16))
+            buf.push_byte(nibble_hex(a % 16))
+        }
+        try {
+            let hex_str = buf.to_str()?
+            let c = game2d.types.Color.from_hex(hex_str)?
+            let exp_a = if with_alpha { a.to_f64() / 255.0 } else { 1.0 }
+            c.r == r.to_f64() / 255.0
+                && c.g == g.to_f64() / 255.0
+                && c.b == b.to_f64() / 255.0
+                && c.a == exp_a
+        } catch {
+            std.Malformed { .. } => false
+            game2d.types.GameError { .. } => false
+        }
+    }
+}

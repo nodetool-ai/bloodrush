@@ -1,0 +1,48 @@
+namespace game2d.sim
+
+/// Deterministic 32-bit LCG RNG matching the canonical engine recurrence:
+/// `state = (1664525 * state + 1013904223) mod 2^32`.
+@derive(Copy, Eq, Show, std.Json)
+pub struct LcgRng {
+    pub state: u32 = 1u32
+}
+
+pub fn LcgRng.new(seed: u32) -> LcgRng {
+    LcgRng { state: seed }
+}
+
+/// Pure single-step LCG transition with explicit wrapping arithmetic.
+@overflow(wrap)
+pub fn lcg_next(state: u32) -> u32 {
+    1664525u32 * state + 1013904223u32
+}
+
+/// Advances the RNG state and returns the new 32-bit unsigned sample.
+pub fn LcgRng.next_u32(mut r: LcgRng) -> u32 {
+    r.state = lcg_next(r.state)
+    r.state
+}
+
+/// Advances the RNG state and returns a deterministic float in `[0.0, 1.0)`.
+pub fn LcgRng.next_f64(mut r: LcgRng) -> f64 {
+    let sample = r.next_u32()
+    (sample.to_f64()) / 4294967296.0
+}
+
+/// Advances the RNG state and returns a deterministic integer in `[lo, hi)`.
+pub fn LcgRng.next_range_u64(mut r: LcgRng, lo: u64, hi: u64) -> u64 {
+    if hi <= lo {
+        return lo
+    }
+    let span = hi - lo
+    let sample = r.next_u32().to_u64()
+    lo + (sample % span)
+}
+
+/// Advances the RNG state and returns a deterministic float in `[lo, hi)`.
+pub fn LcgRng.next_range_f64(mut r: LcgRng, lo: f64, hi: f64) -> f64 {
+    if hi <= lo {
+        return lo
+    }
+    lo + r.next_f64() * (hi - lo)
+}

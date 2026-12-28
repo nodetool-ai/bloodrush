@@ -1,0 +1,166 @@
+namespace game2d.physics2d
+
+pub const GRID_CELL_SIZE: f64 = 4.0
+pub const MAX_GRID_CELLS: f64 = 4096.0
+
+@derive(Copy, Eq, Hash, Show)
+pub struct CellKey {
+    pub x: i64
+    pub y: i64
+}
+
+@derive(Copy, Eq, Show)
+pub struct CellRange {
+    pub min_x: i64
+    pub min_y: i64
+    pub max_x: i64
+    pub max_y: i64
+}
+
+priv fn cell_range(b: Aabb) -> CellRange {
+    CellRange {
+        min_x: std.f64.floor((b.x - b.w) / GRID_CELL_SIZE).to_i64()
+        min_y: std.f64.floor((b.y - b.h) / GRID_CELL_SIZE).to_i64()
+        max_x: std.f64.floor((b.x + b.w) / GRID_CELL_SIZE).to_i64()
+        max_y: std.f64.floor((b.y + b.h) / GRID_CELL_SIZE).to_i64()
+    }
+}
+
+priv fn is_huge_range(r: CellRange) -> bool {
+    let span_x = (r.max_x - r.min_x + 1i64).to_f64()
+    let span_y = (r.max_y - r.min_y + 1i64).to_f64()
+    span_x * span_y > MAX_GRID_CELLS
+}
+
+/// Uniform spatial hash grid with oversized-AABB overflow bucket and deterministic sorted query output.
+@derive(Eq, Show)
+pub struct SpatialGrid {
+    pub cells: Map<CellKey, Set<u64>> = Map.new()
+    pub large: Set<u64> = Set.new()
+    pub boxes: Map<u64, Aabb> = Map.new()
+}
+
+pub fn SpatialGrid.new() -> SpatialGrid {
+    SpatialGrid {}
+}
+
+pub fn SpatialGrid.box_of(g: SpatialGrid, id: u64) -> Option<Aabb> {
+    g.boxes.lookup(id)
+}
+
+pub fn SpatialGrid.erase(mut g: SpatialGrid, id: u64) {
+    let .Some(old_box) = g.boxes.remove(id) else {
+        return
+    }
+    let r = cell_range(old_box)
+    if is_huge_range(r) {
+        let _ = g.large.remove(id)
+        return
+    }
+    let x = r.min_x
+    while x <= r.max_x {
+        let y = r.min_y
+        while y <= r.max_y {
+            let key = CellKey { x, y }
+            let became_empty = false
+            let _ = g.cells.modify(key) { mut cell =>
+                let _ = cell.remove(id)
+                if cell.is_empty() {
+                    became_empty = true
+                }
+            }
+            if became_empty {
+                let _ = g.cells.remove(key)
+            }
+            y = y + 1i64
+        }
+        x = x + 1i64
+    }
+}
+
+pub fn SpatialGrid.insert(mut g: SpatialGrid, id: u64, b: Aabb) {
+    g.erase(id)
+    g.boxes.insert(id, b)
+    let r = cell_range(b)
+    if is_huge_range(r) {
+        let _ = g.large.insert(id)
+        return
+    }
+    let x = r.min_x
+    while x <= r.max_x {
+        let y = r.min_y
+        while y <= r.max_y {
+            let key = CellKey { x, y }
+            let _ = g.cells.update_or_insert(
+                key,
+                { =>
+                    let s: Set<u64> = Set.new()
+                    let _ = s.insert(id)
+                    s
+                },
+                { mut cell =>
+                    let _ = cell.insert(id)
+                },
+            )
+            y = y + 1i64
+        }
+        x = x + 1i64
+    }
+}
+
+/// Returns all intersecting box IDs sorted in ascending order for deterministic iteration.
+pub fn SpatialGrid.query(g: SpatialGrid, b: Aabb) -> Vec<u64> fails { game2d.types.GameError } {
+    let candidates: Set<u64> = Set.new()
+    let r = cell_range(b)
+    if is_huge_range(r) {
+        g.boxes.for_each { id, a =>
+            if intersects(a, b) {
+                let _ = candidates.insert(id)
+            }
+        }
+    } else {
+        let x = r.min_x
+        while x <= r.max_x {
+            let y = r.min_y
+            while y <= r.max_y {
+                let key = CellKey { x, y }
+                if g.cells.get_view(key) is .Some(cell) {
+                    let items = cell.items_view()
+                    let k: u64 = 0u64
+                    while k < items.len() {
+                        let _ = candidates.insert(items[k])
+                        if candidates.len() > MAX_BROADPHASE_CANDIDATES {
+                            fail game2d.types.GameError.resource_limit("2D broadphase candidate capacity exceeded")
+                        }
+                        k = k + 1u64
+                    }
+                }
+                y = y + 1i64
+            }
+            x = x + 1i64
+        }
+        let large_items = g.large.items_view()
+        let j: u64 = 0u64
+        while j < large_items.len() {
+            let _ = candidates.insert(large_items[j])
+            j = j + 1u64
+        }
+    }
+    if candidates.len() > MAX_BROADPHASE_CANDIDATES {
+        fail game2d.types.GameError.resource_limit("2D broadphase candidate capacity exceeded")
+    }
+    let out: Vec<u64> = Vec.with_capacity(candidates.len())
+    let items = candidates.items_view()
+    let i: u64 = 0u64
+    while i < items.len() {
+        let id = items[i]
+        if g.boxes.lookup(id) is .Some(a) {
+            if intersects(a, b) {
+                out.push(id)
+            }
+        }
+        i = i + 1u64
+    }
+    out.sort_u64()
+    out
+}

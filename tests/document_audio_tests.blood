@@ -1,0 +1,568 @@
+namespace game2d.tests
+
+// --- Invariant 5: Document undo/redo model checking via verify.Spec ---
+
+@derive(Copy, Eq, Hash, Show)
+priv enum DocAction {
+    AddA
+    MoveA
+    AddB
+    RemoveB
+    Undo
+    Redo
+}
+
+@derive(Copy)
+priv struct DocHistoryModel {
+    max_depth: u64
+}
+
+// Abstract history tracked inside the model state for exact undo/redo checking:
+@derive(Copy, Eq, Hash, Show)
+priv struct Snap {
+    has_a: bool
+    has_b: bool
+    a_x: i64
+}
+
+@derive(Eq, Hash, Show)
+priv struct FullDocModelState {
+    cur: Snap
+    past: Vec<Snap>
+    future: Vec<Snap>
+}
+
+impl verify.Named<DocAction> for DocHistoryModel {
+    fn action_name(_m: DocHistoryModel, a: DocAction) -> str {
+        match a {
+            .AddA => "add_a"
+            .MoveA => "move_a"
+            .AddB => "add_b"
+            .RemoveB => "remove_b"
+            .Undo => "undo"
+            .Redo => "redo"
+        }
+    }
+}
+
+impl verify.Model<FullDocModelState, DocAction> for DocHistoryModel {
+    fn init(_m: DocHistoryModel, mut out: Vec<FullDocModelState>) {
+        out.push(FullDocModelState {
+            cur: Snap { has_a: false, has_b: false, a_x: 0 }
+            past: []
+            future: []
+        })
+    }
+
+    fn actions(m: DocHistoryModel, s: FullDocModelState, mut out: Vec<DocAction>) {
+        if s.past.len() < m.max_depth {
+            if !s.cur.has_a { out.push(.AddA) }
+            if s.cur.has_a && s.cur.a_x < 2 { out.push(.MoveA) }
+            if !s.cur.has_b { out.push(.AddB) }
+            if s.cur.has_b { out.push(.RemoveB) }
+        }
+        if s.past.len() > 0 { out.push(.Undo) }
+        if s.future.len() > 0 { out.push(.Redo) }
+    }
+
+    fn step(_m: DocHistoryModel, s: FullDocModelState, a: DocAction) -> Option<FullDocModelState> {
+        let next = s.clone()
+        match a {
+            .AddA => {
+                if next.cur.has_a { return .None }
+                next.past.push(next.cur)
+                next.future.clear()
+                next.cur.has_a = true
+                next.cur.a_x = 0
+                .Some(move next)
+            }
+            .MoveA => {
+                if !next.cur.has_a { return .None }
+                next.past.push(next.cur)
+                next.future.clear()
+                next.cur.a_x = next.cur.a_x + 1
+                .Some(move next)
+            }
+            .AddB => {
+                if next.cur.has_b { return .None }
+                next.past.push(next.cur)
+                next.future.clear()
+                next.cur.has_b = true
+                .Some(move next)
+            }
+            .RemoveB => {
+                if !next.cur.has_b { return .None }
+                next.past.push(next.cur)
+                next.future.clear()
+                next.cur.has_b = false
+                .Some(move next)
+            }
+            .Undo => {
+                let prev = try { next.past.pop()? } catch { NotFound => return .None }
+                next.future.push(next.cur)
+                next.cur = prev
+                .Some(move next)
+            }
+            .Redo => {
+                let fwd = try { next.future.pop()? } catch { NotFound => return .None }
+                next.past.push(next.cur)
+                next.cur = fwd
+                .Some(move next)
+            }
+        }
+    }
+}
+
+priv struct DocSut {
+    template: game2d.document.Document
+    store: game2d.document.Document
+    shadow_past: Vec<Snap>
+    shadow_future: Vec<Snap>
+    seq: u64
+}
+
+priv fn project_doc(doc: game2d.document.Document2D) -> Snap {
+    let has_a = false
+    let has_b = false
+    let a_x: i64 = 0
+    if doc.scenes.len() > 0 {
+        for e in doc.scenes[0].entities {
+            if e.id == "ent_a" {
+                has_a = true
+                a_x = e.transform.x.to_i64()
+            } else if e.id == "ent_b" {
+                has_b = true
+            }
+        }
+    }
+    Snap { has_a, has_b, a_x }
+}
+
+impl verify.Sut<FullDocModelState, DocAction> for DocSut {
+    fn reset(mut sut: DocSut) {
+        sut.store = sut.template.clone()
+        sut.shadow_past.clear()
+        sut.shadow_future.clear()
+        sut.seq = 0
+    }
+
+    fn apply(mut sut: DocSut, a: DocAction) fails { verify.Refused } {
+        sut.seq = sut.seq + 1
+        let req = "req_${sut.seq}"
+        let rev = sut.store.revision()
+        let cur_snap = project_doc(sut.store.current())
+        match a {
+            .AddA => {
+                let op = game2d.document.Operation2D.AddEntity {
+                    scene_id: "main"
+                    entity: game2d.types.Entity2D.new("ent_a")
+                }
+                let tx = game2d.document.Transaction2D { request_id: move req, expected_revision: rev, operations: [op] }
+                let _ = try { sut.store.transact(tx)? } catch {
+                    game2d.types.GameError { .. } => fail verify.Refused {}
+                }
+                sut.shadow_past.push(cur_snap)
+                sut.shadow_future.clear()
+            }
+            .MoveA => {
+                let next_x = (cur_snap.a_x + 1).to_f64()
+                let updated = game2d.types.Entity2D {
+                    id: "ent_a"
+                    transform: game2d.types.Transform2D.from_pos(next_x, 0.0)
+                }
+                let op = game2d.document.Operation2D.UpdateEntity {
+                    scene_id: "main"
+                    entity: move updated
+                }
+                let tx = game2d.document.Transaction2D { request_id: move req, expected_revision: rev, operations: [op] }
+                let _ = try { sut.store.transact(tx)? } catch {
+                    game2d.types.GameError { .. } => fail verify.Refused {}
+                }
+                sut.shadow_past.push(cur_snap)
+                sut.shadow_future.clear()
+            }
+            .AddB => {
+                let op = game2d.document.Operation2D.AddEntity {
+                    scene_id: "main"
+                    entity: game2d.types.Entity2D.new("ent_b")
+                }
+                let tx = game2d.document.Transaction2D { request_id: move req, expected_revision: rev, operations: [op] }
+                let _ = try { sut.store.transact(tx)? } catch {
+                    game2d.types.GameError { .. } => fail verify.Refused {}
+                }
+                sut.shadow_past.push(cur_snap)
+                sut.shadow_future.clear()
+            }
+            .RemoveB => {
+                let op = game2d.document.Operation2D.RemoveEntity {
+                    scene_id: "main"
+                    entity_id: "ent_b"
+                }
+                let tx = game2d.document.Transaction2D { request_id: move req, expected_revision: rev, operations: [op] }
+                let _ = try { sut.store.transact(tx)? } catch {
+                    game2d.types.GameError { .. } => fail verify.Refused {}
+                }
+                sut.shadow_past.push(cur_snap)
+                sut.shadow_future.clear()
+            }
+            .Undo => {
+                let _ = try { sut.store.undo(rev)? } catch {
+                    game2d.types.GameError { .. } => fail verify.Refused {}
+                }
+                let prev = try { sut.shadow_past.pop()? } catch { NotFound => fail verify.Refused {} }
+                sut.shadow_future.push(cur_snap)
+                // Verify Document's actual restored snapshot matches the model's popped snapshot
+                if project_doc(sut.store.current()) != prev {
+                    fail verify.Refused {}
+                }
+            }
+            .Redo => {
+                let _ = try { sut.store.redo(rev)? } catch {
+                    game2d.types.GameError { .. } => fail verify.Refused {}
+                }
+                let fwd = try { sut.shadow_future.pop()? } catch { NotFound => fail verify.Refused {} }
+                sut.shadow_past.push(cur_snap)
+                if project_doc(sut.store.current()) != fwd {
+                    fail verify.Refused {}
+                }
+            }
+        }
+        // Assert store depths stay in exact lockstep
+        if sut.store.undo_depth() != sut.shadow_past.len() || sut.store.redo_depth() != sut.shadow_future.len() {
+            fail verify.Refused {}
+        }
+    }
+
+    fn observe(sut: DocSut) -> FullDocModelState {
+        FullDocModelState {
+            cur: project_doc(sut.store.current())
+            past: sut.shadow_past.clone()
+            future: sut.shadow_future.clone()
+        }
+    }
+}
+
+test "invariant 5 (model check): Document undo/redo conforms to state-machine spec" {
+    let sp = verify.spec<DocHistoryModel, FullDocModelState, DocAction>(DocHistoryModel { max_depth: 3 })
+    let space = sp.explore(verify.ExploreOptions {
+        name: "doc_undo_redo_explore"
+        max_states: .Some(5000)
+        max_depth: .None
+        deadlock: false
+    })
+    assert space.states_len() > 20
+    let base = game2d.document.Document2D.minimal("model_doc", "Model", "main")
+    let template = game2d.document.Document.new(move base)?
+    let sut = DocSut {
+        store: template.clone()
+        template: move template
+        shadow_past: []
+        shadow_future: []
+        seq: 0
+    }
+    sp.conform(space, mut sut, verify.ConformOptions { name: "doc_undo_redo_conform", mode: .FirstFailure })
+}
+
+test "invariant 5 (property): undo(apply(doc, tx)) == doc and redo(undo(apply(doc, tx))) == apply(doc, tx)" {
+    verify.property(verify.TrialOptions { seed: 505, trials: 120, name: "document_undo_redo_laws" }) { mut t =>
+        let base = game2d.document.Document2D.minimal("prop_doc", "Initial", "main")
+        base.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "seed_ent"
+            transform: game2d.types.Transform2D.from_pos(1.0, 2.0)
+        })
+        try {
+            let store = game2d.document.Document.new(move base)?
+            let ops: Vec<game2d.document.Operation2D> = []
+            let op_count = t.pick(4) + 1
+            let title_i = t.pick(100)
+            let gx = (t.pick(41).to_i64() - 20).to_f64()
+            let gy = (t.pick(41).to_i64() - 20).to_f64()
+
+            for step in 0..op_count {
+                let kind = t.pick(5)
+                if kind == 0 {
+                    ops.push(game2d.document.Operation2D.SetTitle { title: "Title_${title_i}_${step}" })
+                } else if kind == 1 {
+                    ops.push(game2d.document.Operation2D.SetGravity { gravity: game2d.types.Vec2.new(gx, gy) })
+                } else if kind == 2 {
+                    let x = (t.pick(201).to_i64() - 100).to_f64()
+                    let y = (t.pick(201).to_i64() - 100).to_f64()
+                    ops.push(game2d.document.Operation2D.AddEntity {
+                        scene_id: "main"
+                        entity: game2d.types.Entity2D {
+                            id: "e_${step}"
+                            transform: game2d.types.Transform2D.from_pos(x, y)
+                        }
+                    })
+                } else if kind == 3 {
+                    let x = (t.pick(201).to_i64() - 100).to_f64()
+                    ops.push(game2d.document.Operation2D.UpdateEntity {
+                        scene_id: "main"
+                        entity: game2d.types.Entity2D {
+                            id: "seed_ent"
+                            transform: game2d.types.Transform2D.from_pos(x, 5.0)
+                        }
+                    })
+                } else {
+                    ops.push(game2d.document.Operation2D.CloneEntity {
+                        scene_id: "main"
+                        entity_id: "seed_ent"
+                        new_id: "clone_${step}"
+                    })
+                }
+            }
+
+            let before = store.current()
+            let tx = game2d.document.Transaction2D {
+                request_id: "tx_prop"
+                expected_revision: store.revision()
+                operations: move ops
+            }
+            let applied = store.transact(tx)?
+            let after_apply = applied.document.clone()
+
+            // undo(apply(doc, tx)) == doc
+            let undone = store.undo(store.revision())?
+            let undo_ok = game2d.document.documents_same_content(undone.document, before)
+
+            // redo(undo(apply(doc, tx))) == apply(doc, tx)
+            let redone = store.redo(store.revision())?
+            let redo_ok = game2d.document.documents_same_content(redone.document, after_apply)
+
+            // Failed transaction is atomic (leaves document and revision unchanged)
+            let rev_before_fail = store.revision()
+            let doc_before_fail = store.current()
+            let bad_tx = game2d.document.Transaction2D {
+                request_id: "tx_bad"
+                expected_revision: rev_before_fail
+                operations: [
+                    game2d.document.Operation2D.SetTitle { title: "ShouldRollback" },
+                    game2d.document.Operation2D.RemoveEntity { scene_id: "main", entity_id: "does_not_exist" }
+                ]
+            }
+            let fail_rejected = try {
+                let _ = store.transact(bad_tx)?
+                false
+            } catch {
+                game2d.types.GameError { code, .. } => code == .ValidationError
+            }
+            let atomic_ok = fail_rejected && store.revision() == rev_before_fail && store.current() == doc_before_fail
+
+            undo_ok && redo_ok && atomic_ok
+        } catch {
+            game2d.types.GameError { .. } => false
+        }
+    }
+}
+
+test "invariant 5: prefab cycle rejection (self, 2-cycle, 3-cycle), parent cycles, and boundary JSON" {
+    // 1. Self-cycle prefab A -> A
+    let self_doc = game2d.document.Document2D.minimal("self_cyc", "Self", "main")
+    self_doc.prefabs.push(game2d.document.Prefab2D {
+        id: "pf_a"
+        entities: [game2d.types.Entity2D { id: "root", prefab_id: .Some("pf_a") }]
+    })
+    let self_rej = try {
+        let _ = game2d.document.validate_document(self_doc)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert self_rej
+
+    // 2. Mutual 2-cycle A -> B -> A
+    let two_doc = game2d.document.Document2D.minimal("two_cyc", "Two", "main")
+    two_doc.prefabs.push(game2d.document.Prefab2D {
+        id: "pf_a"
+        entities: [game2d.types.Entity2D { id: "r", prefab_id: .Some("pf_b") }]
+    })
+    two_doc.prefabs.push(game2d.document.Prefab2D {
+        id: "pf_b"
+        entities: [game2d.types.Entity2D { id: "r", prefab_id: .Some("pf_a") }]
+    })
+    let two_rej = try {
+        let _ = game2d.document.validate_document(two_doc)?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert two_rej
+
+    // 3. 3-cycle A -> B -> C -> A
+    let three_doc = game2d.document.Document2D.minimal("three_cyc", "Three", "main")
+    three_doc.prefabs.push(game2d.document.Prefab2D {
+        id: "pf_a"
+        entities: [game2d.types.Entity2D { id: "r", prefab_id: .Some("pf_b") }]
+    })
+    three_doc.prefabs.push(game2d.document.Prefab2D {
+        id: "pf_b"
+        entities: [game2d.types.Entity2D { id: "r", prefab_id: .Some("pf_c") }]
+    })
+    three_doc.prefabs.push(game2d.document.Prefab2D {
+        id: "pf_c"
+        entities: [game2d.types.Entity2D { id: "r", prefab_id: .Some("pf_a") }]
+    })
+    let three_rej = try {
+        let _ = game2d.document.resolve_prefabs(three_doc, "main")?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert three_rej
+
+    // 4. Spawn expansion rejects cyclic prefab and missing parent
+    let spawn_cyc = try {
+        let _ = game2d.document.validate_and_expand_spawn(
+            three_doc,
+            [],
+            game2d.types.Entity2D { id: "inst", prefab_id: .Some("pf_a") }
+        )?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert spawn_cyc
+
+    let clean_doc = game2d.document.Document2D.minimal("clean", "Clean", "main")
+    let missing_parent = try {
+        let _ = game2d.document.validate_and_expand_spawn(
+            clean_doc,
+            [],
+            game2d.types.Entity2D { id: "orphan", parent_id: .Some("ghost") }
+        )?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert missing_parent
+
+    // 5. Boundary JSON round-trip and external path rejection
+    let encoded = game2d.document.encode_document_json(clean_doc)
+    let decoded = game2d.document.decode_document_json(encoded)?
+    assert decoded == clean_doc
+
+    let traversal_rej = try {
+        game2d.document.validate_asset_path("../secret.png")?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert traversal_rej
+}
+
+// --- Audio determinism, WAV codec, snapshot/restore, and numerical safety ---
+
+test "audio property: WAV encode/decode round-trip preserves length and bounded quantization" {
+    verify.property(verify.TrialOptions { seed: 606, trials: 80, name: "wav_roundtrip" }) { mut t =>
+        let frames = t.pick(128) + 1
+        let samples: Vec<f32> = Vec.with_capacity(frames * 2)
+        for _ in 0..(frames * 2) {
+            let v = (t.pick(2001).to_i64() - 1000).to_f32() / 1000.0f32
+            samples.push(v)
+        }
+        try {
+            let wav = game2d.audio.encode_wav(samples.view_of(), 48000u32)?
+            let decoded = game2d.audio.decode_wav(wav.view_of())?
+            if decoded.sample_rate != 48000u32 || decoded.stereo.len() != samples.len() {
+                return false
+            }
+            for i in 0..samples.len() {
+                if std.f32.abs(decoded.stereo[i] - samples[i]) > 0.0002f32 {
+                    return false
+                }
+            }
+            true
+        } catch {
+            game2d.types.GameError { .. } => false
+        }
+    }
+}
+
+test "audio property: 48 kHz 800-frame mix_tick determinism and snapshot/restore parity" {
+    verify.property(verify.TrialOptions { seed: 707, trials: 50, name: "audio_determinism_snapshot" }) { mut t =>
+        try {
+            let clip_a = game2d.audio.generate_sine_clip(440.0, 0.25, 48000u32, 0.6f32)?
+            let clip_b = game2d.audio.generate_sine_clip(880.0, 0.10, 48000u32, 0.4f32)?
+            let m1 = game2d.audio.AudioMixer.default()
+            let m2 = game2d.audio.AudioMixer.default()
+            m1.register_clip("tone_a", clip_a.clone())?
+            m1.register_clip("tone_b", clip_b.clone())?
+            m2.register_clip("tone_a", move clip_a)?
+            m2.register_clip("tone_b", move clip_b)?
+
+            let bus_vol = (t.pick(150) + 10).to_f32() / 100.0f32
+            let muted = t.pick(4) == 0
+            m1.set_bus("sfx", bus_vol, muted)?
+            m2.set_bus("sfx", bus_vol, muted)?
+
+            let px = (t.pick(21).to_i64() - 10).to_f64()
+            let ev_music = game2d.types.AudioEvent {
+                generation: 0
+                tick: 0
+                id: "bgm"
+                kind: .Play
+                asset_id: "tone_a"
+                bus: "music"
+                volume: 0.5f32
+                loop_audio: true
+                music: true
+            }
+            let _ = m1.consume(ev_music)?
+            let _ = m2.consume(ev_music)?
+
+            let pcm1_0 = m1.mix_tick()?
+            let pcm2_0 = m2.mix_tick()?
+            if pcm1_0.len() != 1600 || pcm1_0 != pcm2_0 { return false }
+
+            // Midpoint snapshot on m1
+            let snap = m1.snapshot()
+
+            let ev_sfx = game2d.types.AudioEvent {
+                generation: 0
+                tick: 1
+                id: "hit_1"
+                kind: .Play
+                asset_id: "tone_b"
+                bus: "sfx"
+                volume: 0.8f32
+                position: .Some(game2d.types.Vec2.new(px, 0.0))
+            }
+            let _ = m1.consume(ev_sfx)?
+            let pcm1_1 = m1.mix_tick()?
+            let pcm1_2 = m1.mix_tick()?
+
+            // Restore m1 to midpoint snapshot and replay identically
+            m1.restore(snap)?
+            let _ = m1.consume(ev_sfx)?
+            let rep_1 = m1.mix_tick()?
+            let rep_2 = m1.mix_tick()?
+
+            let d1 = game2d.audio.pcm_digest(pcm1_1.view_of())
+            let d2 = game2d.audio.pcm_digest(rep_1.view_of())
+            pcm1_1 == rep_1 && pcm1_2 == rep_2 && d1 == d2
+        } catch {
+            game2d.types.GameError { .. } => false
+        }
+    }
+}
+
+test "audio: extreme finite spatial positions never produce NaN" {
+    let m = game2d.audio.AudioMixer.default()
+    let clip = game2d.audio.generate_sine_clip(440.0, 0.05, 48000u32, 0.5f32)?
+    m.register_clip("tone", move clip)?
+    m.set_listener(game2d.types.Vec2.new(-1.0e308, 0.0))?
+    let ev = game2d.types.AudioEvent {
+        generation: 0
+        tick: 0
+        id: "far"
+        kind: .Play
+        asset_id: "tone"
+        volume: 0.5f32
+        position: .Some(game2d.types.Vec2.new(1.0e308, 0.0))
+    }
+    let _ = m.consume(ev)?
+    let pcm = m.mix(4)?
+    for s in pcm {
+        assert std.f32.is_finite(s)
+    }
+}

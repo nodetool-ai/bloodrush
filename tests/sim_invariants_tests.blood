@@ -1,0 +1,610 @@
+namespace game2d.tests
+
+// --- Test BehaviorHost layer exercising all 6 core simulation invariants ---
+
+priv layer InvariantBehaviorHost: game2d.sim.BehaviorHost {
+    fn hooks(behavior_id: str) -> game2d.sim.BehaviorHooks {
+        if behavior_id == "noop" {
+            return game2d.sim.BehaviorHooks.none()
+        }
+        game2d.sim.BehaviorHooks.all()
+    }
+
+    fn on_start(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "demo_actor" {
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.SetTimer { name: "beat", ticks: 2u64, repeat: true },
+                game2d.types.Command.PlayAudio {
+                    id: "bgm_start"
+                    entity_id: .None
+                    asset_id: "tone"
+                    bus: "music"
+                    volume: 0.7f32
+                    loop_audio: true
+                    music: true
+                    position: .None
+                }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(game2d.types.PropValue.Int(1), move cmds)
+        }
+        if ctx.behavior_id == "audio_trigger" {
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.PlayAudio {
+                    id: "sfx_beep"
+                    entity_id: .None
+                    asset_id: "tone"
+                    bus: "sfx"
+                    volume: 0.8f32
+                    loop_audio: false
+                    music: false
+                    position: .None
+                }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        if ctx.behavior_id == "spawn_missing_parent" {
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Score { delta: 50.0 },
+                game2d.types.Command.Spawn {
+                    entity: game2d.types.Entity2D {
+                        id: "orphan_child"
+                        parent_id: .Some("no_such_parent")
+                    }
+                }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(game2d.types.PropValue.Int(99), move cmds)
+        }
+        if ctx.behavior_id == "spawn_despawned_parent" {
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Score { delta: 25.0 },
+                game2d.types.Command.Despawn { entity_id: .Some("doomed_parent") },
+                game2d.types.Command.Spawn {
+                    entity: game2d.types.Entity2D {
+                        id: "child_of_doomed"
+                        parent_id: .Some("doomed_parent")
+                    }
+                }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(game2d.types.PropValue.Int(77), move cmds)
+        }
+        if ctx.behavior_id == "bad_command" {
+            let next_rng = game2d.sim.lcg_next(ctx.rng)
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Score { delta: 100.0 },
+                game2d.types.Command.Health { entity_id: .Some("ghost_target"), delta: -10.0 }
+            ]
+            return game2d.sim.BehaviorOutput.with_rng(game2d.types.PropValue.Int(42), move cmds, next_rng)
+        }
+        if ctx.behavior_id == "cascade_root_despawner" {
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Despawn { entity_id: .Some("parent") }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        if ctx.behavior_id == "chain_despawner_start" {
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Score { delta: 10.0 },
+                game2d.types.Command.Despawn { entity_id: .Some("c_0") }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        if ctx.behavior_id == "timer_cap_32" {
+            let cmds: Vec<game2d.types.Command> = []
+            for i in 0..32u64 {
+                cmds.push(game2d.types.Command.SetTimer { name: "t_$i", ticks: 10u64, repeat: false })
+            }
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        if ctx.behavior_id == "timer_cap_33" {
+            let cmds: Vec<game2d.types.Command> = []
+            for i in 0..33u64 {
+                cmds.push(game2d.types.Command.SetTimer { name: "t_$i", ticks: 10u64, repeat: false })
+            }
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        if ctx.behavior_id == "cmd_spam_1024" {
+            let cmds: Vec<game2d.types.Command> = []
+            for _ in 0..1024u64 {
+                cmds.push(game2d.types.Command.Score { delta: 1.0 })
+            }
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        if ctx.behavior_id == "save_oversize" {
+            let payload = std.bytes.Bytes.with_capacity(16500)
+            payload.push_str("{\"k\":\"")
+            for _ in 0..16400u64 {
+                payload.push_byte('a')
+            }
+            payload.push_str("\"}")
+            let text = try { payload.to_str()? } catch { std.Malformed { .. } => "{}" }
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Save { scope: .Progress, slot: "slot1", data: move text }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        if ctx.behavior_id == "reuse_id_attempt" {
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Spawn { entity: game2d.types.Entity2D.new("ephemeral") }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_scene_enter(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_contact(
+        ctx: game2d.sim.BehaviorContext,
+        contact: game2d.types.ContactEvent,
+        state: game2d.types.PropValue,
+    ) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "demo_actor" && contact.phase == .Enter {
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Score { delta: 5.0 },
+                game2d.types.Command.PlayAudio {
+                    id: "sfx_hit_${ctx.tick}"
+                    entity_id: .None
+                    asset_id: "tone"
+                    bus: "sfx"
+                    volume: 0.5f32
+                    loop_audio: false
+                    music: false
+                    position: .None
+                }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_event(
+        _ctx: game2d.sim.BehaviorContext,
+        _event: game2d.types.GameEvent,
+        state: game2d.types.PropValue,
+    ) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_timer(
+        ctx: game2d.sim.BehaviorContext,
+        timer_name: str,
+        state: game2d.types.PropValue,
+    ) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "demo_actor" && timer_name == "beat" {
+            let next_rng = game2d.sim.lcg_next(ctx.rng)
+            let bonus = (next_rng % 7u32).to_f64()
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Score { delta: bonus }
+            ]
+            return game2d.sim.BehaviorOutput.with_rng(state.clone(), move cmds, next_rng)
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_fixed_update(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "demo_actor" {
+            let next_rng = game2d.sim.lcg_next(ctx.rng)
+            let dx = if ctx.input.move_vec is .Some(mv) { mv.x } else { 0.0 }
+            let dy = if ctx.input.jump { 12.0 } else { 0.0 }
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Move { entity_id: .None, delta: game2d.types.Vec2.new(dx, dy), jump: ctx.input.jump }
+            ]
+            return game2d.sim.BehaviorOutput.with_rng(state.clone(), move cmds, next_rng)
+        }
+        if ctx.behavior_id == "reuse_id_attempt" {
+            if ctx.tick == 1 {
+                let cmds: Vec<game2d.types.Command> = [
+                    game2d.types.Command.Despawn { entity_id: .Some("ephemeral") }
+                ]
+                return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+            }
+            if ctx.tick == 2 {
+                // Attempt to reuse the destroyed "ephemeral" id -> must fail CommandError!
+                let cmds: Vec<game2d.types.Command> = [
+                    game2d.types.Command.Spawn { entity: game2d.types.Entity2D.new("ephemeral") }
+                ]
+                return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+            }
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_late_update(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "demo_actor" {
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Score { delta: 0.5 }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_destroy(
+        ctx: game2d.sim.BehaviorContext,
+        state: game2d.types.PropValue,
+    ) -> game2d.sim.BehaviorOutput fails { game2d.types.GameError } {
+        if ctx.behavior_id == "cascade_node" {
+            // Hierarchy must remain completely intact during Phase 1 on_destroy!
+            if !ctx.world.has("parent") || !ctx.world.has("child") || !ctx.world.has("grandchild") {
+                fail game2d.types.GameError.behavior("hierarchy missing during Phase 1 on_destroy", .None)
+            }
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Log { message: "destroy:${ctx.entity_id}" },
+                game2d.types.Command.Score { delta: 1.0 }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        if ctx.behavior_id == "chain_node" {
+            if ctx.props.lookup("next") is .Some(game2d.types.PropValue.Str(next_id)) {
+                let cmds: Vec<game2d.types.Command> = [
+                    game2d.types.Command.Despawn { entity_id: .Some(next_id) },
+                    game2d.types.Command.Score { delta: 1.0 }
+                ]
+                return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+            }
+            let cmds: Vec<game2d.types.Command> = [
+                game2d.types.Command.Score { delta: 1.0 }
+            ]
+            return game2d.sim.BehaviorOutput.with_commands(state.clone(), move cmds)
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+}
+
+priv fn make_tone_assets() -> Map<str, game2d.audio.PcmClip> fails { game2d.types.GameError } {
+    let clips: Map<str, game2d.audio.PcmClip> = Map.new()
+    let clip = game2d.audio.generate_sine_clip(440.0, 0.25, 48000u32, 0.6f32)?
+    clips.insert("tone", move clip)
+    clips
+}
+
+priv fn make_behavior(id: str, behavior_id: str) -> game2d.types.BehaviorBinding {
+    game2d.types.BehaviorBinding { id: id.clone(), behavior_id: behavior_id.clone() }
+}
+
+// --- Invariant 1: Replay determinism (Frame2D + mixed PCM) ---
+
+test "invariant 1: PlayAudio command actually mixes non-silent 800-frame PCM in Session" {
+    let doc = game2d.document.Document2D.minimal("audio_live", "AudioLive", "main")
+    doc.scenes[0].entities.push(game2d.types.Entity2D {
+        id: "speaker"
+        behaviors: [make_behavior("b", "audio_trigger")]
+    })
+    let clips = make_tone_assets()?
+    provide { InvariantBehaviorHost, game2d.sim.GameAssets.Memory(clips) } {
+        let session = game2d.sim.Session.new(doc, 1u32)?
+        let before = session.snapshot()?
+        let _ = session.step(game2d.types.TickInput.empty())?
+        let pcm1 = session.last_audio_pcm()
+        assert pcm1.len() == 1600
+        let has_signal1 = false
+        for s in pcm1 {
+            if std.f32.abs(s) > 0.001f32 {
+                has_signal1 = true
+                break
+            }
+        }
+        assert has_signal1
+
+        // Restore increments generation: post-restore PlayAudio must ALSO mix identical non-silent PCM!
+        session.restore(before)?
+        let _ = session.step(game2d.types.TickInput.empty())?
+        let pcm2 = session.last_audio_pcm()
+        assert pcm2 == pcm1
+    }
+}
+
+test "invariant 1 (property): identical (document, seed, input_trace) yields identical Frame2D and mixed PCM" {
+    let clips = make_tone_assets()?
+    verify.property(verify.TrialOptions { seed: 1010, trials: 40, name: "sim_replay_determinism" }) { mut t =>
+        let seed = (t.pick(10000) + 1).to_u32()
+        let doc = game2d.document.Document2D.minimal("rep_doc", "Replay", "main")
+        doc.gravity = game2d.types.Vec2.new(0.0, -30.0)
+        doc.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "hero"
+            transform: game2d.types.Transform2D.from_pos(0.0, 2.0)
+            body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, velocity: game2d.types.Vec2.zero(), gravity_scale: 1.0 })
+            collider2d: .Some(game2d.types.Collider2D { width: 1.0, height: 1.0 })
+            gameplay: .Some(game2d.types.Gameplay { health: 100.0 })
+            behaviors: [make_behavior("ctrl", "demo_actor")]
+        })
+        doc.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "floor"
+            transform: game2d.types.Transform2D.from_pos(0.0, 0.0)
+            body2d: .Some(game2d.types.Body2D { body_type: .Static })
+            collider2d: .Some(game2d.types.Collider2D { width: 40.0, height: 1.0 })
+        })
+        doc.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "coin"
+            transform: game2d.types.Transform2D.from_pos(2.0, 1.5)
+            body2d: .Some(game2d.types.Body2D { body_type: .Static })
+            collider2d: .Some(game2d.types.Collider2D { width: 1.0, height: 1.0, sensor: true })
+            gameplay: .Some(game2d.types.Gameplay { collectible: true, score_value: 10.0 })
+        })
+
+        let inputs: Vec<game2d.types.TickInput> = []
+        let ticks = t.pick(8) + 4
+        for _ in 0..ticks {
+            let mx = (t.pick(11).to_i64() - 5).to_f64() * 2.0
+            let jump = t.pick(4) == 0
+            inputs.push(game2d.types.TickInput {
+                move_vec: .Some(game2d.types.Vec2.new(mx, 0.0))
+                jump
+            })
+        }
+        let trace = game2d.sim.ReplayTrace { seed, inputs: move inputs }
+
+        provide { InvariantBehaviorHost, game2d.sim.GameAssets.Memory(clips.clone()) } {
+            try {
+                let r1 = game2d.sim.run_replay(doc, trace)?
+                let r2 = game2d.sim.run_replay(doc, trace)?
+                r1.frames == r2.frames
+                    && r1.pcm_samples == r2.pcm_samples
+                    && r1.frame_digest == r2.frame_digest
+                    && r1.audio_digest == r2.audio_digest
+                    && r1.pcm_samples.len() == ticks * 1600
+            } catch {
+                game2d.types.GameError { .. } => false
+            }
+        }
+    }
+}
+
+// --- Invariant 2: Atomic tick rollback ---
+
+test "invariant 2: command error, missing parent, despawned parent, and >16-round cascade overrun roll back atomically" {
+    provide { InvariantBehaviorHost, game2d.sim.GameAssets.Empty } {
+        // 2a. Command error rolls back RNG, score, behavior state, and tick identically
+        let doc_bad = game2d.document.Document2D.minimal("rb_cmd", "RbCmd", "main")
+        doc_bad.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "actor"
+            behaviors: [make_behavior("b", "bad_command")]
+        })
+        let s_bad = game2d.sim.Session.new(doc_bad, 77u32)?
+        let before_bad = s_bad.snapshot()?
+        let bad_err = try {
+            let _ = s_bad.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { code, .. } => code == .CommandError
+        }
+        assert bad_err
+        assert s_bad.is_faulted() && !s_bad.is_irrecoverable()
+        assert s_bad.snapshot()? == before_bad
+
+        // 2b. Missing parent on spawn rolls back atomically
+        let doc_mp = game2d.document.Document2D.minimal("rb_mp", "RbMp", "main")
+        doc_mp.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "spawner"
+            behaviors: [make_behavior("b", "spawn_missing_parent")]
+        })
+        let s_mp = game2d.sim.Session.new(doc_mp, 12u32)?
+        let before_mp = s_mp.snapshot()?
+        let mp_err = try {
+            let _ = s_mp.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { code, .. } => code == .ValidationError || code == .CommandError
+        }
+        assert mp_err
+        assert s_mp.snapshot()? == before_mp
+
+        // 2c. Parent despawned in same tick as child spawn rolls back atomically
+        let doc_dp = game2d.document.Document2D.minimal("rb_dp", "RbDp", "main")
+        doc_dp.scenes[0].entities.push(game2d.types.Entity2D.new("doomed_parent"))
+        doc_dp.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "spawner"
+            behaviors: [make_behavior("b", "spawn_despawned_parent")]
+        })
+        let s_dp = game2d.sim.Session.new(doc_dp, 13u32)?
+        let before_dp = s_dp.snapshot()?
+        let dp_err = try {
+            let _ = s_dp.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { code, .. } => code == .CommandError
+        }
+        assert dp_err
+        assert s_dp.snapshot()? == before_dp
+
+        // 2d. >16-round cascade destruction overrun rolls back atomically
+        let doc_17 = game2d.document.Document2D.minimal("rb_17", "Rb17", "main")
+        doc_17.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "starter"
+            behaviors: [make_behavior("b", "chain_despawner_start")]
+        })
+        for i in 0..17u64 {
+            let props: Map<str, game2d.types.PropValue> = Map.new()
+            if i + 1 < 17 {
+                props.insert("next", game2d.types.PropValue.Str("c_${i + 1}"))
+            }
+            doc_17.scenes[0].entities.push(game2d.types.Entity2D {
+                id: "c_$i"
+                behaviors: [game2d.types.BehaviorBinding { id: "b", behavior_id: "chain_node", props: move props }]
+            })
+        }
+        let s_17 = game2d.sim.Session.new(doc_17, 17u32)?
+        let before_17 = s_17.snapshot()?
+        let cap_err = try {
+            let _ = s_17.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { code, .. } => code == .ResourceLimit
+        }
+        assert cap_err
+        assert s_17.is_faulted() && !s_17.is_irrecoverable()
+        assert s_17.snapshot()? == before_17
+
+        // 2e. Physics step failure (exceeding WORLD_BOUND without commands) must also roll back atomically!
+        let doc_oob = game2d.document.Document2D.minimal("rb_oob", "RbOob", "main")
+        doc_oob.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "fast"
+            transform: game2d.types.Transform2D.from_pos(999999.0, 0.0)
+            body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, velocity: game2d.types.Vec2.new(6000.0, 0.0), gravity_scale: 0.0 })
+            collider2d: .Some(game2d.types.Collider2D { width: 1.0, height: 1.0 })
+        })
+        let s_oob = game2d.sim.Session.new(doc_oob, 19u32)?
+        let before_oob = s_oob.snapshot()?
+        let oob_err = try {
+            let _ = s_oob.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { code, .. } => code == .ValidationError
+        }
+        assert oob_err
+        assert !s_oob.is_irrecoverable()
+        assert s_oob.snapshot()? == before_oob
+    }
+}
+
+// --- Invariant 3 (session-level): cascade order, intact hierarchy, single on_destroy, no ID reuse ---
+
+test "invariant 3 (session): two-phase cascade on_destroy order, 16-round pass, and spawned ID non-reuse" {
+    provide { InvariantBehaviorHost, game2d.sim.GameAssets.Empty } {
+        // 3a. Children-before-parents on_destroy with intact hierarchy
+        let doc = game2d.document.Document2D.minimal("cas_sess", "Cascade", "main")
+        doc.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "controller"
+            behaviors: [make_behavior("b", "cascade_root_despawner")]
+        })
+        doc.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "parent"
+            behaviors: [make_behavior("b", "cascade_node")]
+        })
+        doc.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "child"
+            parent_id: .Some("parent")
+            behaviors: [make_behavior("b", "cascade_node")]
+        })
+        doc.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "grandchild"
+            parent_id: .Some("child")
+            behaviors: [make_behavior("b", "cascade_node")]
+        })
+        let s = game2d.sim.Session.new(doc, 5u32)?
+        let frame = s.step(game2d.types.TickInput.empty())?
+        assert frame.score == 3.0
+        assert frame.entities.len() == 1 && frame.entities[0].id == "controller"
+        assert frame.logs.len() == 3
+        assert frame.logs[0].message == "destroy:grandchild"
+        assert frame.logs[1].message == "destroy:child"
+        assert frame.logs[2].message == "destroy:parent"
+
+        // 3b. Exactly 16 cascade rounds succeeds
+        let doc_16 = game2d.document.Document2D.minimal("cas_16", "Cas16", "main")
+        doc_16.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "starter"
+            behaviors: [make_behavior("b", "chain_despawner_start")]
+        })
+        for i in 0..16u64 {
+            let props: Map<str, game2d.types.PropValue> = Map.new()
+            if i + 1 < 16 {
+                props.insert("next", game2d.types.PropValue.Str("c_${i + 1}"))
+            }
+            doc_16.scenes[0].entities.push(game2d.types.Entity2D {
+                id: "c_$i"
+                behaviors: [game2d.types.BehaviorBinding { id: "b", behavior_id: "chain_node", props: move props }]
+            })
+        }
+        let s_16 = game2d.sim.Session.new(doc_16, 16u32)?
+        let f_16 = s_16.step(game2d.types.TickInput.empty())?
+        assert f_16.score == 26.0
+        assert f_16.entities.len() == 1 && f_16.entities[0].id == "starter"
+
+        // 3c. Spawned ID can never be reused after despawn
+        let doc_reuse = game2d.document.Document2D.minimal("no_reuse", "NoReuse", "main")
+        doc_reuse.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "spawner"
+            behaviors: [make_behavior("b", "reuse_id_attempt")]
+        })
+        let s_reuse = game2d.sim.Session.new(doc_reuse, 8u32)?
+        let f1 = s_reuse.step(game2d.types.TickInput.empty())?
+        assert f1.entities.len() == 2
+        let f2 = s_reuse.step(game2d.types.TickInput.empty())?
+        assert f2.entities.len() == 1
+        let before_reuse = s_reuse.snapshot()?
+        let reuse_rejected = try {
+            let _ = s_reuse.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { code, .. } => code == .CommandError
+        }
+        assert reuse_rejected
+        assert s_reuse.snapshot()? == before_reuse
+    }
+}
+
+// --- Invariant 6: Bounded execution caps (timers <= 32, commands <= 4096, save slot <= 16 KiB) ---
+
+test "invariant 6 (session): enforces timers <= 32, commands <= 4096, and save slot <= 16 KiB" {
+    provide { InvariantBehaviorHost, game2d.sim.GameAssets.Empty } {
+        // 32 timers succeeds
+        let doc_t32 = game2d.document.Document2D.minimal("t32", "T32", "main")
+        doc_t32.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "e"
+            behaviors: [game2d.types.BehaviorBinding { id: "b", behavior_id: "timer_cap_32", max_timers: 32u32 }]
+        })
+        let s_t32 = game2d.sim.Session.new(doc_t32, 1u32)?
+        let _ = s_t32.step(game2d.types.TickInput.empty())?
+
+        // 33 timers rejected with ResourceLimit (even if binding asks for 64)
+        let doc_t33 = game2d.document.Document2D.minimal("t33", "T33", "main")
+        doc_t33.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "e"
+            behaviors: [game2d.types.BehaviorBinding { id: "b", behavior_id: "timer_cap_33", max_timers: 64u32 }]
+        })
+        let s_t33 = game2d.sim.Session.new(doc_t33, 1u32)?
+        let t33_rej = try {
+            let _ = s_t33.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { code, .. } => code == .ResourceLimit
+        }
+        assert t33_rej
+
+        // 4096 commands across 4 behaviors succeeds; 5120 across 5 behaviors fails ResourceLimit
+        let doc_c4096 = game2d.document.Document2D.minimal("c4096", "C4096", "main")
+        for i in 0..4u64 {
+            doc_c4096.scenes[0].entities.push(game2d.types.Entity2D {
+                id: "s_$i"
+                behaviors: [game2d.types.BehaviorBinding { id: "b", behavior_id: "cmd_spam_1024", max_commands: 1024u32 }]
+            })
+        }
+        let s_4096 = game2d.sim.Session.new(doc_c4096, 1u32)?
+        let f_4096 = s_4096.step(game2d.types.TickInput.empty())?
+        assert f_4096.score == 4096.0
+
+        let doc_c5120 = game2d.document.Document2D.minimal("c5120", "C5120", "main")
+        for i in 0..5u64 {
+            doc_c5120.scenes[0].entities.push(game2d.types.Entity2D {
+                id: "s_$i"
+                behaviors: [game2d.types.BehaviorBinding { id: "b", behavior_id: "cmd_spam_1024", max_commands: 1024u32 }]
+            })
+        }
+        let s_5120 = game2d.sim.Session.new(doc_c5120, 1u32)?
+        let c_over = try {
+            let _ = s_5120.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { code, .. } => code == .ResourceLimit
+        }
+        assert c_over
+
+        // Save slot > 16 KiB rejected with ResourceLimit
+        let doc_sv = game2d.document.Document2D.minimal("sv_big", "SvBig", "main")
+        doc_sv.scenes[0].entities.push(game2d.types.Entity2D {
+            id: "saver"
+            behaviors: [make_behavior("b", "save_oversize")]
+        })
+        let s_sv = game2d.sim.Session.new(doc_sv, 1u32)?
+        let sv_over = try {
+            let _ = s_sv.step(game2d.types.TickInput.empty())?
+            false
+        } catch {
+            game2d.types.GameError { code, .. } => code == .ResourceLimit
+        }
+        assert sv_over
+    }
+}

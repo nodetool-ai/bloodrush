@@ -1,4 +1,5 @@
 .blood/
+.b2-*/
 build/
 target/
 *.o
@@ -6,4 +7,8 @@ target/
 *.dylib
 *.so
 *.wasm
+*.ll
+*.bc
+*.ppm
+*.wav
 .DS_Store

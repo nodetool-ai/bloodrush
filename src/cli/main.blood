@@ -1,3 +1,218 @@
 namespace game2d.cli
-// Stub entry registration; owned by @render2d.
-pub fn main() -> u8 { 0 }
+
+priv fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("stdout write error: $err")
+            1u8
+        }
+    }
+}
+
+priv fn write_file_bytes(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.write(path, data)?
+        true
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("error: failed to write $path: $err")
+            false
+        }
+    }
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let args = std.os.args()
+    let cmd = try {
+        parse_args(args)?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("error: ${err.message}")
+            std.sys.Stdio.eprintln(usage_text())
+            return 1u8
+        }
+    }
+
+    match move cmd {
+        .Help => {
+            return write_stdout(usage_text())
+        }
+        .Check { doc_path } => {
+            let text = try {
+                std.sys.Fs.read_text(doc_path)?
+            } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("error: failed to read document $doc_path")
+                    return 1u8
+                }
+            }
+            let report = try {
+                check_document_text(text)?
+            } catch {
+                err => {
+                    std.sys.Stdio.eprintln("invalid document: ${err.message}")
+                    return 1u8
+                }
+            }
+            let out = std.json.encode(report)
+            return write_stdout("$out\n")
+        }
+        .Replay { doc_path, trace_path, ticks, seed, width, height, ppm_out, wav_out, verify_snapshot } => {
+            let doc_text = try {
+                std.sys.Fs.read_text(doc_path)?
+            } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("error: failed to read document $doc_path")
+                    return 1u8
+                }
+            }
+            let doc = try {
+                game2d.document.decode_document_json(doc_text)?
+            } catch {
+                err => {
+                    std.sys.Stdio.eprintln("invalid document: ${err.message}")
+                    return 1u8
+                }
+            }
+            let trace = if trace_path is .Some(tp) {
+                let trace_text = try {
+                    std.sys.Fs.read_text(tp)?
+                } catch {
+                    _ => {
+                        std.sys.Stdio.eprintln("error: failed to read trace $tp")
+                        return 1u8
+                    }
+                }
+                let parsed = try {
+                    decode_trace_json(trace_text)?
+                } catch {
+                    err => {
+                        std.sys.Stdio.eprintln("invalid trace: ${err.message}")
+                        return 1u8
+                    }
+                }
+                if seed is .Some(s) {
+                    game2d.sim.ReplayTrace { seed: s, inputs: move parsed.inputs }
+                } else {
+                    move parsed
+                }
+            } else {
+                make_idle_trace(seed ?? 1u32, ticks)
+            }
+
+            let res = try {
+                provide { game2d.sim.PureSim } {
+                    execute_replay(doc, trace, width, height, verify_snapshot)?
+                }
+            } catch {
+                err => {
+                    std.sys.Stdio.eprintln("replay failed: ${err.message}")
+                    return 1u8
+                }
+            }
+            let (report, fb, pcm) = move res
+            if ppm_out is .Some(pp) {
+                let ppm = game2d.render2d.Framebuffer.to_ppm(fb)
+                if !write_file_bytes(pp, std.bytes.Bytes.into_vec(move ppm)) {
+                    return 1u8
+                }
+                report.ppm_written = .Some(pp)
+            }
+            if wav_out is .Some(wp) {
+                let wav_bytes = try {
+                    game2d.audio.encode_wav(pcm.view_of(), game2d.types.AUDIO_SAMPLE_RATE.to_u32())?
+                } catch {
+                    err => {
+                        std.sys.Stdio.eprintln("error: failed to encode WAV: ${err.message}")
+                        return 1u8
+                    }
+                }
+                if !write_file_bytes(wp, wav_bytes) {
+                    return 1u8
+                }
+                report.wav_written = .Some(wp)
+            }
+            let out = std.json.encode(report)
+            return write_stdout("$out\n")
+        }
+        .Run { doc_path, ticks, seed, width, height, headless, ppm_out } => {
+            let doc_text = try {
+                std.sys.Fs.read_text(doc_path)?
+            } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("error: failed to read document $doc_path")
+                    return 1u8
+                }
+            }
+            let doc = try {
+                game2d.document.decode_document_json(doc_text)?
+            } catch {
+                err => {
+                    std.sys.Stdio.eprintln("invalid document: ${err.message}")
+                    return 1u8
+                }
+            }
+            if headless {
+                let res = try {
+                    provide { game2d.sim.PureSim } {
+                        execute_run_headless(doc, seed, ticks, width, height)?
+                    }
+                } catch {
+                    err => {
+                        std.sys.Stdio.eprintln("run failed: ${err.message}")
+                        return 1u8
+                    }
+                }
+                let (report, fb) = move res
+                if ppm_out is .Some(pp) {
+                    let ppm = game2d.render2d.Framebuffer.to_ppm(fb)
+                    if !write_file_bytes(pp, std.bytes.Bytes.into_vec(move ppm)) {
+                        return 1u8
+                    }
+                    report.ppm_written = .Some(pp)
+                }
+                let out = std.json.encode(report)
+                return write_stdout("$out\n")
+            }
+
+            let title = doc.title.clone()
+            let state = try {
+                let sess = game2d.sim.Session.new(doc, seed)?
+                let snap = sess.snapshot()?
+                let frame = sess.frame()?
+                LiveWindowState {
+                    session: move sess
+                    initial_snapshot: move snap
+                    frame: move frame
+                    viewport: game2d.render2d.Viewport2D.new(width, height)
+                }
+            } catch {
+                err => {
+                    std.sys.Stdio.eprintln("failed to initialize session: ${err.message}")
+                    return 1u8
+                }
+            }
+            return game2d.render2d.run_native_window(
+                title,
+                width.to_f32(),
+                height.to_f32(),
+                move state,
+                draw_live_window,
+                { mut st, move msg, mut cmds =>
+                    provide { game2d.sim.PureSim } {
+                        on_live_window(mut st, move msg, mut cmds)
+                    }
+                }
+            )
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        run_cli()
+    }
+}

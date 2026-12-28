@@ -1,37 +1,88 @@
 # blood-game2d
 
-Standalone, deterministic 2D game engine written in pure Blood (`v0.0.25`).
+Standalone deterministic 2D game engine written in pure Blood (`v0.0.25`).
 
-Zero NodeTool, Qt, Jolt, EnTT, or Luau dependencies. Simulation, ECS, swept 2D physics, typed documents/prefabs/transactions, and 48 kHz fixed-step stereo audio mixing are pure Blood packages with explicit effect boundaries (`needs` / `provide`).
+Zero NodeTool, Qt, Jolt, EnTT, or Luau dependencies. Core simulation, generational ECS, swept-AABB 2D physics, typed documents/prefabs/transactions, and 48 kHz fixed-step stereo PCM audio mixing are pure Blood packages with explicit effect boundaries (`needs` / `provide`) and zero FFI.
 
 ## Architecture
 
-Dependencies flow strictly downward across workspace packages:
+Dependencies flow strictly downward across 10 workspace packages (`workspace.blood`):
 
-| Package | Path | Purpose |
+| Package | Path | Role |
 |---|---|---|
-| `game2d.types` | `src/types/` | Shared 2D POD value types, commands, events, `Frame2D`, `GameError`, engine budgets |
-| `game2d.ecs` | `src/ecs/` | Generational 2D ECS, dense component pools, parent-child hierarchy, two-phase cascade teardown |
-| `game2d.physics2d` | `src/physics2d/` | Deterministic swept AABB 2D physics, one-way platforms, sensors, raycasts, snapshots |
-| `game2d.document` | `src/document/` | Typed 2D documents/scenes/prefabs, cycle-safe DFS expansion, transactional undo/redo, boundary-only JSON |
-| `game2d.audio` | `src/audio/` | Deterministic 48 kHz stereo PCM mixer (800 frames/tick), WAV codec, bus routing, voice snapshots |
-| `game2d.sim` | `src/sim/` | Fixed 60 Hz 9-phase simulation session, typed Blood behaviors, lazy atomic rollback, replay |
-| `game2d.render2d` | `src/render2d/` | Stateless `Frame2D -> DrawList` compiler, software/PPM headless renderer, and native `ui` GPU backend |
-| `game2d.cli` | `src/cli/` | Standalone CLI (`run`, `replay`, `check`) |
-| `game2d.demo` | `examples/demo/` | Standalone playable 2D demo authored with typed Blood behaviors |
-| `game2d.tests` | `tests/` | Integration tests, property-based tests, and `verify` model checks |
+| `game2d.types` | `src/types/` | Shared 2D POD value types (`Vec2`, `Transform2D`, `Color`, `Entity2D`, `Command`, `Frame2D`, `TickInput`, `ContactEvent`, `AudioEvent`, `GameError`) and engine budget constants |
+| `game2d.ecs` | `src/ecs/` | Generational `EntityId` allocator, dense sparse-set `ComponentPool<T>`, `SceneRegistry`, iterative hierarchy depth tracking, and 16-round two-phase cascade destruction |
+| `game2d.physics2d` | `src/physics2d/` | Fixed 60 Hz swept-AABB `World2D`, spatial hash broadphase, one-way platforms, moving static platform carry/push, tilemap seam suppression, raycast queries, `Enter`/`Stay`/`Exit` contacts, and `snapshot`/`restore` |
+| `game2d.document` | `src/document/` | Typed `Document2D`/`Scene2D`/`Prefab2D`, iterative 3-color DFS prefab & parent cycle rejection, `resolve_prefabs`, `validate_and_expand_spawn`, transactional `Document` with exact inverse undo/redo, and boundary-only `@derive(std.Json)` codecs |
+| `game2d.audio` | `src/audio/` | Pure zero-FFI deterministic 48 kHz stereo PCM mixer (800 frames per 60 Hz tick), PCM16/float32 WAV decode/encode, bus volume/mute routing, spatial pan/attenuation, and voice `snapshot`/`restore` |
+| `game2d.sim` | `src/sim/` | Fixed 60 Hz 9-phase `Session`, typed `BehaviorHost` interface (8 lifecycle hooks returning `Vec<Command>`), pure `SaveStore`/`GameAssets` capabilities, `@overflow(wrap)` LCG RNG, lazy atomic tick rollback, `SessionSnapshot`, and `run_replay` with digests |
+| `game2d.render2d` | `src/render2d/` | Stateless `Frame2D -> DrawList` compiler, deterministic zero-FFI software rasterizer & binary PPM P6 renderer with SHA-256 frame digest, and native GPU backend using `pkg/ui` & `pkg/ui.app` |
+| `game2d.cli` | `src/cli/` | Standalone CLI (`check`, `replay`, `run`) |
+| `game2d.demo` | `examples/demo/` | Standalone playable 2D platformer demo (**Ember Leap**) authored with typed Blood behaviors and zero external assets |
+| `game2d.tests` | `tests/` | Integration tests, coupling guards, `verify.property` tests, and `verify.Spec` model checks covering all 6 core engine invariants |
 
-## Quickstart
+## Prerequisites & Commands
 
-Requires the Blood `v0.0.25` toolchain (`~/.blood/bin/blood` on `PATH` or invoke directly).
+Requires the Blood `v0.0.25` toolchain (`~/.blood/bin/blood` auto-dispatches to `0.0.25` via `workspace.blood`).
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
+
+# Typecheck, test, and lint the entire workspace
 blood check
 blood test
 blood lint
-blood build game2d.cli.main -o build/game2d-cli
-blood build game2d.demo.main -o build/game2d-demo
+
+# Build native binaries
+mkdir -p build
+blood build game2d.cli.main -o build/cli
+blood build game2d.demo.main -o build/demo
 ```
 
-See [docs/BLOOD_NOTES.md](docs/BLOOD_NOTES.md) for verified Blood v0.0.25 syntax, stdlib, effects, GPU UI, Wasm, and `game2d.types` reference notes.
+## Standalone CLI (`game2d.cli`)
+
+```sh
+# Validate a 2D JSON game document and print a JSON CheckReport
+./build/cli check <doc.json>
+
+# Execute a deterministic replay with optional input trace, snapshot parity check, PPM frame, and WAV audio export
+./build/cli replay <doc.json> [<trace.json>] [--ticks N] [--seed S] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav] [--verify-snapshot]
+
+# Run a document headlessly (default or --headless) or in an interactive native GPU window
+./build/cli run <doc.json> [--headless] [--ticks N] [--seed S] [--width W] [--height H] [--ppm out.ppm]
+```
+
+## Ember Leap Demo (`game2d.demo`)
+
+**Ember Leap** is a self-contained 2D platformer with a tilemap, moving platform, swept-AABB physics, 4 collectible embers with dynamic sparkle spawn/lifetime despawn, a timer-driven patrolling sentinel, 2D lighting, parallax backgrounds, HUD, and procedural 48 kHz stereo PCM audio.
+
+```sh
+# Headless deterministic replay with frame/audio/render digests, rollback check, and optional PPM/WAV output
+./build/demo --headless [--ticks 240] [--width 160] [--height 90] [--ppm build/ember.ppm] [--wav build/ember.wav]
+
+# Interactive native GPU window
+./build/demo --window [--width 960] [--height 540]
+```
+
+Window mode controls: `Left`/`Right` or `A`/`D` move, `Down`/`S` stop, `Space`/`Up`/`W` jump, `R` reset, `Esc` quit.
+
+## WebAssembly Target
+
+Core simulation, ECS, physics, document, audio, and software rendering use zero FFI. Blood compiles Wasm targets cleanly (e.g. `blood build game2d.cli.main --target wasm32-wasip1 --emit ir`). Linking a final `.wasm` binary requires `wasm-ld`:
+
+```sh
+brew install lld
+# Or point Blood at an existing linker:
+BLOOD_WASM_LD=/path/to/wasm-ld blood build game2d.cli.main --target wasm32-wasip1 -o build/cli.wasm
+```
+
+## Verified Core Invariants
+
+1. **Replay determinism:** Identical `(document, seed, input_trace)` yields identical `Frame2D` sequences, 800-frame stereo PCM buffers, and rendered PPM digests.
+2. **Atomic tick rollback:** Command errors, missing or despawned parents, physics errors, and >16-round cascade overruns restore exact pre-tick session state.
+3. **Two-phase 16-round cascade destruction:** `on_destroy` runs children-before-parents with intact hierarchy, never twice per entity per tick, and entity IDs are never reused.
+4. **2D physics invariants:** Swept-AABB non-tunneling, `Enter`/`Stay`/`Exit` contact lifecycle symmetry, and exact `restore(snapshot())` parity.
+5. **Document transactions:** `undo(apply(doc, tx)) == doc`, `redo(undo(apply(doc, tx))) == apply(doc, tx)`, failed-transaction atomicity, and prefab/parent cycle rejection.
+6. **Bounded execution & purity:** Hard caps (`flush <= 16`, `timers <= 32`, `commands <= 4096`, `save <= 16 KiB`) and automated checks confirming zero NodeTool/Qt/Jolt/EnTT/Luau coupling.
+
+See [docs/BLOOD_NOTES.md](docs/BLOOD_NOTES.md) for Blood v0.0.25 language, effect, package, and `game2d.types` notes.

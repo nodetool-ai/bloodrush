@@ -1,0 +1,142 @@
+namespace game2d.sim
+
+/// Maximum absolute finite coordinate accepted in inputs and physics commands.
+pub const MAX_INPUT_COORD: f64 = 1000000.0
+/// Maximum loaded save entries accepted per input frame.
+pub const MAX_LOADED_SAVES_PER_TICK: u64 = 2
+/// Maximum save/load host requests emitted per tick.
+pub const MAX_SAVE_REQUESTS_PER_TICK: u64 = 4
+/// Maximum keys allowed in a JSON save payload object.
+pub const MAX_SAVE_DATA_KEYS: u64 = 256
+/// Maximum nesting depth allowed in a JSON save payload.
+pub const MAX_SAVE_DATA_DEPTH: u64 = 16
+/// Maximum timer duration in ticks (`[1, 1_000_000]`).
+pub const MAX_TIMER_TICKS: u64 = 1000000
+/// Maximum log lines emitted per behavior hook call.
+pub const MAX_LOGS_PER_CALL: u64 = 64
+/// Maximum log lines emitted per tick across all behaviors.
+pub const MAX_LOGS_PER_TICK: u64 = 256
+/// Maximum UTF-8 byte length per log line.
+pub const MAX_LOG_LINE_BYTES: u64 = 4096
+/// Maximum simulation events queued per tick.
+pub const MAX_EVENTS_PER_TICK: u64 = 4096
+/// Maximum concurrent continuing music voices tracked across ticks.
+pub const MAX_CONTINUING_MUSIC: u64 = 128
+
+pub fn is_finite_bounded(value: f64) -> bool {
+    std.f64.is_finite(value) && std.f64.abs(value) <= MAX_INPUT_COORD
+}
+
+pub fn validate_finite_bounded(value: f64, path: str) -> () fails { game2d.types.GameError } {
+    if !is_finite_bounded(value) {
+        fail game2d.types.GameError.validation("value must be finite and within bounds", .Some(path.clone()))
+    }
+}
+
+pub fn validate_vec2(v: game2d.types.Vec2, path: str) -> () fails { game2d.types.GameError } {
+    if !is_finite_bounded(v.x) || !is_finite_bounded(v.y) {
+        fail game2d.types.GameError.validation("2D vector must contain finite bounded numbers", .Some(path.clone()))
+    }
+}
+
+pub fn validate_save_slot(_scope: game2d.types.SaveScope, slot: str) -> () fails { game2d.types.GameError } {
+    let bytes: [u8] = slot
+    if bytes.len() == 0 || bytes.len() > 32 {
+        fail game2d.types.GameError.validation("save slot must be 1..=32 characters", .Some("save.slot"))
+    }
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        let ok = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '_'
+            || c == '-'
+        if !ok {
+            fail game2d.types.GameError.validation("save slot contains invalid characters", .Some("save.slot"))
+        }
+    }
+}
+
+priv fn walk_save_value(
+    val: std.json.Value,
+    depth: u64,
+    mut key_count: u64,
+) -> () fails { game2d.types.GameError } {
+    if depth > MAX_SAVE_DATA_DEPTH {
+        fail game2d.types.GameError.resource_limit("JSON save depth exceeds 16")
+    }
+    match val {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let k = keys[i]
+                if k == "__proto__" || k == "constructor" || k == "prototype" {
+                    fail game2d.types.GameError.resource_limit("JSON save contains forbidden key")
+                }
+                key_count = key_count + 1
+                if key_count > MAX_SAVE_DATA_KEYS {
+                    fail game2d.types.GameError.resource_limit("JSON save exceeds 256 keys")
+                }
+                walk_save_value(values[i], depth + 1, mut key_count)?
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() {
+                walk_save_value(items[i], depth + 1, mut key_count)?
+            }
+        }
+        .Number { value } => {
+            let parsed = try {
+                std.num.parse_f64(value.text)?
+            } catch {
+                _ => fail game2d.types.GameError.validation("JSON save contains invalid number", .Some("save.data"))
+            }
+            if !std.f64.is_finite(parsed) {
+                fail game2d.types.GameError.validation("JSON save contains non-finite number", .Some("save.data"))
+            }
+        }
+        .Null => ()
+        .Bool { .. } => ()
+        .Str { .. } => ()
+    }
+}
+
+pub fn validate_save_data(data: str) -> () fails { game2d.types.GameError } {
+    if data.len() == 0 || data.len() > game2d.types.MAX_SAVE_SLOT_BYTES {
+        fail game2d.types.GameError.resource_limit("JSON save data must be an object of at most 16384 bytes")
+    }
+    let parsed: std.json.Value = try {
+        std.json.decode<std.json.Value>(data)?
+    } catch {
+        _ => fail game2d.types.GameError.validation("invalid JSON save data", .Some("save.data"))
+    }
+    if !(parsed is .Object { .. }) {
+        fail game2d.types.GameError.resource_limit("JSON save data must be a JSON object")
+    }
+    let key_count: u64 = 0
+    walk_save_value(parsed, 1, mut key_count)?
+}
+
+pub fn validate_loaded_saves(loaded: Vec<game2d.types.LoadedSaveEntry>) -> () fails { game2d.types.GameError } {
+    if loaded.len() > MAX_LOADED_SAVES_PER_TICK {
+        fail game2d.types.GameError.resource_limit("at most two loaded saves per input frame")
+    }
+    for entry in loaded {
+        validate_save_slot(entry.scope, entry.slot)?
+        if entry.data is .Some(raw) {
+            validate_save_data(raw)?
+        }
+    }
+}
+
+pub fn validate_tick_input(input: game2d.types.TickInput) -> () fails { game2d.types.GameError } {
+    if input.move_vec is .Some(mv) {
+        validate_vec2(mv, "input.move_vec")?
+    }
+    validate_loaded_saves(input.loaded)?
+}
+
+pub fn validate_timer_ticks(ticks: u64) -> () fails { game2d.types.GameError } {
+    if ticks == 0 || ticks > MAX_TIMER_TICKS {
+        fail game2d.types.GameError.command("timer ticks must be in 1..=1000000", .Some("timer.ticks"))
+    }
+}

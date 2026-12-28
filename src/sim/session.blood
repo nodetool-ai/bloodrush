@@ -1,0 +1,2196 @@
+namespace game2d.sim
+
+priv struct TaggedCommand {
+    source_entity_id: str
+    binding_id: str
+    command: game2d.types.Command
+}
+
+priv enum StagedEntityMutation {
+    PlayAnimation { entity: game2d.ecs.EntityId, clip: str, tick: u64 }
+    SetVisual { entity: game2d.ecs.EntityId, patch: game2d.types.VisualOverride2D }
+    Health { entity: game2d.ecs.EntityId, delta: f64 }
+}
+
+priv struct InternalCheckpoint {
+    tick: u64
+    generation: u64
+    rng_state: u32
+    seed: u32
+    scene_id: str
+    registry: game2d.ecs.SceneRegistry
+    behavior_states: Map<str, BehaviorInstanceRuntime>
+    events: Vec<game2d.types.GameEvent>
+    contacts: Vec<game2d.types.ContactEvent>
+    queries: Vec<game2d.types.SpatialQueryResult>
+    previous_input: game2d.types.TickInput
+    score: f64
+    used_ids: Set<str>
+    physics: game2d.physics2d.PhysicsSnapshot2D
+    audio: game2d.audio.MixerSnapshot
+    music: Vec<game2d.types.VoiceState>
+    audio_events: Vec<game2d.types.AudioEvent>
+    host_requests: Vec<game2d.types.SaveRequest>
+    logs: Vec<game2d.types.LogEntry>
+    last_pcm: Vec<f32>
+    authored_order_seed: Map<str, u64>
+    authored_order_scene_id: str
+}
+
+/// Deterministic 60 Hz 2D simulation session combining `ecs`, `physics2d`, `document`, and `audio`.
+/// Uses typed Blood behaviors via `BehaviorHost` and explicit host-edge capabilities (`SaveStore`, `GameAssets`).
+pub struct Session {
+    priv document: game2d.document.Document2D
+    priv registry: game2d.ecs.SceneRegistry
+    priv physics: game2d.physics2d.World2D
+    priv mixer: game2d.audio.AudioMixer
+    priv behavior_states: Map<str, BehaviorInstanceRuntime> = Map.new()
+    priv events: Vec<game2d.types.GameEvent> = []
+    priv contacts: Vec<game2d.types.ContactEvent> = []
+    priv queries: Vec<game2d.types.SpatialQueryResult> = []
+    priv audio_events: Vec<game2d.types.AudioEvent> = []
+    priv music: Vec<game2d.types.VoiceState> = []
+    priv host_requests: Vec<game2d.types.SaveRequest> = []
+    priv logs: Vec<game2d.types.LogEntry> = []
+    priv last_pcm: Vec<f32> = []
+    priv previous_input: game2d.types.TickInput = game2d.types.TickInput {}
+    priv pending_loaded_saves: Vec<game2d.types.LoadedSaveEntry> = []
+    priv scene_id: str = ""
+    priv tick_count: u64 = 0
+    priv generation_count: u64 = 1
+    priv rng: u32 = 1u32
+    priv seed: u32 = 1u32
+    priv used_ids: Set<str> = Set.new()
+    priv score_val: f64 = 0.0
+    priv faulted: bool = false
+    priv irrecoverable: bool = false
+    priv authored_order_seed: Map<str, u64> = Map.new()
+    priv authored_order_scene_id: str = ""
+}
+
+priv fn scene_gravity(doc: game2d.document.Document2D, scene_id: str) -> game2d.types.Vec2 {
+    if game2d.document.find_scene(doc, scene_id) is .Some(sc) {
+        if sc.gravity is .Some(g) {
+            return g
+        }
+    }
+    doc.gravity
+}
+
+priv fn build_authored_order_seed(entities: [game2d.types.Entity2D]) -> Map<str, u64> {
+    let seed_map: Map<str, u64> = Map.new()
+    let next: u64 = 128
+    for i in 0..entities.len() {
+        seed_map.insert(entities[i].id.clone(), next)
+        next = next + 1
+    }
+    seed_map
+}
+
+priv fn insert_entities_into_registry(
+    mut reg: game2d.ecs.SceneRegistry,
+    entities: [game2d.types.RuntimeEntity2D],
+    authored_order_seed: Map<str, u64>,
+) -> () fails { game2d.types.GameError } {
+    let pending_parents: Vec<(game2d.ecs.EntityId, str)> = []
+    for i in 0..entities.len() {
+        let rt = entities[i]
+        let a = rt.authored
+        let order = authored_order_seed.lookup(a.id) ?? std.u64.MAX
+        let e = reg.spawn_from_authored(a, order, rt.spawn_tick)?
+        reg.lifecycles.insert(e, game2d.ecs.LifecycleMeta {
+            spawn_tick: rt.spawn_tick
+            runtime_age: rt.runtime_age
+            transform_written: false
+        })
+        if rt.velocity.is_some() || rt.touching.is_some() {
+            let grounded: Option<bool> = if rt.touching is .Some(t) { .Some(t.down) } else { .None }
+            reg.physics_states.insert(e, game2d.ecs.PhysicsState2D {
+                velocity: rt.velocity
+                touching: rt.touching
+                grounded
+            })
+        }
+        if rt.visual_override is .Some(vo) {
+            reg.visual_overrides.insert(e, vo.clone())
+        }
+        if rt.animation is .Some(clip) {
+            reg.active_clips.insert(e, game2d.ecs.ActiveClip2D {
+                clip: clip.clone()
+                animation_tick: rt.animation_tick ?? 0u64
+            })
+        }
+        if a.parent_id is .Some(pid) {
+            if !pid.is_empty() {
+                pending_parents.push((e, pid.clone()))
+            }
+        }
+    }
+    for i in 0..pending_parents.len() {
+        let child = pending_parents[i].0
+        let pid = pending_parents[i].1
+        let .Some(parent) = reg.find_by_id(pid) else {
+            fail game2d.types.GameError.command("Missing parent entity: $pid", .Some("parent_id"))
+        }
+        reg.set_parent(child, .Some(parent))?
+    }
+}
+
+priv fn materialize_entity_from_registry(
+    reg: game2d.ecs.SceneRegistry,
+    entity: game2d.ecs.EntityId,
+) -> Option<game2d.types.RuntimeEntity2D> {
+    let .Some(ident) = reg.identities.get_view(entity) else {
+        return .None
+    }
+    let parent_id: Option<str> = if reg.parent_of(entity) is .Some(p) {
+        reg.id_of(p)
+    } else {
+        .None
+    }
+    let tr = reg.transforms.get_cloned(entity) ?? game2d.types.Transform2D.identity()
+    let extras = reg.authored_extras.get_cloned(entity)
+    let props = if extras is .Some(ex) { ex.props.clone() } else { Map.new() }
+    let asset_ids = if extras is .Some(ex) { ex.asset_ids.clone() } else { [] }
+    let behaviors = if extras is .Some(ex) { ex.behaviors.clone() } else { [] }
+    let authored = game2d.types.Entity2D {
+        id: ident.id.clone()
+        name: ident.name.clone()
+        parent_id
+        prefab_id: .None
+        prefab_overrides: []
+        transform: tr
+        body2d: reg.bodies.get_cloned(entity)
+        collider2d: reg.colliders.get_cloned(entity)
+        sprite: reg.sprites.get_cloned(entity)
+        animator: reg.animators.get_cloned(entity)
+        tilemap: reg.tilemaps.get_cloned(entity)
+        camera2d: reg.cameras.get_cloned(entity)
+        light2d: reg.lights.get_cloned(entity)
+        gameplay: reg.gameplays.get_cloned(entity)
+        props: move props
+        asset_ids: move asset_ids
+        behaviors: move behaviors
+    }
+    let meta = reg.lifecycles.get_cloned(entity) ?? game2d.ecs.LifecycleMeta {}
+    let ps = reg.physics_states.get_cloned(entity)
+    let vel: Option<game2d.types.Vec2> = if ps is .Some(p) { p.velocity } else { .None }
+    let touch: Option<game2d.types.Touching2D> = if ps is .Some(p) { p.touching } else { .None }
+    let ac = reg.active_clips.get_cloned(entity)
+    let anim_name: Option<str> = if ac is .Some(a) { .Some(a.clip.clone()) } else { .None }
+    let anim_tick: Option<u64> = if ac is .Some(a) { .Some(a.animation_tick) } else { .None }
+    .Some(game2d.types.RuntimeEntity2D {
+        authored: move authored
+        spawn_tick: meta.spawn_tick
+        runtime_age: meta.runtime_age
+        velocity: vel
+        touching: touch
+        visual_override: reg.visual_overrides.get_cloned(entity)
+        animation: anim_name
+        animation_tick: anim_tick
+    })
+}
+
+priv fn materialize_all_entities(
+    reg: game2d.ecs.SceneRegistry,
+    include_pending: bool,
+) -> Vec<game2d.types.RuntimeEntity2D> {
+    let handles = if include_pending {
+        reg.sorted_entities()
+    } else {
+        reg.valid_sorted_entities()
+    }
+    let out: Vec<game2d.types.RuntimeEntity2D> = Vec.with_capacity(handles.len())
+    for i in 0..handles.len() {
+        if materialize_entity_from_registry(reg, handles[i]) is .Some(rt) {
+            out.push(move rt)
+        }
+    }
+    out
+}
+
+priv fn materialize_live_entity_defs(reg: game2d.ecs.SceneRegistry) -> Vec<game2d.types.Entity2D> {
+    let handles = reg.valid_sorted_entities()
+    let out: Vec<game2d.types.Entity2D> = Vec.with_capacity(handles.len())
+    for i in 0..handles.len() {
+        if materialize_entity_from_registry(reg, handles[i]) is .Some(rt) {
+            out.push(move rt.authored)
+        }
+    }
+    out
+}
+
+priv fn sorted_bindings(bindings: [game2d.types.BehaviorBinding]) -> Vec<game2d.types.BehaviorBinding> {
+    let out: Vec<game2d.types.BehaviorBinding> = Vec.with_capacity(bindings.len())
+    for i in 0..bindings.len() {
+        out.push(bindings[i].clone())
+    }
+    out.sort_by { a, b => a.id.cmp(b.id) }
+    out
+}
+
+priv fn apply_health_delta(
+    mut reg: game2d.ecs.SceneRegistry,
+    entity: game2d.ecs.EntityId,
+    delta: f64,
+) {
+    let cur_gp = reg.gameplays.get_cloned(entity) ?? game2d.types.Gameplay {}
+    let next_hp = std.f64.clamp(cur_gp.health + delta, 0.0, 1000000.0)
+    reg.gameplays.insert(entity, game2d.types.Gameplay {
+        health: next_hp
+        score_value: cur_gp.score_value
+        collectible: cur_gp.collectible
+        lifetime_ticks: cur_gp.lifetime_ticks
+    })
+}
+
+priv fn remove_music_by_id(mut music: Vec<game2d.types.VoiceState>, voice_id: str) {
+    let next: Vec<game2d.types.VoiceState> = Vec.with_capacity(music.len())
+    for i in 0..music.len() {
+        if music[i].id != voice_id {
+            next.push(music[i].clone())
+        }
+    }
+    music = move next
+}
+
+/// Constructs a new deterministic 2D simulation session from a validated `Document2D` and RNG seed.
+pub fn Session.new(doc: game2d.document.Document2D, seed: u32) -> Session fails { game2d.types.GameError } {
+    let validated = game2d.document.validate_document(doc)?
+    if !game2d.document.scene_exists(validated, validated.initial_scene_id) {
+        fail game2d.types.GameError.validation("initial scene does not exist", .Some("/initial_scene_id"))
+    }
+    let init_scene = validated.initial_scene_id.clone()
+    let resolved_defs = game2d.document.resolve_prefabs(validated, init_scene)?
+    let order_seed = build_authored_order_seed(resolved_defs.view_of())
+    let runtime_entities: Vec<game2d.types.RuntimeEntity2D> = Vec.with_capacity(resolved_defs.len())
+    let used: Set<str> = Set.new()
+    for i in 0..resolved_defs.len() {
+        let _ = used.insert(resolved_defs[i].id.clone())
+        runtime_entities.push(game2d.types.RuntimeEntity2D {
+            authored: resolved_defs[i].clone()
+            spawn_tick: 0u64
+            runtime_age: 0u64
+            velocity: if resolved_defs[i].body2d is .Some(b) { .Some(b.velocity) } else { .None }
+        })
+    }
+    let reg = game2d.ecs.SceneRegistry.new()
+    insert_entities_into_registry(mut reg, runtime_entities.view_of(), order_seed)?
+    reg.sync_pool_order()
+    let grav = scene_gravity(validated, init_scene)
+    let phys = game2d.physics2d.World2D.from_registry(reg, grav, 60.0)?
+    let mixer = game2d.audio.AudioMixer.default()
+    mixer.reset(1u64, 0u64, [])?
+    Session {
+        document: move validated
+        registry: move reg
+        physics: move phys
+        mixer: move mixer
+        scene_id: init_scene.clone()
+        tick_count: 0u64
+        generation_count: 1u64
+        rng: seed
+        seed
+        used_ids: move used
+        authored_order_seed: move order_seed
+        authored_order_scene_id: init_scene
+    }
+}
+
+pub fn Session.tick(s: Session) -> u64 { s.tick_count }
+pub fn Session.generation(s: Session) -> u64 { s.generation_count }
+pub fn Session.scene_id(s: Session) -> str { s.scene_id.clone() }
+pub fn Session.score(s: Session) -> f64 { s.score_val }
+pub fn Session.rng_state(s: Session) -> u32 { s.rng }
+pub fn Session.is_faulted(s: Session) -> bool { s.faulted }
+pub fn Session.is_irrecoverable(s: Session) -> bool { s.irrecoverable }
+pub fn Session.document(s: Session) -> game2d.document.Document2D { s.document.clone() }
+pub fn Session.last_audio_pcm(s: Session) -> Vec<f32> { s.last_pcm.clone() }
+
+pub fn Session.used_ids(s: Session) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in s.used_ids.items_view() {
+        out.push(id.clone())
+    }
+    out.sort()
+    out
+}
+
+pub fn Session.inspect(s: Session) -> SessionInspection {
+    SessionInspection {
+        tick: s.tick_count
+        generation: s.generation_count
+        scene_id: s.scene_id.clone()
+        entity_count: s.registry.live_count()
+        score: s.score_val
+        faulted: s.faulted
+        irrecoverable: s.irrecoverable
+        rng_state: s.rng
+    }
+}
+
+pub fn Session.register_audio_clip(
+    mut s: Session,
+    id: str,
+    move clip: game2d.audio.PcmClip,
+) -> () fails { game2d.types.GameError } {
+    s.mixer.register_clip(id, move clip)?
+}
+
+pub fn Session.set_audio_bus(
+    mut s: Session,
+    id: str,
+    volume: f32,
+    muted: bool,
+) -> () fails { game2d.types.GameError } {
+    s.mixer.set_bus(id, volume, muted)?
+}
+
+priv fn Session.require_recoverable(s: Session) -> () fails { game2d.types.GameError } {
+    if s.irrecoverable {
+        fail game2d.types.GameError.session_faulted("Session recovery failed; create a new session")
+    }
+}
+
+priv fn Session.open_scene(mut s: Session, target_scene_id: str) -> () fails { game2d.types.GameError } {
+    let resolved_defs = game2d.document.resolve_prefabs(s.document, target_scene_id)?
+    let order_seed = build_authored_order_seed(resolved_defs.view_of())
+    let runtime_entities: Vec<game2d.types.RuntimeEntity2D> = Vec.with_capacity(resolved_defs.len())
+    for i in 0..resolved_defs.len() {
+        let _ = s.used_ids.insert(resolved_defs[i].id.clone())
+        runtime_entities.push(game2d.types.RuntimeEntity2D {
+            authored: resolved_defs[i].clone()
+            spawn_tick: s.tick_count
+            runtime_age: 0u64
+            velocity: if resolved_defs[i].body2d is .Some(b) { .Some(b.velocity) } else { .None }
+        })
+    }
+    let reg = game2d.ecs.SceneRegistry.new()
+    insert_entities_into_registry(mut reg, runtime_entities.view_of(), order_seed)?
+    reg.sync_pool_order()
+    let grav = scene_gravity(s.document, target_scene_id)
+    let phys = game2d.physics2d.World2D.from_registry(reg, grav, 60.0)?
+    s.scene_id = target_scene_id.clone()
+    s.registry = move reg
+    s.physics = move phys
+    s.authored_order_seed = move order_seed
+    s.authored_order_scene_id = target_scene_id.clone()
+    s.behavior_states = Map.new()
+    s.contacts = []
+    s.queries = []
+}
+
+priv fn Session.capture_internal_checkpoint(s: Session) -> InternalCheckpoint fails { game2d.types.GameError } {
+    let phys_snap = s.physics.snapshot()?
+    let audio_snap = s.mixer.snapshot()
+    InternalCheckpoint {
+        tick: s.tick_count
+        generation: s.generation_count
+        rng_state: s.rng
+        seed: s.seed
+        scene_id: s.scene_id.clone()
+        registry: s.registry.clone_mutable()
+        behavior_states: s.behavior_states.clone()
+        events: s.events.clone()
+        contacts: s.contacts.clone()
+        queries: s.queries.clone()
+        previous_input: s.previous_input.clone()
+        score: s.score_val
+        used_ids: s.used_ids.clone()
+        physics: move phys_snap
+        audio: move audio_snap
+        music: s.music.clone()
+        audio_events: s.audio_events.clone()
+        host_requests: s.host_requests.clone()
+        logs: s.logs.clone()
+        last_pcm: s.last_pcm.clone()
+        authored_order_seed: s.authored_order_seed.clone()
+        authored_order_scene_id: s.authored_order_scene_id.clone()
+    }
+}
+
+priv fn Session.restore_internal_checkpoint(
+    mut s: Session,
+    move cp: InternalCheckpoint,
+) -> () fails { game2d.types.GameError } {
+    s.tick_count = cp.tick
+    s.generation_count = cp.generation
+    s.rng = cp.rng_state
+    s.seed = cp.seed
+    s.scene_id = move cp.scene_id
+    s.registry = move cp.registry
+    let grav = scene_gravity(s.document, s.scene_id)
+    let phys = game2d.physics2d.World2D.from_registry(s.registry, grav, 60.0)?
+    phys.restore(cp.physics)?
+    s.physics = move phys
+    s.mixer.restore(cp.audio)?
+    s.behavior_states = move cp.behavior_states
+    s.events = move cp.events
+    s.contacts = move cp.contacts
+    s.queries = move cp.queries
+    s.previous_input = move cp.previous_input
+    s.score_val = cp.score
+    s.used_ids = move cp.used_ids
+    s.music = move cp.music
+    s.audio_events = move cp.audio_events
+    s.host_requests = move cp.host_requests
+    s.logs = move cp.logs
+    s.last_pcm = move cp.last_pcm
+    s.authored_order_seed = move cp.authored_order_seed
+    s.authored_order_scene_id = move cp.authored_order_scene_id
+}
+
+/// Captures a complete, deterministic `SessionSnapshot`.
+pub fn Session.snapshot(s: Session) -> SessionSnapshot fails { game2d.types.GameError } {
+    s.require_recoverable()?
+    let entities = materialize_all_entities(s.registry, false)
+    let phys = s.physics.snapshot()?
+    let audio = s.mixer.snapshot()
+    SessionSnapshot {
+        tick: s.tick_count
+        generation: s.generation_count
+        rng_state: s.rng
+        seed: s.seed
+        scene_id: s.scene_id.clone()
+        entities: move entities
+        behavior_states: s.behavior_states.clone()
+        events: s.events.clone()
+        contacts: s.contacts.clone()
+        queries: s.queries.clone()
+        previous_input: s.previous_input.clone()
+        score: s.score_val
+        used_ids: s.used_ids()
+        physics: move phys
+        audio: move audio
+        music: s.music.clone()
+    }
+}
+
+/// Restores a previously captured `SessionSnapshot` atomically (never mutating on error).
+/// Increments `generation` and clears `faulted`.
+pub fn Session.restore(mut s: Session, saved: SessionSnapshot) -> () fails { game2d.types.GameError } {
+    s.require_recoverable()?
+    if !game2d.document.scene_exists(s.document, saved.scene_id) {
+        fail game2d.types.GameError.snapshot("Unknown snapshot scene: ${saved.scene_id}")
+    }
+    if !std.f64.is_finite(saved.score) {
+        fail game2d.types.GameError.snapshot("Non-finite snapshot score")
+    }
+    let resolved_defs = game2d.document.resolve_prefabs(s.document, saved.scene_id)?
+    let order_seed = build_authored_order_seed(resolved_defs.view_of())
+    let next_reg = game2d.ecs.SceneRegistry.new()
+    insert_entities_into_registry(mut next_reg, saved.entities.view_of(), order_seed)?
+    next_reg.sync_pool_order()
+
+    let grav = scene_gravity(s.document, saved.scene_id)
+    let next_phys = game2d.physics2d.World2D.from_registry(next_reg, grav, 60.0)?
+    next_phys.restore(saved.physics)?
+
+    let next_gen = s.generation_count + 1u64
+    let next_mixer = s.mixer.clone()
+    let audio_snap = saved.audio.clone()
+    audio_snap.generation = next_gen
+    audio_snap.seen_ids = []
+    next_mixer.restore(audio_snap)?
+
+    let next_used: Set<str> = Set.new()
+    for i in 0..saved.used_ids.len() {
+        let _ = next_used.insert(saved.used_ids[i].clone())
+    }
+    for i in 0..saved.entities.len() {
+        let _ = next_used.insert(saved.entities[i].authored.id.clone())
+    }
+
+    s.seed = saved.seed
+    s.rng = saved.rng_state
+    s.tick_count = saved.tick
+    s.generation_count = next_gen
+    s.scene_id = saved.scene_id.clone()
+    s.registry = move next_reg
+    s.physics = move next_phys
+    s.mixer = move next_mixer
+    s.behavior_states = saved.behavior_states.clone()
+    s.events = saved.events.clone()
+    s.contacts = saved.contacts.clone()
+    s.queries = saved.queries.clone()
+    s.previous_input = saved.previous_input.clone()
+    s.score_val = saved.score
+    s.used_ids = move next_used
+    s.music = saved.music.clone()
+    s.audio_events = []
+    s.host_requests = []
+    s.logs = []
+    s.last_pcm = []
+    s.authored_order_seed = move order_seed
+    s.authored_order_scene_id = saved.scene_id.clone()
+    s.faulted = false
+}
+
+/// Atomically reloads the session with a new validated `Document2D`, incrementing `generation`.
+pub fn Session.reload(mut s: Session, doc: game2d.document.Document2D) -> () fails { game2d.types.GameError } {
+    s.require_recoverable()?
+    let candidate = Session.new(doc, s.seed)?
+    let next_gen = s.generation_count + 1u64
+    candidate.mixer.reset(next_gen, 0u64, [])?
+    s = move candidate
+    s.generation_count = next_gen
+}
+
+priv fn Session.erase_behavior_states_for_entity(mut s: Session, entity: game2d.ecs.EntityId) {
+    let .Some(eid) = s.registry.id_of(entity) else { return }
+    if s.registry.authored_extras.get_view(entity) is .Some(ex) {
+        for i in 0..ex.behaviors.len() {
+            let key = behavior_key(eid, ex.behaviors[i].id)
+            let _ = s.behavior_states.remove(key)
+        }
+    }
+}
+
+priv fn Session.consume_behavior_output(
+    mut s: Session,
+    entity_id: str,
+    binding: game2d.types.BehaviorBinding,
+    move out: BehaviorOutput,
+    mut commands: Vec<TaggedCommand>,
+    mut total_commands: u64,
+) -> () fails { game2d.types.GameError } {
+    let key = behavior_key(entity_id, binding.id)
+    let inst = s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}
+    inst.state = move out.state
+    if out.rng is .Some(next_rng) {
+        s.rng = next_rng
+    }
+
+    let per_behavior_cap: u64 = binding.max_commands.to_u64()
+    let max_timers_cap: u64 = std.num.min(
+        binding.max_timers.to_u64(),
+        game2d.types.MAX_TIMERS_PER_BEHAVIOR,
+    )
+    let call_cmds: u64 = 0u64
+    let call_logs: u64 = 0u64
+
+    for cmd in move out.commands {
+        call_cmds = call_cmds + 1u64
+        if call_cmds > per_behavior_cap {
+            fail game2d.types.GameError.resource_limit("Per-behavior command limit exceeded")
+        }
+        total_commands = total_commands + 1u64
+        if total_commands > game2d.types.MAX_COMMANDS_PER_TICK {
+            fail game2d.types.GameError.resource_limit("Tick command limit exceeded (max 4096)")
+        }
+        match cmd {
+            .SetTimer { name, ticks, repeat } => {
+                if name.is_empty() {
+                    fail game2d.types.GameError.command("Timer name must not be empty", .Some("timer.name"))
+                }
+                validate_timer_ticks(ticks)?
+                let at_tick = s.tick_count + ticks
+                let every_opt: Option<u64> = if repeat { .Some(ticks) } else { .None }
+                let updated: Vec<game2d.types.TimerEntry> = Vec.with_capacity(inst.timers.len() + 1u64)
+                let replaced = false
+                for ti in 0..inst.timers.len() {
+                    if inst.timers[ti].name == name {
+                        updated.push(game2d.types.TimerEntry { name: name.clone(), at: at_tick, every: every_opt })
+                        replaced = true
+                    } else {
+                        updated.push(inst.timers[ti].clone())
+                    }
+                }
+                if !replaced {
+                    if updated.len() >= max_timers_cap {
+                        fail game2d.types.GameError.resource_limit("Timer limit exceeded (max 32 per behavior)")
+                    }
+                    updated.push(game2d.types.TimerEntry { name: name.clone(), at: at_tick, every: every_opt })
+                }
+                inst.timers = move updated
+            }
+            .CancelTimer { name } => {
+                let updated: Vec<game2d.types.TimerEntry> = Vec.with_capacity(inst.timers.len())
+                for ti in 0..inst.timers.len() {
+                    if inst.timers[ti].name != name {
+                        updated.push(inst.timers[ti].clone())
+                    }
+                }
+                inst.timers = move updated
+            }
+            .Log { message } => {
+                call_logs = call_logs + 1u64
+                if call_logs > MAX_LOGS_PER_CALL {
+                    fail game2d.types.GameError.resource_limit("Per-call log limit exceeded")
+                }
+                if s.logs.len() >= MAX_LOGS_PER_TICK {
+                    fail game2d.types.GameError.resource_limit("Tick log limit exceeded")
+                }
+                if message.len() > MAX_LOG_LINE_BYTES {
+                    fail game2d.types.GameError.resource_limit("Log line exceeds 4096 bytes")
+                }
+                s.logs.push(game2d.types.LogEntry {
+                    entity_id: entity_id.clone()
+                    behavior_id: binding.id.clone()
+                    tick: s.tick_count
+                    message: move message
+                })
+            }
+            other => {
+                commands.push(TaggedCommand {
+                    source_entity_id: entity_id.clone()
+                    binding_id: binding.id.clone()
+                    command: move other
+                })
+            }
+        }
+    }
+    s.behavior_states.insert(move key, move inst)
+}
+
+priv fn Session.make_behavior_context(
+    s: Session,
+    entity_id: str,
+    binding: game2d.types.BehaviorBinding,
+    input: game2d.types.TickInput,
+    world: WorldView,
+) -> BehaviorContext {
+    let q_for_entity: Vec<game2d.types.SpatialQueryResult> = []
+    for i in 0..s.queries.len() {
+        if s.queries[i].owner_id == entity_id {
+            q_for_entity.push(s.queries[i].clone())
+        }
+    }
+    BehaviorContext {
+        tick: s.tick_count
+        generation: s.generation_count
+        scene_id: s.scene_id.clone()
+        entity_id: entity_id.clone()
+        binding_id: binding.id.clone()
+        behavior_id: binding.behavior_id.clone()
+        props: binding.props.clone()
+        input: input.clone()
+        query_results: move q_for_entity
+        world: world.clone()
+        rng: s.rng
+    }
+}
+
+priv fn Session.build_frame(s: Session) -> game2d.types.Frame2D fails { game2d.types.GameError } {
+    // Resolve authored order map (2D authored entities start at 128; runtime spawns follow in ID order).
+    let authored_order: Map<str, u64> = s.authored_order_seed.clone()
+    let next_order: u64 = 128u64 + authored_order.len()
+    let valid_entities = s.registry.valid_sorted_entities()
+    for i in 0..valid_entities.len() {
+        if s.registry.id_of(valid_entities[i]) is .Some(eid) {
+            if !authored_order.contains(eid) {
+                authored_order.insert(eid.clone(), next_order)
+                next_order = next_order + 1u64
+            }
+        }
+    }
+
+    // Resolve health target: doc.health_entity_id if set, else first body2d entity, else 100.0.
+    let health = 100.0
+    if s.document.health_entity_id is .Some(hid) {
+        if !hid.is_empty() {
+            if s.registry.find_by_id(hid) is .Some(target) {
+                if s.registry.is_valid(target) {
+                    if s.registry.gameplays.get_view(target) is .Some(gp) {
+                        health = gp.health
+                    }
+                }
+            }
+        }
+    } else {
+        for i in 0..valid_entities.len() {
+            let e = valid_entities[i]
+            if s.registry.bodies.contains(e) {
+                if s.registry.gameplays.get_view(e) is .Some(gp) {
+                    health = gp.health
+                }
+                break
+            }
+        }
+    }
+
+    // Resolve scene lighting & backgrounds (scene overrides document defaults).
+    let lighting = s.document.lighting.clone() ?? game2d.types.SceneLighting2D {}
+    let backgrounds = s.document.backgrounds.clone()
+    if game2d.document.find_scene(s.document, s.scene_id) is .Some(sc) {
+        if sc.lighting is .Some(sl) {
+            lighting = sl.clone()
+        }
+        if sc.backgrounds is .Some(sb) {
+            backgrounds = sb.clone()
+        }
+    }
+
+    // Resolve world transforms with VisualOverride2D rotation/scale applied immutably.
+    let resolved_world: Map<game2d.ecs.EntityId, game2d.types.Transform2D> = Map.new()
+    let max_depth = s.registry.live_count() + 1u64
+    for i in 0..valid_entities.len() {
+        let start_e = valid_entities[i]
+        if resolved_world.contains(start_e) {
+            continue
+        }
+        let chain: Vec<game2d.ecs.EntityId> = []
+        let cur: Option<game2d.ecs.EntityId> = .Some(start_e)
+        while cur is .Some(ce) {
+            if resolved_world.contains(ce) {
+                break
+            }
+            if chain.len() >= max_depth {
+                fail game2d.types.GameError.validation("Invalid cyclic 2D parent hierarchy", .None)
+            }
+            chain.push(ce)
+            cur = s.registry.parent_of(ce)
+        }
+        while !chain.is_empty() {
+            let popped = try chain.pop()
+            let .Ok(ce) = popped else { break }
+            let local = s.registry.transforms.get_cloned(ce) ?? game2d.types.Transform2D.identity()
+            if s.registry.visual_overrides.get_view(ce) is .Some(vo) {
+                if vo.rotation is .Some(rot) { local.rotation = rot }
+                if vo.scale_x is .Some(sx) { local.scale_x = sx }
+                if vo.scale_y is .Some(sy) { local.scale_y = sy }
+            }
+            let world_tr = if s.registry.parent_of(ce) is .Some(pe) {
+                if resolved_world.lookup(pe) is .Some(pt) {
+                    compose_world_transform_2d(pt, local)
+                } else {
+                    local
+                }
+            } else {
+                local
+            }
+            resolved_world.insert(ce, world_tr)
+        }
+    }
+
+    // Select active Camera2D: first live entity with camera2d, else doc.camera2d, else default 16x9.
+    let camera = if s.document.camera2d is .Some(c) {
+        game2d.types.Camera2D { x: 0.0, y: 0.0, width: c.width, height: c.height, zoom: c.zoom }
+    } else {
+        game2d.types.Camera2D { x: 0.0, y: 0.0, width: 16.0, height: 9.0, zoom: 1.0 }
+    }
+    let selected_camera = false
+
+    let frame_entities: Vec<game2d.types.FrameEntity2D> = Vec.with_capacity(valid_entities.len())
+    for i in 0..valid_entities.len() {
+        let e = valid_entities[i]
+        let eid = s.registry.id_of(e) ?? ""
+        let parent_id: Option<str> = if s.registry.parent_of(e) is .Some(p) {
+            s.registry.id_of(p)
+        } else {
+            .None
+        }
+        let local_tr = s.registry.transforms.get_cloned(e) ?? game2d.types.Transform2D.identity()
+        let world_tr = resolved_world.lookup(e) ?? local_tr
+        let order = authored_order.lookup(eid) ?? 128u64
+        let meta = s.registry.lifecycles.get_cloned(e) ?? game2d.ecs.LifecycleMeta {}
+        let ps = s.registry.physics_states.get_cloned(e)
+        let vo_opt = s.registry.visual_overrides.get_cloned(e)
+        let ac_opt = s.registry.active_clips.get_cloned(e)
+        let anim_opt = s.registry.animators.get_cloned(e)
+        let sprite_opt = s.registry.sprites.get_cloned(e)
+
+        // Phase 5: immutable 2D sprite animation + face_motion + VisualOverride2D sampling.
+        if sprite_opt is .Some(sp) {
+            let sampled = sp.clone()
+            if anim_opt is .Some(anim) {
+                let clip_frames = anim.frames.clone()
+                let ticks_per_frame = anim.ticks_per_frame
+                let loop_clip = anim.loop_clip
+                let base_tick = meta.spawn_tick
+                if ac_opt is .Some(ac) {
+                    base_tick = ac.animation_tick
+                    if anim.clips.lookup(ac.clip) is .Some(clip) {
+                        clip_frames = clip.frames.clone()
+                        ticks_per_frame = clip.ticks_per_frame
+                        loop_clip = clip.loop_clip
+                    }
+                }
+                if !clip_frames.is_empty() && ticks_per_frame > 0u64 {
+                    let age = if s.tick_count >= base_tick { s.tick_count - base_tick } else { 0u64 }
+                    let idx = age / ticks_per_frame
+                    let frame_idx = if loop_clip {
+                        idx % clip_frames.len()
+                    } else {
+                        std.num.min(idx, clip_frames.len() - 1u64)
+                    }
+                    sampled.frame = .Some(clip_frames[frame_idx])
+                }
+            }
+            if sampled.face_motion is .Some(fm) {
+                if ps is .Some(p_state) {
+                    if p_state.velocity is .Some(vel) {
+                        if vel.x != 0.0 {
+                            let faces_left = fm == .Left
+                            sampled.flip_x = ((vel.x < 0.0) != faces_left) || sampled.flip_x
+                        }
+                    }
+                }
+            }
+            if vo_opt is .Some(vo) {
+                if vo.frame is .Some(fr) { sampled.frame = .Some(fr) }
+                if vo.tint is .Some(tn) { sampled.tint = tn }
+                if vo.opacity is .Some(op) { sampled.opacity = op }
+                if vo.flip_x is .Some(fx) { sampled.flip_x = fx }
+                if vo.flip_y is .Some(fy) { sampled.flip_y = fy }
+            }
+            sprite_opt = .Some(move sampled)
+        }
+
+        if !selected_camera {
+            if s.registry.cameras.get_cloned(e) is .Some(cam) {
+                selected_camera = true
+                let cam_x = local_tr.x
+                let cam_y = local_tr.y
+                let cur_p = s.registry.parent_of(e)
+                while cur_p is .Some(pe) {
+                    if s.registry.transforms.get_view(pe) is .Some(ptr) {
+                        cam_x = cam_x + ptr.x
+                        cam_y = cam_y + ptr.y
+                    }
+                    cur_p = s.registry.parent_of(pe)
+                }
+                camera = game2d.types.Camera2D {
+                    x: cam_x
+                    y: cam_y
+                    width: cam.width
+                    height: cam.height
+                    zoom: cam.zoom
+                }
+            }
+        }
+
+        let anim_name: Option<str> = if ac_opt is .Some(ac) { .Some(ac.clip.clone()) } else { .None }
+        let anim_tick: Option<u64> = if ac_opt is .Some(ac) { .Some(ac.animation_tick) } else { .None }
+
+        frame_entities.push(game2d.types.FrameEntity2D {
+            id: move eid
+            parent_id
+            authored_order: order
+            transform: local_tr
+            world_transform: world_tr
+            sprite: move sprite_opt
+            animator: move anim_opt
+            tilemap: s.registry.tilemaps.get_cloned(e)
+            light2d: s.registry.lights.get_cloned(e)
+            visual_override: move vo_opt
+            animation: anim_name
+            animation_tick: anim_tick
+        })
+    }
+
+    game2d.types.Frame2D {
+        tick: s.tick_count
+        generation: s.generation_count
+        scene_id: s.scene_id.clone()
+        score: s.score_val
+        health
+        camera
+        lighting: move lighting
+        backgrounds: move backgrounds
+        entities: move frame_entities
+        hud: s.document.hud.clone()
+        events: s.events.clone()
+        audio_events: s.audio_events.clone()
+        music: s.music.clone()
+        host_requests: s.host_requests.clone()
+        query_results: s.queries.clone()
+        logs: s.logs.clone()
+        clear_color: .None
+    }
+}
+
+/// Returns an immutable `Frame2D` snapshot of the session's current committed state.
+pub fn Session.frame(s: Session) -> game2d.types.Frame2D fails { game2d.types.GameError } {
+    s.require_recoverable()?
+    s.build_frame()?
+}
+
+priv fn Session.expand_spawn_entity(
+    s: Session,
+    live_defs: [game2d.types.Entity2D],
+    spawn_entity: game2d.types.Entity2D,
+    mut pending_spawn_ids: Set<str>,
+    mut out_spawns: Vec<game2d.types.RuntimeEntity2D>,
+) -> () fails { game2d.types.GameError } {
+    let root_id = spawn_entity.id
+    if s.used_ids.contains(root_id) || pending_spawn_ids.contains(root_id) || s.registry.find_by_id(root_id).is_some() {
+        fail game2d.types.GameError.command("Spawn id already used or exists: $root_id", .Some("spawn.id"))
+    }
+    let created = game2d.document.validate_and_expand_spawn(s.document, live_defs, spawn_entity)?
+    for i in 0..created.len() {
+        let cid = created[i].id
+        if s.used_ids.contains(cid) || pending_spawn_ids.contains(cid) || s.registry.find_by_id(cid).is_some() {
+            fail game2d.types.GameError.command("Spawn id already used in this session: $cid", .Some("spawn.id"))
+        }
+        let _ = pending_spawn_ids.insert(cid.clone())
+        out_spawns.push(game2d.types.RuntimeEntity2D {
+            authored: created[i].clone()
+            spawn_tick: s.tick_count + 1u64
+            runtime_age: 0u64
+            velocity: if created[i].body2d is .Some(b) { .Some(b.velocity) } else { .None }
+        })
+    }
+}
+
+priv fn Session.apply_flush_command(
+    mut s: Session,
+    tc: TaggedCommand,
+    live_defs: [game2d.types.Entity2D],
+    mut pending_despawn_roots: Vec<str>,
+    allow_despawn: bool,
+    mut pending_spawn_ids: Set<str>,
+    mut pre_expanded_spawns: Vec<game2d.types.RuntimeEntity2D>,
+    mut next_events: Vec<game2d.types.GameEvent>,
+    mut transition: str,
+    mut physics_mutated: bool,
+    mut structure_changed: bool,
+) -> () fails { game2d.types.GameError } {
+    let src_id = tc.source_entity_id
+    match tc.command {
+        .Despawn { entity_id } => {
+            if allow_despawn {
+                pending_despawn_roots.push(entity_id.clone() ?? src_id.clone())
+            }
+        }
+        .Spawn { entity } => {
+            s.expand_spawn_entity(live_defs, entity, mut pending_spawn_ids, mut pre_expanded_spawns)?
+            structure_changed = true
+        }
+        .Score { delta } => {
+            validate_finite_bounded(delta, "command.score")?
+            s.score_val = s.score_val + delta
+        }
+        .Health { entity_id, delta } => {
+            validate_finite_bounded(delta, "command.health")?
+            let tid = entity_id ?? src_id.clone()
+            let .Some(target) = s.registry.find_by_id(tid) else {
+                fail game2d.types.GameError.command("Unknown health entity: $tid", .Some("command.health"))
+            }
+            if !s.registry.is_alive(target) {
+                fail game2d.types.GameError.command("Unknown health entity: $tid", .Some("command.health"))
+            }
+            apply_health_delta(mut s.registry, target, delta)
+        }
+        .Emit { name, data, entity_id } => {
+            next_events.push(game2d.types.GameEvent.Emit {
+                name: name.clone()
+                data: data.clone()
+                entity_id: entity_id.clone()
+            })
+        }
+        .Transition { scene_id } => {
+            if !game2d.document.scene_exists(s.document, scene_id) {
+                fail game2d.types.GameError.command("Unknown target scene: $scene_id", .Some("command.transition"))
+            }
+            transition = scene_id.clone()
+        }
+        .Query { query_id, origin, direction, max_distance, mask } => {
+            validate_vec2(origin, "command.query.origin")?
+            validate_vec2(direction, "command.query.direction")?
+            validate_finite_bounded(max_distance, "command.query.max_distance")?
+            let q = game2d.types.SpatialQuery {
+                query_id: query_id.clone()
+                owner_id: src_id.clone()
+                origin
+                direction
+                max_distance
+                mask
+            }
+            let res = s.physics.query(q)?
+            s.queries.push(move res)
+        }
+        .SetPosition { entity_id, position } => {
+            validate_vec2(position, "command.set_position")?
+            let tid = entity_id.clone() ?? src_id.clone()
+            s.physics.apply_command(game2d.types.PhysicsCommand.SetPosition { entity_id: tid, position })?
+            physics_mutated = true
+        }
+        .SetVelocity { entity_id, velocity } => {
+            validate_vec2(velocity, "command.set_velocity")?
+            let tid = entity_id.clone() ?? src_id.clone()
+            s.physics.apply_command(game2d.types.PhysicsCommand.SetVelocity { entity_id: tid, velocity })?
+            physics_mutated = true
+        }
+        .ApplyImpulse { entity_id, impulse } => {
+            validate_vec2(impulse, "command.apply_impulse")?
+            let tid = entity_id.clone() ?? src_id.clone()
+            s.physics.apply_command(game2d.types.PhysicsCommand.ApplyImpulse { entity_id: tid, impulse })?
+            physics_mutated = true
+        }
+        .PlayAnimation { entity_id, clip } => {
+            let tid = entity_id ?? src_id.clone()
+            let .Some(target) = s.registry.find_by_id(tid) else {
+                fail game2d.types.GameError.command("Unknown visual entity: $tid", .Some("command.play_animation"))
+            }
+            if !s.registry.is_alive(target) || !s.registry.sprites.contains(target) {
+                fail game2d.types.GameError.command("Unknown sprite entity: $tid", .Some("command.play_animation"))
+            }
+            let .Some(anim) = s.registry.animators.get_view(target) else {
+                fail game2d.types.GameError.command("Unknown animation clip: $clip", .Some("command.play_animation"))
+            }
+            if !anim.clips.contains(clip) {
+                fail game2d.types.GameError.command("Unknown animation clip: $clip", .Some("command.play_animation"))
+            }
+            s.registry.active_clips.insert(target, game2d.ecs.ActiveClip2D {
+                clip: clip.clone()
+                animation_tick: s.tick_count + 1u64
+            })
+        }
+        .SetVisual { entity_id, visual } => {
+            let tid = entity_id ?? src_id.clone()
+            let .Some(target) = s.registry.find_by_id(tid) else {
+                fail game2d.types.GameError.command("Unknown visual entity: $tid", .Some("command.set_visual"))
+            }
+            if !s.registry.is_alive(target) || !s.registry.sprites.contains(target) {
+                fail game2d.types.GameError.command("Unknown sprite entity: $tid", .Some("command.set_visual"))
+            }
+            let existing = s.registry.visual_overrides.get_cloned(target) ?? game2d.types.VisualOverride2D {}
+            s.registry.visual_overrides.insert(target, merge_visual_override(existing, visual))
+        }
+        .PlayAudio { id, entity_id: _, asset_id, bus, volume, loop_audio, music, position } => {
+            if !std.f32.is_finite(volume) || volume < 0.0f32 {
+                fail game2d.types.GameError.command("Invalid audio volume", .Some("command.play_audio"))
+            }
+            let resolved_id = if id.is_empty() {
+                "${s.tick_count + 1u64}:${s.audio_events.len()}"
+            } else {
+                id.clone()
+            }
+            let resolved_bus = if bus.is_empty() { "sfx" } else { bus.clone() }
+            let ev = game2d.types.AudioEvent {
+                generation: s.generation_count
+                tick: s.tick_count + 1u64
+                id: resolved_id.clone()
+                kind: .Play
+                asset_id: asset_id.clone()
+                voice_id: ""
+                bus: resolved_bus.clone()
+                volume
+                loop_audio
+                music
+                position
+                start_tick: if music { .Some(s.tick_count + 1u64) } else { .None }
+            }
+            if music {
+                remove_music_by_id(mut s.music, resolved_id)
+                if s.music.len() >= MAX_CONTINUING_MUSIC {
+                    fail game2d.types.GameError.resource_limit("Continuing music limit exceeded")
+                }
+                s.music.push(game2d.types.VoiceState {
+                    id: resolved_id
+                    asset_id: asset_id.clone()
+                    bus: resolved_bus
+                    volume
+                    loop_audio
+                    music: true
+                    start_tick: s.tick_count + 1u64
+                    frame: 0.0
+                    position
+                })
+            }
+            s.audio_events.push(move ev)
+        }
+        .StopAudio { voice_id } => {
+            let ev = game2d.types.AudioEvent {
+                generation: s.generation_count
+                tick: s.tick_count + 1u64
+                id: "${s.tick_count + 1u64}:${s.audio_events.len()}"
+                kind: .Stop
+                asset_id: ""
+                voice_id: voice_id.clone()
+                bus: "sfx"
+                volume: 1.0f32
+                loop_audio: false
+                music: false
+                position: .None
+                start_tick: .None
+            }
+            remove_music_by_id(mut s.music, voice_id)
+            s.audio_events.push(move ev)
+        }
+        .Save { scope, slot, data } => {
+            if s.host_requests.len() >= MAX_SAVE_REQUESTS_PER_TICK {
+                fail game2d.types.GameError.resource_limit("At most four save requests per tick")
+            }
+            validate_save_slot(scope, slot)?
+            validate_save_data(data)?
+            s.host_requests.push(game2d.types.SaveRequest.Save {
+                scope
+                slot: slot.clone()
+                data: data.clone()
+                generation: s.generation_count
+                tick: s.tick_count + 1u64
+                sequence: s.host_requests.len()
+            })
+        }
+        .Load { scope, slot } => {
+            if s.host_requests.len() >= MAX_SAVE_REQUESTS_PER_TICK {
+                fail game2d.types.GameError.resource_limit("At most four save requests per tick")
+            }
+            validate_save_slot(scope, slot)?
+            s.host_requests.push(game2d.types.SaveRequest.Load {
+                scope
+                slot: slot.clone()
+                generation: s.generation_count
+                tick: s.tick_count + 1u64
+                sequence: s.host_requests.len()
+            })
+        }
+        .Move { .. } => {
+            fail game2d.types.GameError.command("Move command is only valid in main fixed update phase", .Some("command.move"))
+        }
+        .SetTimer { .. } => ()
+        .CancelTimer { .. } => ()
+        .Log { .. } => ()
+    }
+}
+
+priv fn Session.step_inner(
+    mut s: Session,
+    input: game2d.types.TickInput,
+    mut has_full_cp: bool,
+    mut full_cp: Option<InternalCheckpoint>,
+    mut committed_pre_physics: bool,
+    saved_rng: u32,
+    saved_behaviors: Map<str, BehaviorInstanceRuntime>,
+    saved_logs: Vec<game2d.types.LogEntry>,
+    saved_audio_events: Vec<game2d.types.AudioEvent>,
+    saved_host_requests: Vec<game2d.types.SaveRequest>,
+    saved_music: Vec<game2d.types.VoiceState>,
+) -> game2d.types.Frame2D needs { BehaviorHost, GameAssets } fails { game2d.types.GameError } {
+    // Phase 2: Build default movement intents & run typed behaviors.
+    let intents: Map<str, game2d.types.MovementIntent> = Map.new()
+    let jump_edge = input.jump && !s.previous_input.jump
+    let valid_entities = s.registry.valid_sorted_entities()
+    if input.move_vec is .Some(mv) {
+        for i in 0..valid_entities.len() {
+            let e = valid_entities[i]
+            if s.registry.bodies.contains(e) {
+                if s.registry.id_of(e) is .Some(eid) {
+                    intents.insert(eid, game2d.types.MovementIntent { move_vec: mv, jump: jump_edge })
+                }
+            }
+        }
+    }
+
+    let commands: Vec<TaggedCommand> = []
+    let total_commands: u64 = 0u64
+    let destroyed_this_tick: Set<str> = Set.new()
+    let leaving_scene = false
+
+    s.logs = []
+
+    // Check if any live entity has attached behaviors.
+    let scripted_entities: Vec<game2d.ecs.EntityId> = []
+    for i in 0..valid_entities.len() {
+        let e = valid_entities[i]
+        if s.registry.authored_extras.get_view(e) is .Some(ex) {
+            if !ex.behaviors.is_empty() {
+                scripted_entities.push(e)
+            }
+        }
+    }
+
+    if !scripted_entities.is_empty() {
+        let world_view = WorldView.from_entities(materialize_all_entities(s.registry, false))
+
+        // Index incoming contacts (dropping any contact referencing a non-valid entity).
+        let contact_index: Map<str, Vec<game2d.types.ContactEvent>> = Map.new()
+        for i in 0..s.events.len() {
+            if s.events[i] is .Contact { event: ce } {
+                let a_ok = if s.registry.find_by_id(ce.a) is .Some(ea) { s.registry.is_valid(ea) } else { false }
+                let b_ok = if s.registry.find_by_id(ce.b) is .Some(eb) { s.registry.is_valid(eb) } else { false }
+                if a_ok && b_ok {
+                    let list_a = contact_index.lookup(ce.a) ?? []
+                    list_a.push(ce.clone())
+                    contact_index.insert(ce.a.clone(), move list_a)
+                    if ce.b != ce.a {
+                        let list_b = contact_index.lookup(ce.b) ?? []
+                        list_b.push(ce.clone())
+                        contact_index.insert(ce.b.clone(), move list_b)
+                    }
+                }
+            }
+        }
+
+        for ei in 0..scripted_entities.len() {
+            let entity = scripted_entities[ei]
+            let .Some(eid) = s.registry.id_of(entity) else { continue }
+            let .Some(extras) = s.registry.authored_extras.get_cloned(entity) else { continue }
+            let bindings = sorted_bindings(extras.behaviors.view_of())
+
+            for bi in 0..bindings.len() {
+                let binding = bindings[bi]
+                let hooks = BehaviorHost.hooks(binding.behavior_id)
+                let key = behavior_key(eid, binding.id)
+                let inst = s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}
+                let was_started = inst.started
+                if !was_started {
+                    inst.started = true
+                    s.behavior_states.insert(key.clone(), move inst)
+                }
+
+                // 2a. on_start & on_scene_enter on first tick for this behavior instance.
+                if !was_started {
+                    if hooks.on_start {
+                        let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                        let ctx = s.make_behavior_context(eid, binding, input, world_view)
+                        let out = BehaviorHost.on_start(ctx, cur_state)?
+                        s.consume_behavior_output(eid, binding, move out, mut commands, mut total_commands)?
+                    }
+                    if hooks.on_scene_enter {
+                        let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                        let ctx = s.make_behavior_context(eid, binding, input, world_view)
+                        let out = BehaviorHost.on_scene_enter(ctx, cur_state)?
+                        s.consume_behavior_output(eid, binding, move out, mut commands, mut total_commands)?
+                    }
+                }
+
+                // 2b. on_contact for incoming contacts involving this entity.
+                if hooks.on_contact {
+                    if contact_index.lookup(eid) is .Some(c_list) {
+                        for ci in 0..c_list.len() {
+                            let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                            let ctx = s.make_behavior_context(eid, binding, input, world_view)
+                            let out = BehaviorHost.on_contact(ctx, c_list[ci], cur_state)?
+                            s.consume_behavior_output(eid, binding, move out, mut commands, mut total_commands)?
+                        }
+                    }
+                }
+
+                // 2c. on_event for matching events (Emit/Collected/SceneEnter).
+                if hooks.on_event {
+                    for evi in 0..s.events.len() {
+                        let ev = s.events[evi]
+                        let deliver = match ev {
+                            .Contact { .. } => false
+                            .Emit { entity_id: target_opt, .. } => {
+                                if target_opt is .Some(tid) { tid == eid } else { true }
+                            }
+                            .Collected { entity_id: tid } => tid == eid
+                            .SceneEnter { .. } => true
+                        }
+                        if deliver {
+                            let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                            let ctx = s.make_behavior_context(eid, binding, input, world_view)
+                            let out = BehaviorHost.on_event(ctx, ev, cur_state)?
+                            s.consume_behavior_output(eid, binding, move out, mut commands, mut total_commands)?
+                        }
+                    }
+                }
+
+                // 2d. Due timers (deterministic order: sorted by `at`, then `name`).
+                let cur_inst = s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}
+                let due_timers: Vec<game2d.types.TimerEntry> = []
+                let remaining_timers: Vec<game2d.types.TimerEntry> = []
+                for ti in 0..cur_inst.timers.len() {
+                    let tm = cur_inst.timers[ti]
+                    if tm.at <= s.tick_count {
+                        due_timers.push(tm.clone())
+                        if tm.every is .Some(interval) {
+                            remaining_timers.push(game2d.types.TimerEntry {
+                                name: tm.name.clone()
+                                at: s.tick_count + interval
+                                every: .Some(interval)
+                            })
+                        }
+                    } else {
+                        remaining_timers.push(tm.clone())
+                    }
+                }
+                if !due_timers.is_empty() {
+                    cur_inst.timers = move remaining_timers
+                    s.behavior_states.insert(key.clone(), move cur_inst)
+                    due_timers.sort_by { a, b =>
+                        let c = a.at.cmp(b.at)
+                        if c != .Equal { c } else { a.name.cmp(b.name) }
+                    }
+                    if hooks.on_timer {
+                        for di in 0..due_timers.len() {
+                            let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                            let ctx = s.make_behavior_context(eid, binding, input, world_view)
+                            let out = BehaviorHost.on_timer(ctx, due_timers[di].name, cur_state)?
+                            s.consume_behavior_output(eid, binding, move out, mut commands, mut total_commands)?
+                        }
+                    }
+                }
+
+                // 2e. on_fixed_update.
+                if hooks.on_fixed_update {
+                    let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                    let ctx = s.make_behavior_context(eid, binding, input, world_view)
+                    let out = BehaviorHost.on_fixed_update(ctx, cur_state)?
+                    s.consume_behavior_output(eid, binding, move out, mut commands, mut total_commands)?
+                }
+            }
+        }
+
+        // Check if any command requested a scene Transition; if so, invoke outgoing on_destroy.
+        for ci in 0..commands.len() {
+            if commands[ci].command is .Transition { .. } {
+                leaving_scene = true
+                break
+            }
+        }
+        if leaving_scene {
+            let roots: Vec<game2d.ecs.EntityId> = []
+            for i in 0..valid_entities.len() {
+                let e = valid_entities[i]
+                if s.registry.id_of(e) is .Some(eid) {
+                    let _ = destroyed_this_tick.insert(eid)
+                }
+                if s.registry.parent_of(e).is_none() {
+                    roots.push(e)
+                }
+            }
+            let outgoing_order = s.registry.collect_subtree_destroy_order(roots.view_of())
+            for oi in 0..outgoing_order.len() {
+                let entity = outgoing_order[oi]
+                let .Some(eid) = s.registry.id_of(entity) else { continue }
+                let .Some(extras) = s.registry.authored_extras.get_cloned(entity) else { continue }
+                let bindings = sorted_bindings(extras.behaviors.view_of())
+                for bi in 0..bindings.len() {
+                    let binding = bindings[bi]
+                    let hooks = BehaviorHost.hooks(binding.behavior_id)
+                    if !hooks.on_destroy { continue }
+                    let key = behavior_key(eid, binding.id)
+                    let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                    let ctx = s.make_behavior_context(eid, binding, input, world_view)
+                    let out = BehaviorHost.on_destroy(ctx, cur_state)?
+                    s.consume_behavior_output(eid, binding, move out, mut commands, mut total_commands)?
+                }
+            }
+        }
+    }
+
+    // Phase 3: Command Validation & Staging (zero committed world mutation before validation succeeds).
+    let pending_spawns: Vec<game2d.types.Entity2D> = []
+    let pending_despawn_roots: Vec<str> = []
+    let new_queries: Vec<game2d.types.SpatialQuery> = []
+    let next_events: Vec<game2d.types.GameEvent> = []
+    let staged_audio_events: Vec<game2d.types.AudioEvent> = []
+    let staged_host_requests: Vec<game2d.types.SaveRequest> = []
+    let staged_physics_cmds: Vec<game2d.types.PhysicsCommand> = []
+    let staged_entity_muts: Vec<StagedEntityMutation> = []
+    let staged_music = s.music.clone()
+    let music_modified = false
+    let staged_score_delta = 0.0
+    let transition = ""
+
+    for ci in 0..commands.len() {
+        let tc = commands[ci]
+        let src_id = tc.source_entity_id
+        match tc.command {
+            .Save { scope, slot, data } => {
+                if staged_host_requests.len() >= MAX_SAVE_REQUESTS_PER_TICK {
+                    fail game2d.types.GameError.resource_limit("At most four save requests per tick")
+                }
+                validate_save_slot(scope, slot)?
+                validate_save_data(data)?
+                staged_host_requests.push(game2d.types.SaveRequest.Save {
+                    scope
+                    slot: slot.clone()
+                    data: data.clone()
+                    generation: s.generation_count
+                    tick: s.tick_count + 1u64
+                    sequence: staged_host_requests.len()
+                })
+            }
+            .Load { scope, slot } => {
+                if staged_host_requests.len() >= MAX_SAVE_REQUESTS_PER_TICK {
+                    fail game2d.types.GameError.resource_limit("At most four save requests per tick")
+                }
+                validate_save_slot(scope, slot)?
+                staged_host_requests.push(game2d.types.SaveRequest.Load {
+                    scope
+                    slot: slot.clone()
+                    generation: s.generation_count
+                    tick: s.tick_count + 1u64
+                    sequence: staged_host_requests.len()
+                })
+            }
+            .Move { entity_id, delta, jump } => {
+                validate_vec2(delta, "command.move")?
+                let tid = entity_id.clone() ?? src_id.clone()
+                let .Some(target) = s.registry.find_by_id(tid) else {
+                    fail game2d.types.GameError.command("Movement target does not exist: $tid", .Some("command.move"))
+                }
+                if !s.registry.is_valid(target) || !s.registry.bodies.contains(target) {
+                    fail game2d.types.GameError.command("Movement target has no 2D body: $tid", .Some("command.move"))
+                }
+                intents.insert(tid, game2d.types.MovementIntent { move_vec: delta, jump })
+            }
+            .SetPosition { entity_id, position } => {
+                validate_vec2(position, "command.set_position")?
+                let tid = entity_id.clone() ?? src_id.clone()
+                let .Some(target) = s.registry.find_by_id(tid) else {
+                    fail game2d.types.GameError.command("Unknown 2D entity: $tid", .Some("command.set_position"))
+                }
+                if !s.registry.is_valid(target) {
+                    fail game2d.types.GameError.command("Unknown 2D entity: $tid", .Some("command.set_position"))
+                }
+                staged_physics_cmds.push(game2d.types.PhysicsCommand.SetPosition { entity_id: tid, position })
+            }
+            .SetVelocity { entity_id, velocity } => {
+                validate_vec2(velocity, "command.set_velocity")?
+                let tid = entity_id.clone() ?? src_id.clone()
+                let .Some(target) = s.registry.find_by_id(tid) else {
+                    fail game2d.types.GameError.command("Unknown 2D entity: $tid", .Some("command.set_velocity"))
+                }
+                if !s.registry.is_valid(target) || !s.registry.bodies.contains(target) {
+                    fail game2d.types.GameError.command("2D velocity requires a body: $tid", .Some("command.set_velocity"))
+                }
+                staged_physics_cmds.push(game2d.types.PhysicsCommand.SetVelocity { entity_id: tid, velocity })
+            }
+            .ApplyImpulse { entity_id, impulse } => {
+                validate_vec2(impulse, "command.apply_impulse")?
+                let tid = entity_id.clone() ?? src_id.clone()
+                let .Some(target) = s.registry.find_by_id(tid) else {
+                    fail game2d.types.GameError.command("Unknown 2D entity: $tid", .Some("command.apply_impulse"))
+                }
+                if !s.registry.is_valid(target) || !s.registry.bodies.contains(target) {
+                    fail game2d.types.GameError.command("2D impulse requires a body: $tid", .Some("command.apply_impulse"))
+                }
+                staged_physics_cmds.push(game2d.types.PhysicsCommand.ApplyImpulse { entity_id: tid, impulse })
+            }
+            .PlayAnimation { entity_id, clip } => {
+                let tid = entity_id ?? src_id.clone()
+                let .Some(target) = s.registry.find_by_id(tid) else {
+                    fail game2d.types.GameError.command("Unknown visual entity: $tid", .Some("command.play_animation"))
+                }
+                if !s.registry.is_valid(target) || !s.registry.sprites.contains(target) {
+                    fail game2d.types.GameError.command("Unknown sprite entity: $tid", .Some("command.play_animation"))
+                }
+                let .Some(anim) = s.registry.animators.get_view(target) else {
+                    fail game2d.types.GameError.command("Unknown animation clip: $clip", .Some("command.play_animation"))
+                }
+                if !anim.clips.contains(clip) {
+                    fail game2d.types.GameError.command("Unknown animation clip: $clip", .Some("command.play_animation"))
+                }
+                staged_entity_muts.push(StagedEntityMutation.PlayAnimation {
+                    entity: target
+                    clip: clip.clone()
+                    tick: s.tick_count + 1u64
+                })
+            }
+            .SetVisual { entity_id, visual } => {
+                let tid = entity_id ?? src_id.clone()
+                let .Some(target) = s.registry.find_by_id(tid) else {
+                    fail game2d.types.GameError.command("Unknown visual entity: $tid", .Some("command.set_visual"))
+                }
+                if !s.registry.is_valid(target) || !s.registry.sprites.contains(target) {
+                    fail game2d.types.GameError.command("Unknown sprite entity: $tid", .Some("command.set_visual"))
+                }
+                staged_entity_muts.push(StagedEntityMutation.SetVisual { entity: target, patch: visual.clone() })
+            }
+            .Spawn { entity } => {
+                pending_spawns.push(entity.clone())
+            }
+            .Despawn { entity_id } => {
+                pending_despawn_roots.push(entity_id.clone() ?? src_id.clone())
+            }
+            .Score { delta } => {
+                validate_finite_bounded(delta, "command.score")?
+                staged_score_delta = staged_score_delta + delta
+            }
+            .Health { entity_id, delta } => {
+                validate_finite_bounded(delta, "command.health")?
+                let tid = entity_id ?? src_id.clone()
+                let .Some(target) = s.registry.find_by_id(tid) else {
+                    fail game2d.types.GameError.command("Unknown health entity: $tid", .Some("command.health"))
+                }
+                if !s.registry.is_valid(target) {
+                    fail game2d.types.GameError.command("Unknown health entity: $tid", .Some("command.health"))
+                }
+                staged_entity_muts.push(StagedEntityMutation.Health { entity: target, delta })
+            }
+            .Emit { name, data, entity_id } => {
+                next_events.push(game2d.types.GameEvent.Emit {
+                    name: name.clone()
+                    data: data.clone()
+                    entity_id: entity_id.clone()
+                })
+            }
+            .Transition { scene_id } => {
+                transition = scene_id.clone()
+            }
+            .Query { query_id, origin, direction, max_distance, mask } => {
+                validate_vec2(origin, "command.query.origin")?
+                validate_vec2(direction, "command.query.direction")?
+                validate_finite_bounded(max_distance, "command.query.max_distance")?
+                new_queries.push(game2d.types.SpatialQuery {
+                    query_id: query_id.clone()
+                    owner_id: src_id.clone()
+                    origin
+                    direction
+                    max_distance
+                    mask
+                })
+            }
+            .PlayAudio { id, entity_id: _, asset_id, bus, volume, loop_audio, music, position } => {
+                if !std.f32.is_finite(volume) || volume < 0.0f32 {
+                    fail game2d.types.GameError.command("Invalid audio volume", .Some("command.play_audio"))
+                }
+                let resolved_id = if id.is_empty() {
+                    "${s.tick_count + 1u64}:${staged_audio_events.len()}"
+                } else {
+                    id.clone()
+                }
+                let resolved_bus = if bus.is_empty() { "sfx" } else { bus.clone() }
+                let ev = game2d.types.AudioEvent {
+                    generation: s.generation_count
+                    tick: s.tick_count + 1u64
+                    id: resolved_id.clone()
+                    kind: .Play
+                    asset_id: asset_id.clone()
+                    voice_id: ""
+                    bus: resolved_bus.clone()
+                    volume
+                    loop_audio
+                    music
+                    position
+                    start_tick: if music { .Some(s.tick_count + 1u64) } else { .None }
+                }
+                if music {
+                    remove_music_by_id(mut staged_music, resolved_id)
+                    if staged_music.len() >= MAX_CONTINUING_MUSIC {
+                        fail game2d.types.GameError.resource_limit("Continuing music limit exceeded")
+                    }
+                    staged_music.push(game2d.types.VoiceState {
+                        id: resolved_id
+                        asset_id: asset_id.clone()
+                        bus: resolved_bus
+                        volume
+                        loop_audio
+                        music: true
+                        start_tick: s.tick_count + 1u64
+                        frame: 0.0
+                        position
+                    })
+                    music_modified = true
+                }
+                staged_audio_events.push(move ev)
+            }
+            .StopAudio { voice_id } => {
+                staged_audio_events.push(game2d.types.AudioEvent {
+                    generation: s.generation_count
+                    tick: s.tick_count + 1u64
+                    id: "${s.tick_count + 1u64}:${staged_audio_events.len()}"
+                    kind: .Stop
+                    asset_id: ""
+                    voice_id: voice_id.clone()
+                    bus: "sfx"
+                    volume: 1.0f32
+                    loop_audio: false
+                    music: false
+                    position: .None
+                    start_tick: .None
+                })
+                remove_music_by_id(mut staged_music, voice_id)
+                music_modified = true
+            }
+            .SetTimer { .. } => ()
+            .CancelTimer { .. } => ()
+            .Log { .. } => ()
+        }
+    }
+
+    // Validate transition target and pre-expand spawns BEFORE mutating committed state.
+    if !transition.is_empty() {
+        if !game2d.document.scene_exists(s.document, transition) {
+            fail game2d.types.GameError.command("Unknown target scene: $transition", .Some("command.transition"))
+        }
+    }
+
+    let pre_expanded_spawns: Vec<game2d.types.RuntimeEntity2D> = []
+    let pending_spawn_ids: Set<str> = Set.new()
+    if !pending_spawns.is_empty() {
+        let live_defs = materialize_live_entity_defs(s.registry)
+        for i in 0..pending_spawns.len() {
+            s.expand_spawn_entity(
+                live_defs.view_of(),
+                pending_spawns[i],
+                mut pending_spawn_ids,
+                mut pre_expanded_spawns,
+            )?
+        }
+    }
+
+    // Determine whether post-validation phases can throw (lazy atomic rollback checkpoint).
+    let will_run_late_update = false
+    if !leaving_scene {
+        for i in 0..scripted_entities.len() {
+            let e = scripted_entities[i]
+            if s.registry.authored_extras.get_view(e) is .Some(ex) {
+                for bi in 0..ex.behaviors.len() {
+                    if BehaviorHost.hooks(ex.behaviors[bi].behavior_id).on_late_update {
+                        will_run_late_update = true
+                        break
+                    }
+                }
+            }
+            if will_run_late_update { break }
+        }
+    }
+
+    let might_despawn = !pending_despawn_roots.is_empty()
+    if !might_despawn {
+        for i in 0..valid_entities.len() {
+            let e = valid_entities[i]
+            if s.registry.gameplays.get_view(e) is .Some(gp) {
+                if gp.collectible {
+                    might_despawn = true
+                    break
+                }
+                if gp.lifetime_ticks is .Some(lt) {
+                    let meta = s.registry.lifecycles.get_cloned(e) ?? game2d.ecs.LifecycleMeta {}
+                    if meta.runtime_age + 1u64 >= lt {
+                        might_despawn = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    let needs_full_checkpoint = !transition.is_empty()
+        || !staged_physics_cmds.is_empty()
+        || might_despawn
+        || will_run_late_update
+        || !pre_expanded_spawns.is_empty()
+        || !new_queries.is_empty()
+        || !staged_audio_events.is_empty()
+        || !staged_host_requests.is_empty()
+        || music_modified
+        || staged_score_delta != 0.0
+        || !staged_entity_muts.is_empty()
+
+    if needs_full_checkpoint {
+        let cp = s.capture_internal_checkpoint()?
+        // Checkpoint must preserve pre-Phase-2 RNG, behavior states, logs, outputs!
+        cp.rng_state = saved_rng
+        cp.behavior_states = saved_behaviors.clone()
+        cp.logs = saved_logs.clone()
+        cp.audio_events = saved_audio_events.clone()
+        cp.host_requests = saved_host_requests.clone()
+        cp.music = saved_music.clone()
+        full_cp = .Some(move cp)
+        has_full_cp = true
+    }
+
+    // Phase 4: Commit staged non-physics edits, apply physics commands, and step World2D.
+    // When running without a full checkpoint, step on a cloned World2D first so any
+    // physics bound/contact failure leaves committed state untouched for lightweight rollback.
+    let spatial_states: Vec<game2d.types.SpatialEntityState2D> = if !has_full_cp {
+        let candidate_phys = s.physics.clone_world()
+        candidate_phys.step(intents)?
+        let sp = candidate_phys.entities()?
+        committed_pre_physics = true
+        s.host_requests = move staged_host_requests
+        s.audio_events = move staged_audio_events
+        s.physics = move candidate_phys
+        move sp
+    } else {
+        committed_pre_physics = true
+        s.host_requests = move staged_host_requests
+        s.audio_events = move staged_audio_events
+        if music_modified {
+            s.music = move staged_music
+        }
+        s.score_val = s.score_val + staged_score_delta
+
+        for mi in 0..staged_entity_muts.len() {
+            match staged_entity_muts[mi] {
+                .PlayAnimation { entity, clip, tick } => {
+                    s.registry.active_clips.insert(entity, game2d.ecs.ActiveClip2D {
+                        clip: clip.clone()
+                        animation_tick: tick
+                    })
+                }
+                .SetVisual { entity, patch } => {
+                    let existing = s.registry.visual_overrides.get_cloned(entity) ?? game2d.types.VisualOverride2D {}
+                    s.registry.visual_overrides.insert(entity, merge_visual_override(existing, patch))
+                }
+                .Health { entity, delta } => {
+                    apply_health_delta(mut s.registry, entity, delta)
+                }
+            }
+        }
+
+        for pi in 0..staged_physics_cmds.len() {
+            s.physics.apply_command(staged_physics_cmds[pi])?
+        }
+
+        s.physics.step(intents)?
+        s.physics.entities()?
+    }
+    s.registry.apply_spatial_states(spatial_states.view_of())
+
+    // Contacts (already Enter/Stay/Exit classified by World2D.step).
+    let classified_contacts = s.physics.contacts()
+    let active_contacts = s.physics.active_contacts()
+    let touching_entities: Set<str> = Set.new()
+    for i in 0..active_contacts.len() {
+        let _ = touching_entities.insert(active_contacts[i].a.clone())
+        let _ = touching_entities.insert(active_contacts[i].b.clone())
+    }
+    for i in 0..classified_contacts.len() {
+        next_events.push(game2d.types.GameEvent.Contact { event: classified_contacts[i].clone() })
+    }
+    s.contacts = move active_contacts
+
+    // Execute staged spatial queries.
+    s.queries = []
+    for qi in 0..new_queries.len() {
+        let qres = s.physics.query(new_queries[qi])?
+        s.queries.push(move qres)
+    }
+
+    if s.registry.pools_dirty() {
+        s.registry.sync_pool_order()
+    }
+
+    // Gameplay lifetime_ticks and collectible triggers.
+    let post_phys_valid = s.registry.valid_sorted_entities()
+    for i in 0..post_phys_valid.len() {
+        let e = post_phys_valid[i]
+        let .Some(eid) = s.registry.id_of(e) else { continue }
+        if s.registry.gameplays.get_cloned(e) is .Some(gp) {
+            if gp.lifetime_ticks is .Some(lt) {
+                let meta = s.registry.lifecycles.get_cloned(e) ?? game2d.ecs.LifecycleMeta {}
+                let next_age = meta.runtime_age + 1u64
+                s.registry.lifecycles.insert(e, game2d.ecs.LifecycleMeta {
+                    spawn_tick: meta.spawn_tick
+                    runtime_age: next_age
+                    transform_written: meta.transform_written
+                })
+                if next_age >= lt {
+                    pending_despawn_roots.push(eid.clone())
+                }
+            }
+            if gp.collectible && touching_entities.contains(eid) {
+                s.score_val = s.score_val + gp.score_value
+                pending_despawn_roots.push(eid.clone())
+                next_events.push(game2d.types.GameEvent.Collected { entity_id: eid })
+            }
+        }
+    }
+
+    let structure_changed = !pre_expanded_spawns.is_empty()
+
+    // Phase 6: Post-physics on_late_update (skipped with zero overhead when unused).
+    if will_run_late_update {
+        let late_world = WorldView.from_entities(materialize_all_entities(s.registry, false))
+        let late_defs = materialize_live_entity_defs(s.registry)
+        let late_commands: Vec<TaggedCommand> = []
+        let late_entities = s.registry.valid_sorted_entities()
+        for ei in 0..late_entities.len() {
+            let entity = late_entities[ei]
+            let .Some(eid) = s.registry.id_of(entity) else { continue }
+            let .Some(extras) = s.registry.authored_extras.get_cloned(entity) else { continue }
+            let bindings = sorted_bindings(extras.behaviors.view_of())
+            for bi in 0..bindings.len() {
+                let binding = bindings[bi]
+                if !BehaviorHost.hooks(binding.behavior_id).on_late_update { continue }
+                let key = behavior_key(eid, binding.id)
+                let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                let ctx = s.make_behavior_context(eid, binding, input, late_world)
+                let out = BehaviorHost.on_late_update(ctx, cur_state)?
+                s.consume_behavior_output(eid, binding, move out, mut late_commands, mut total_commands)?
+            }
+        }
+        let late_phys_mutated = false
+        for lci in 0..late_commands.len() {
+            s.apply_flush_command(
+                late_commands[lci],
+                late_defs.view_of(),
+                mut pending_despawn_roots,
+                true,
+                mut pending_spawn_ids,
+                mut pre_expanded_spawns,
+                mut next_events,
+                mut transition,
+                mut late_phys_mutated,
+                mut structure_changed,
+            )?
+        }
+        if late_phys_mutated {
+            let updated_spatial = s.physics.entities()?
+            s.registry.apply_spatial_states(updated_spatial.view_of())
+        }
+    }
+
+    // Phase 7: Bounded Two-Phase Cascade Destruction (<= 16 rounds) + Spawn Reconciliation.
+    for ri in 0..pending_despawn_roots.len() {
+        let _ = s.registry.mark_pending_destroy_by_id(pending_despawn_roots[ri])
+    }
+    pending_despawn_roots = []
+
+    let flush_round: u64 = 0u64
+    while s.registry.has_pending_destroys() {
+        if flush_round >= game2d.types.MAX_FLUSH_ROUNDS {
+            fail game2d.types.GameError.resource_limit("Structural flush exceeded 16 rounds")
+        }
+        flush_round = flush_round + 1u64
+
+        let to_destroy = s.registry.collect_cascade_destroy_order()
+        if to_destroy.is_empty() {
+            break
+        }
+
+        // Check whether any doomed entity in this round has an eligible on_destroy hook.
+        let round_has_destroy_hooks = false
+        for di in 0..to_destroy.len() {
+            let entity = to_destroy[di]
+            let .Some(eid) = s.registry.id_of(entity) else { continue }
+            if destroyed_this_tick.contains(eid) { continue }
+            if s.registry.authored_extras.get_view(entity) is .Some(ex) {
+                for bi in 0..ex.behaviors.len() {
+                    if BehaviorHost.hooks(ex.behaviors[bi].behavior_id).on_destroy {
+                        round_has_destroy_hooks = true
+                        break
+                    }
+                }
+            }
+            if round_has_destroy_hooks { break }
+        }
+
+        // Phase 1: invoke on_destroy children-before-parents with intact hierarchy!
+        if round_has_destroy_hooks {
+            let flush_world = WorldView.from_entities(materialize_all_entities(s.registry, true))
+            let flush_defs = materialize_live_entity_defs(s.registry)
+            let flush_commands: Vec<TaggedCommand> = []
+            for di in 0..to_destroy.len() {
+                let entity = to_destroy[di]
+                if !s.registry.is_alive(entity) { continue }
+                let .Some(eid) = s.registry.id_of(entity) else { continue }
+                if destroyed_this_tick.contains(eid) { continue }
+                let .Some(extras) = s.registry.authored_extras.get_cloned(entity) else { continue }
+                let bindings = sorted_bindings(extras.behaviors.view_of())
+                for bi in 0..bindings.len() {
+                    let binding = bindings[bi]
+                    if !BehaviorHost.hooks(binding.behavior_id).on_destroy { continue }
+                    let key = behavior_key(eid, binding.id)
+                    let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                    let ctx = s.make_behavior_context(eid, binding, input, flush_world)
+                    let out = BehaviorHost.on_destroy(ctx, cur_state)?
+                    s.consume_behavior_output(eid, binding, move out, mut flush_commands, mut total_commands)?
+                }
+            }
+            let flush_phys_mutated = false
+            for fci in 0..flush_commands.len() {
+                s.apply_flush_command(
+                    flush_commands[fci],
+                    flush_defs.view_of(),
+                    mut pending_despawn_roots,
+                    true,
+                    mut pending_spawn_ids,
+                    mut pre_expanded_spawns,
+                    mut next_events,
+                    mut transition,
+                    mut flush_phys_mutated,
+                    mut structure_changed,
+                )?
+            }
+            if flush_phys_mutated {
+                let updated_spatial = s.physics.entities()?
+                s.registry.apply_spatial_states(updated_spatial.view_of())
+            }
+        }
+
+        // Phase 2: record destroyed IDs, release behavior state, remove children before parents.
+        for di in 0..to_destroy.len() {
+            let entity = to_destroy[di]
+            if s.registry.id_of(entity) is .Some(eid) {
+                let _ = destroyed_this_tick.insert(eid)
+            }
+            s.erase_behavior_states_for_entity(entity)
+        }
+        s.registry.flush_destroyed_phase2(to_destroy.view_of())
+
+        for ri in 0..pending_despawn_roots.len() {
+            let _ = s.registry.mark_pending_destroy_by_id(pending_despawn_roots[ri])
+        }
+        pending_despawn_roots = []
+        structure_changed = true
+    }
+
+    if structure_changed {
+        for si in 0..pre_expanded_spawns.len() {
+            if pre_expanded_spawns[si].authored.parent_id is .Some(pid) {
+                if !pid.is_empty() {
+                    if destroyed_this_tick.contains(pid) {
+                        fail game2d.types.GameError.command("Spawned entity parent was despawned: $pid", .Some("spawn.parent_id"))
+                    }
+                    let parent_live = s.registry.find_by_id(pid).is_some()
+                    let parent_in_batch = pending_spawn_ids.contains(pid)
+                    if !parent_live && !parent_in_batch {
+                        fail game2d.types.GameError.command("Spawned entity parent is missing: $pid", .Some("spawn.parent_id"))
+                    }
+                }
+            }
+        }
+        if !pre_expanded_spawns.is_empty() {
+            insert_entities_into_registry(mut s.registry, pre_expanded_spawns.view_of(), s.authored_order_seed)?
+            for si in 0..pre_expanded_spawns.len() {
+                let _ = s.used_ids.insert(pre_expanded_spawns[si].authored.id.clone())
+            }
+        }
+        if s.registry.pools_dirty() {
+            s.registry.sync_pool_order()
+        }
+        s.physics.reconcile_from_registry(s.registry)?
+    } else if s.registry.pools_dirty() {
+        s.registry.sync_pool_order()
+    }
+
+    // Phase 8: Deterministic 48 kHz Audio Mix (exact 800 stereo frames per 60 Hz tick).
+    for ai in 0..s.audio_events.len() {
+        let ev = s.audio_events[ai]
+        if ev.kind == .Play {
+            if !ev.asset_id.is_empty() && !s.mixer.has_clip(ev.asset_id) {
+                if GameAssets.audio_clip(ev.asset_id) is .Some(clip) {
+                    s.mixer.register_clip(ev.asset_id, move clip)?
+                }
+            }
+            if s.mixer.has_clip(ev.asset_id) {
+                let _ = s.mixer.consume(ev)?
+            }
+        } else {
+            let _ = s.mixer.consume(ev)?
+        }
+    }
+    s.last_pcm = s.mixer.mix_tick()?
+    let mixer_music = s.mixer.music_state()
+    for mi in 0..mixer_music.len() {
+        let mv = mixer_music[mi]
+        for smi in 0..s.music.len() {
+            if s.music[smi].id == mv.id {
+                s.music[smi] = mv.clone()
+            }
+        }
+    }
+
+    // Phase 9: Scene Transition & Frame Output.
+    if !transition.is_empty() && !leaving_scene {
+        let surviving_roots: Vec<game2d.ecs.EntityId> = []
+        let surviving = s.registry.valid_sorted_entities()
+        for i in 0..surviving.len() {
+            if s.registry.parent_of(surviving[i]).is_none() {
+                surviving_roots.push(surviving[i])
+            }
+        }
+        let outgoing_order = s.registry.collect_subtree_destroy_order(surviving_roots.view_of())
+        let outgoing_world = WorldView.from_entities(materialize_all_entities(s.registry, false))
+        let outgoing_defs = materialize_live_entity_defs(s.registry)
+        let outgoing_commands: Vec<TaggedCommand> = []
+        for oi in 0..outgoing_order.len() {
+            let entity = outgoing_order[oi]
+            let .Some(eid) = s.registry.id_of(entity) else { continue }
+            if destroyed_this_tick.contains(eid) { continue }
+            let .Some(extras) = s.registry.authored_extras.get_cloned(entity) else { continue }
+            let bindings = sorted_bindings(extras.behaviors.view_of())
+            for bi in 0..bindings.len() {
+                let binding = bindings[bi]
+                if !BehaviorHost.hooks(binding.behavior_id).on_destroy { continue }
+                let key = behavior_key(eid, binding.id)
+                let cur_state = (s.behavior_states.lookup(key) ?? BehaviorInstanceRuntime {}).state
+                let ctx = s.make_behavior_context(eid, binding, input, outgoing_world)
+                let out = BehaviorHost.on_destroy(ctx, cur_state)?
+                s.consume_behavior_output(eid, binding, move out, mut outgoing_commands, mut total_commands)?
+            }
+        }
+        let dummy_phys = false
+        let dummy_struct = false
+        for oci in 0..outgoing_commands.len() {
+            s.apply_flush_command(
+                outgoing_commands[oci],
+                outgoing_defs.view_of(),
+                mut pending_despawn_roots,
+                false,
+                mut pending_spawn_ids,
+                mut pre_expanded_spawns,
+                mut next_events,
+                mut transition,
+                mut dummy_phys,
+                mut dummy_struct,
+            )?
+        }
+    }
+
+    if !transition.is_empty() {
+        s.open_scene(transition)?
+        s.generation_count = s.generation_count + 1u64
+        let loaded_music: Vec<game2d.types.VoiceState> = []
+        for mi in 0..s.music.len() {
+            if s.mixer.has_clip(s.music[mi].asset_id) {
+                loaded_music.push(s.music[mi].clone())
+            }
+        }
+        s.mixer.reset(s.generation_count, s.tick_count + 1u64, loaded_music.view_of())?
+        next_events.push(game2d.types.GameEvent.SceneEnter { scene_id: transition })
+        s.audio_events = []
+    }
+
+    if next_events.len() > 1u64 {
+        next_events.sort_by { a, b => compare_game_event(a, b) }
+    }
+    if next_events.len() > MAX_EVENTS_PER_TICK {
+        fail game2d.types.GameError.resource_limit("Tick event limit exceeded")
+    }
+    s.events = move next_events
+    s.previous_input = input.clone()
+    s.tick_count = s.tick_count + 1u64
+
+    // Sync final generation onto emitted save/load host requests.
+    for hi in 0..s.host_requests.len() {
+        match s.host_requests[hi] {
+            .Save { scope, slot, data, generation: _, tick, sequence } => {
+                s.host_requests[hi] = game2d.types.SaveRequest.Save {
+                    scope
+                    slot: slot.clone()
+                    data: data.clone()
+                    generation: s.generation_count
+                    tick
+                    sequence
+                }
+            }
+            .Load { scope, slot, generation: _, tick, sequence } => {
+                s.host_requests[hi] = game2d.types.SaveRequest.Load {
+                    scope
+                    slot: slot.clone()
+                    generation: s.generation_count
+                    tick
+                    sequence
+                }
+            }
+        }
+    }
+
+    s.build_frame()?
+}
+
+/// Executes one deterministic fixed 60 Hz simulation tick across all 9 phases.
+/// - Phase 1 validation errors fail without faulting or mutating the session.
+/// - Any Phase 2-9 error atomically rolls back the entire session to its exact pre-tick state.
+pub fn Session.step(
+    mut s: Session,
+    input: game2d.types.TickInput,
+) -> game2d.types.Frame2D needs { BehaviorHost, GameAssets } fails { game2d.types.GameError } {
+    s.require_recoverable()?
+    if s.faulted {
+        fail game2d.types.GameError.session_faulted("Session requires restore or reload")
+    }
+    // Phase 1: Input & Save Validation (non-faulting on error).
+    validate_tick_input(input)?
+
+    // Lightweight pre-tick backup for lazy rollback when Phase 2-3 fails before world mutation.
+    let saved_rng = s.rng
+    let saved_behaviors = s.behavior_states.clone()
+    let saved_logs = s.logs.clone()
+    let saved_audio_events = s.audio_events.clone()
+    let saved_host_requests = s.host_requests.clone()
+    let saved_music = s.music.clone()
+
+    let has_full_cp = false
+    let full_cp: Option<InternalCheckpoint> = .None
+    let committed_pre_physics = false
+
+    let res = try {
+        s.step_inner(
+            input,
+            mut has_full_cp,
+            mut full_cp,
+            mut committed_pre_physics,
+            saved_rng,
+            saved_behaviors.clone(),
+            saved_logs.clone(),
+            saved_audio_events.clone(),
+            saved_host_requests.clone(),
+            saved_music.clone(),
+        )?
+    } catch {
+        err => {
+            if has_full_cp {
+                if full_cp is .Some(cp) {
+                    let rb_ok = try {
+                        s.restore_internal_checkpoint(move cp)?
+                        true
+                    } catch {
+                        game2d.types.GameError { .. } => false
+                    }
+                    if !rb_ok {
+                        s.faulted = true
+                        s.irrecoverable = true
+                        fail game2d.types.GameError.session_faulted("Tick rollback failed")
+                    }
+                }
+            } else if committed_pre_physics {
+                // Physics or post-commit state mutated without a full checkpoint.
+                s.faulted = true
+                s.irrecoverable = true
+                fail game2d.types.GameError.session_faulted("Incomplete rollback after post-commit failure")
+            } else {
+                // Lightweight rollback: Phases 2-3 never mutated committed registry/physics/audio.
+                s.rng = saved_rng
+                s.behavior_states = move saved_behaviors
+                s.logs = move saved_logs
+                s.audio_events = move saved_audio_events
+                s.host_requests = move saved_host_requests
+                s.music = move saved_music
+            }
+            s.faulted = true
+            fail err
+        }
+    }
+    res
+}
+
+/// Dispatches committed `SaveRequest`s through the explicit `SaveStore` capability edge.
+/// Returns any loaded save entries (capped at `MAX_LOADED_SAVES_PER_TICK`) to feed into the next tick.
+pub fn dispatch_save_requests(
+    requests: [game2d.types.SaveRequest],
+) -> Vec<game2d.types.LoadedSaveEntry> needs { SaveStore } fails { game2d.types.GameError } {
+    let loaded: Vec<game2d.types.LoadedSaveEntry> = []
+    for i in 0..requests.len() {
+        match requests[i] {
+            .Save { scope, slot, data, .. } => {
+                validate_save_slot(scope, slot)?
+                validate_save_data(data)?
+                SaveStore.save(scope, slot, data)?
+            }
+            .Load { scope, slot, .. } => {
+                validate_save_slot(scope, slot)?
+                let data = SaveStore.load(scope, slot)?
+                if loaded.len() < MAX_LOADED_SAVES_PER_TICK {
+                    loaded.push(game2d.types.LoadedSaveEntry {
+                        scope
+                        slot: slot.clone()
+                        data
+                    })
+                }
+            }
+        }
+    }
+    loaded
+}
+
+/// Convenience host-edge step that feeds pending `SaveStore` load results into `input.loaded`,
+/// executes `Session.step`, and dispatches emitted `SaveRequest`s through `SaveStore`.
+pub fn Session.step_with_saves(
+    mut s: Session,
+    input: game2d.types.TickInput,
+) -> game2d.types.Frame2D needs { BehaviorHost, GameAssets, SaveStore } fails { game2d.types.GameError } {
+    let merged = input.clone()
+    if !s.pending_loaded_saves.is_empty() {
+        for i in 0..s.pending_loaded_saves.len() {
+            if merged.loaded.len() < MAX_LOADED_SAVES_PER_TICK {
+                merged.loaded.push(s.pending_loaded_saves[i].clone())
+            }
+        }
+    }
+    let frame = s.step(merged)?
+    s.pending_loaded_saves = dispatch_save_requests(frame.host_requests.view_of())?
+    frame
+}
