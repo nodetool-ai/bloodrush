@@ -1,0 +1,791 @@
+namespace game2d.ffi.chrono
+
+// Handcrafted 3-room Chrono Dash Document2D (zero external assets).
+// Rooms:
+//   - room_1: Cavern Threshold (tilemap, one-way ledge, dash crystal, spikes, moving shuttle, portal)
+//   - room_2: Crumble Spire (crumbling stones, wall-jump shaft, crystals, vertical elevator, portal)
+//   - room_3: Summit Gauntlet (crumble + shuttle + mid-air crystal chain + hazard pit + summit trophy)
+
+pub const ROOM_1_ID: str = "room_1"
+pub const ROOM_2_ID: str = "room_2"
+pub const ROOM_3_ID: str = "room_3"
+pub const CHRONO_GRAVITY_Y: f64 = -26.0
+
+pub const HERO_COLOR_READY: game2d.types.Color = game2d.types.Color { r: 0.92, g: 1.0, b: 0.98, a: 1.0 }
+pub const HERO_COLOR_SPENT: game2d.types.Color = game2d.types.Color { r: 1.0, g: 0.72, b: 0.42, a: 1.0 }
+pub const HERO_COLOR_DASHING: game2d.types.Color = game2d.types.Color { r: 0.86, g: 1.0, b: 1.0, a: 1.0 }
+pub const HERO_COLOR_HAZARD: game2d.types.Color = game2d.types.Color { r: 1.0, g: 0.34, b: 0.36, a: 1.0 }
+priv const HUD_DASH_READY_COLOR: game2d.types.Color = game2d.types.Color { r: 0.22, g: 0.94, b: 0.86, a: 1.0 }
+priv const HUD_DASH_SPENT_COLOR: game2d.types.Color = game2d.types.Color { r: 0.96, g: 0.56, b: 0.24, a: 1.0 }
+
+pub fn room_number_for_scene(scene_id: str) -> u64 {
+    if scene_id == ROOM_1_ID { return 1u64 }
+    if scene_id == ROOM_2_ID { return 2u64 }
+    if scene_id == ROOM_3_ID { return 3u64 }
+    1u64
+}
+
+pub fn room_title_for_scene(scene_id: str) -> str {
+    if scene_id == ROOM_1_ID { return "CAVERN THRESHOLD" }
+    if scene_id == ROOM_2_ID { return "CRUMBLE SPIRE" }
+    if scene_id == ROOM_3_ID { return "SUMMIT GAUNTLET" }
+    "CHRONO DASH"
+}
+
+pub fn room_display_title_for_scene(scene_id: str) -> str {
+    if scene_id == ROOM_1_ID { return "Cavern Threshold" }
+    if scene_id == ROOM_2_ID { return "Crumble Spire" }
+    if scene_id == ROOM_3_ID { return "Summit Gauntlet" }
+    "Chrono Dash"
+}
+
+priv fn make_hero(x: f64, y: f64) -> game2d.types.Entity2D {
+    game2d.types.Entity2D {
+        id: "hero"
+        name: "Chrono Runner"
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D { body_type: .Kinematic, gravity_scale: 1.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 0.80, height: 1.10 })
+        sprite: .Some(game2d.types.Sprite2D {
+            asset_id: ASSET_HERO
+            width: 0.96
+            height: 1.12
+            layer: 5
+            tint: HERO_COLOR_READY
+        })
+        animator: .Some(chrono_hero_animator())
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.new(0.0, 0.25)
+            radius: 5.8
+            falloff: 1.3
+            color: game2d.types.Color.rgb(1.0, 0.88, 0.68)
+            intensity: 0.90
+        })
+        gameplay: .Some(game2d.types.Gameplay { health: 100.0 })
+        behaviors: [
+            game2d.types.BehaviorBinding { id: "b_hero", behavior_id: "hero" }
+        ]
+    }
+}
+
+priv fn make_camera(x: f64, y: f64, min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> game2d.types.Entity2D {
+    let props: Map<str, game2d.types.PropValue> = Map.new()
+    props.insert("min_x", game2d.types.PropValue.Float(min_x))
+    props.insert("max_x", game2d.types.PropValue.Float(max_x))
+    props.insert("min_y", game2d.types.PropValue.Float(min_y))
+    props.insert("max_y", game2d.types.PropValue.Float(max_y))
+    game2d.types.Entity2D {
+        id: "camera"
+        name: "Follow Camera"
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        camera2d: .Some(game2d.types.Camera2D { width: 16.0, height: 9.0, zoom: 1.0 })
+        behaviors: [
+            game2d.types.BehaviorBinding {
+                id: "b_camera"
+                behavior_id: "follow_camera"
+                props: move props
+            }
+        ]
+    }
+}
+
+priv fn make_dash_crystal(id: str, x: f64, y: f64, respawn_ticks: i64) -> game2d.types.Entity2D {
+    let props: Map<str, game2d.types.PropValue> = Map.new()
+    props.insert("respawn_ticks", game2d.types.PropValue.Int(respawn_ticks))
+    game2d.types.Entity2D {
+        id: id.clone()
+        name: "Dash Crystal"
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: 0.95, height: 0.95, sensor: true })
+        sprite: .Some(game2d.types.Sprite2D {
+            asset_id: ASSET_CRYSTAL
+            width: 0.85
+            height: 0.85
+            layer: 3
+            tint: game2d.types.Color.white()
+            blend: .Alpha
+            unlit: true
+        })
+        animator: .Some(chrono_crystal_animator())
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.zero()
+            radius: 3.8
+            falloff: 1.4
+            color: game2d.types.Color.rgb(0.18, 0.92, 1.0)
+            intensity: 0.85
+        })
+        behaviors: [
+            game2d.types.BehaviorBinding {
+                id: "b_$id"
+                behavior_id: "dash_crystal"
+                props: move props
+            }
+        ]
+    }
+}
+
+priv fn make_crumble_platform(
+    id: str
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+    collapse_ticks: i64
+    reform_ticks: i64
+) -> game2d.types.Entity2D {
+    let props: Map<str, game2d.types.PropValue> = Map.new()
+    props.insert("home_x", game2d.types.PropValue.Float(x))
+    props.insert("home_y", game2d.types.PropValue.Float(y))
+    props.insert("collapse_ticks", game2d.types.PropValue.Int(collapse_ticks))
+    props.insert("reform_ticks", game2d.types.PropValue.Int(reform_ticks))
+    game2d.types.Entity2D {
+        id: id.clone()
+        name: "Crumble Stone"
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width, height })
+        sprite: .Some(game2d.types.Sprite2D {
+            asset_id: ASSET_CRUMBLE
+            width
+            height
+            layer: 2
+            tint: game2d.types.Color.white()
+        })
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.new(0.0, 0.15)
+            radius: 3.0
+            falloff: 1.5
+            color: game2d.types.Color.rgb(1.0, 0.64, 0.22)
+            intensity: 0.60
+        })
+        behaviors: [
+            game2d.types.BehaviorBinding {
+                id: "b_$id"
+                behavior_id: "crumble_platform"
+                props: move props
+            }
+        ]
+    }
+}
+
+priv fn make_moving_platform(
+    id: str
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+    vx: f64
+    vy: f64
+    period_ticks: i64
+) -> game2d.types.Entity2D {
+    let props: Map<str, game2d.types.PropValue> = Map.new()
+    props.insert("vx", game2d.types.PropValue.Float(vx))
+    props.insert("vy", game2d.types.PropValue.Float(vy))
+    props.insert("period_ticks", game2d.types.PropValue.Int(period_ticks))
+    props.insert("initial_dir", game2d.types.PropValue.Int(1))
+    game2d.types.Entity2D {
+        id: id.clone()
+        name: "Chrono Lift"
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width, height })
+        sprite: .Some(game2d.types.Sprite2D {
+            asset_id: ASSET_PLATFORM
+            width
+            height
+            layer: 2
+            tint: game2d.types.Color.white()
+        })
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.zero()
+            radius: 2.8
+            falloff: 1.6
+            color: game2d.types.Color.rgb(0.42, 0.72, 1.0)
+            intensity: 0.45
+        })
+        behaviors: [
+            game2d.types.BehaviorBinding {
+                id: "b_$id"
+                behavior_id: "moving_platform"
+                props: move props
+            }
+        ]
+    }
+}
+
+priv fn make_spike_hazard(id: str, x: f64, y: f64, width: f64, height: f64) -> game2d.types.Entity2D {
+    game2d.types.Entity2D {
+        id: id.clone()
+        name: "Crystal Spikes"
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width, height, sensor: true })
+        sprite: .Some(game2d.types.Sprite2D {
+            asset_id: ASSET_SPIKE
+            width
+            height
+            layer: 3
+            tint: game2d.types.Color.white()
+            unlit: true
+        })
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.new(0.0, 0.2)
+            radius: 3.2
+            falloff: 1.6
+            color: game2d.types.Color.rgb(1.0, 0.22, 0.32)
+            intensity: 0.55
+        })
+        behaviors: [
+            game2d.types.BehaviorBinding { id: "b_$id", behavior_id: "hazard_spike" }
+        ]
+    }
+}
+
+priv fn make_portal(id: str, x: f64, y: f64, target_scene: str, is_summit: bool) -> game2d.types.Entity2D {
+    let props: Map<str, game2d.types.PropValue> = Map.new()
+    props.insert("target_scene", game2d.types.PropValue.Str(target_scene.clone()))
+    props.insert("is_summit", game2d.types.PropValue.Bool(is_summit))
+    let w = if is_summit { 1.3 } else { 1.1 }
+    let h = if is_summit { 1.9 } else { 1.6 }
+    let portal_asset = if is_summit { ASSET_TROPHY } else { ASSET_PORTAL }
+    let portal_anim = if is_summit { chrono_trophy_animator() } else { chrono_portal_animator() }
+    let light_color = if is_summit {
+        game2d.types.Color.rgb(1.0, 0.88, 0.36)
+    } else {
+        game2d.types.Color.rgb(0.24, 1.0, 0.68)
+    }
+    let light_radius = if is_summit { 7.5 } else { 5.8 }
+    let light_intensity = if is_summit { 1.15 } else { 0.92 }
+    game2d.types.Entity2D {
+        id: id.clone()
+        name: if is_summit { "Summit Trophy Beacon" } else { "Time Portal" }
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        body2d: .Some(game2d.types.Body2D { body_type: .Static, gravity_scale: 0.0 })
+        collider2d: .Some(game2d.types.Collider2D { width: w, height: h, sensor: true })
+        sprite: .Some(game2d.types.Sprite2D {
+            asset_id: portal_asset
+            width: w * 0.95
+            height: h
+            layer: 3
+            tint: game2d.types.Color.white()
+            blend: .Alpha
+            unlit: true
+        })
+        animator: .Some(move portal_anim)
+        light2d: .Some(game2d.types.EntityLight2D {
+            offset: game2d.types.Vec2.new(0.0, 0.35)
+            radius: light_radius
+            falloff: 1.25
+            color: light_color
+            intensity: light_intensity
+        })
+        behaviors: [
+            game2d.types.BehaviorBinding {
+                id: "b_$id"
+                behavior_id: "room_portal"
+                props: move props
+            }
+        ]
+    }
+}
+
+priv fn build_cavern_backgrounds(
+    sky_color: game2d.types.Color
+    mid_color: game2d.types.Color
+    accent_color: game2d.types.Color
+) -> Vec<game2d.types.Background2D> {
+    [
+        game2d.types.Background2D {
+            id: "bg_deep_cavern"
+            asset_id: ASSET_BG_SKY
+            width: 18.0
+            height: 12.0
+            layer: -30
+            parallax: game2d.types.Vec2.new(0.10, 0.08)
+            mode: .Repeat
+            tint: sky_color
+        }
+        game2d.types.Background2D {
+            id: "bg_far_arches"
+            asset_id: ASSET_BG_PEAKS
+            width: 12.0
+            height: 7.5
+            layer: -20
+            origin: game2d.types.Vec2.new(0.0, -0.8)
+            parallax: game2d.types.Vec2.new(0.32, 0.16)
+            scroll_rate: game2d.types.Vec2.new(0.04, 0.0)
+            mode: .RepeatX
+            tint: mid_color
+        }
+        game2d.types.Background2D {
+            id: "bg_crystal_mist"
+            asset_id: ASSET_BG_MIST
+            width: 8.5
+            height: 3.8
+            layer: -10
+            origin: game2d.types.Vec2.new(1.5, -2.2)
+            parallax: game2d.types.Vec2.new(0.55, 0.25)
+            scroll_rate: game2d.types.Vec2.new(0.12, 0.0)
+            mode: .RepeatX
+            tint: accent_color
+        }
+    ]
+}
+
+priv fn build_room_1() -> game2d.document.Scene2D {
+    let f_dark: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_dark"))
+    let f_top: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_top"))
+    let f_moss: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("ledge_moss"))
+    let tint_r1: Option<game2d.types.Color> = .Some(game2d.types.Color.rgb(0.92, 0.96, 1.0))
+
+    let tiles: Vec<game2d.types.Tile2D> = [
+        // Left boundary wall (right face at -7.5)
+        game2d.types.Tile2D { x: -8.0, y: 1.5, width: 1.0, height: 11.0, frame: f_dark, tint: tint_r1, solid: .Some(true) }
+        // Starting ledge (-7.5..-0.5, top at -3.0)
+        game2d.types.Tile2D { x: -4.0, y: -3.5, width: 7.0, height: 1.0, frame: f_top, tint: tint_r1, solid: .Some(true) }
+        // First pit basin (-0.5..4.5, top at -4.0)
+        game2d.types.Tile2D { x: 2.0, y: -4.5, width: 5.0, height: 1.0, frame: f_dark, tint: tint_r1, solid: .Some(true) }
+        // Mid stone island (4.5..8.5, top at -3.0)
+        game2d.types.Tile2D { x: 6.5, y: -3.5, width: 4.0, height: 1.0, frame: f_top, tint: tint_r1, solid: .Some(true) }
+        // One-way crystal ledge above mid island (4.9..8.1, top at -0.95)
+        game2d.types.Tile2D { x: 6.5, y: -1.2, width: 3.2, height: 0.5, frame: f_moss, tint: .Some(game2d.types.Color.white()), solid: .Some(true), one_way: .Some(true) }
+        // Upper bridge before shuttle (10.4..14.0, top at +0.1)
+        game2d.types.Tile2D { x: 12.2, y: -0.2, width: 3.6, height: 0.6, frame: f_top, tint: tint_r1, solid: .Some(true) }
+        // Second pit basin (8.5..20.5, top at -4.0)
+        game2d.types.Tile2D { x: 14.5, y: -4.5, width: 12.0, height: 1.0, frame: f_dark, tint: tint_r1, solid: .Some(true) }
+        // Exit plateau (19.5..24.5, top at +0.3)
+        game2d.types.Tile2D { x: 22.0, y: -0.2, width: 5.0, height: 1.0, frame: f_top, tint: tint_r1, solid: .Some(true) }
+        // Right boundary wall (left face at 24.5)
+        game2d.types.Tile2D { x: 25.0, y: 1.5, width: 1.0, height: 11.0, frame: f_dark, tint: tint_r1, solid: .Some(true) }
+    ]
+
+    let terrain = game2d.types.Entity2D {
+        id: "r1_tiles"
+        name: "Cavern Threshold Terrain"
+        transform: game2d.types.Transform2D.identity()
+        tilemap: .Some(game2d.types.Tilemap2D {
+            asset_id: ASSET_TILES
+            layer: 0
+            solid: true
+            tiles: move tiles
+        })
+    }
+
+    let lighting = game2d.types.SceneLighting2D {
+        ambient: game2d.types.AmbientLight2D {
+            color: game2d.types.Color.rgb(0.68, 0.74, 0.96)
+            intensity: 0.50
+        }
+        points: [
+            game2d.types.PointLight2D {
+                x: -4.5, y: 0.8, radius: 7.5, falloff: 1.4
+                color: game2d.types.Color.rgb(0.45, 0.62, 1.0), intensity: 0.50
+            }
+            game2d.types.PointLight2D {
+                x: 6.5, y: 1.2, radius: 7.0, falloff: 1.4
+                color: game2d.types.Color.rgb(0.34, 0.86, 0.92), intensity: 0.52
+            }
+            game2d.types.PointLight2D {
+                x: 16.5, y: 2.2, radius: 8.0, falloff: 1.4
+                color: game2d.types.Color.rgb(0.48, 0.66, 0.98), intensity: 0.50
+            }
+        ]
+    }
+
+    let bgs = build_cavern_backgrounds(
+        game2d.types.Color.rgb(0.95, 0.97, 1.0),
+        game2d.types.Color.rgb(0.90, 0.95, 1.0),
+        game2d.types.Color.rgb(0.86, 0.98, 1.0),
+    )
+
+    game2d.document.Scene2D {
+        id: ROOM_1_ID
+        name: "Cavern Threshold"
+        lighting: .Some(move lighting)
+        backgrounds: .Some(move bgs)
+        entities: [
+            move terrain
+            make_spike_hazard("spike_r1_pit", 2.0, -3.65, 4.2, 0.65)
+            make_spike_hazard("spike_r1_low", 15.5, -3.65, 6.0, 0.65)
+            make_dash_crystal("crystal_r1_1", 2.0, -1.35, 120)
+            make_moving_platform("plat_r1_1", 15.6, -0.2, 2.6, 0.5, 2.4, 0.0, 75)
+            make_portal("portal_r1_to_r2", 22.8, 1.1, ROOM_2_ID, false)
+            make_hero(-5.0, -2.4)
+            make_camera(0.0, -0.4, -0.5, 18.0, -0.5, 2.2)
+        ]
+    }
+}
+
+priv fn build_room_2() -> game2d.document.Scene2D {
+    let f_dark: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_dark"))
+    let f_top: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_top"))
+    let f_wall: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("wall_brick"))
+    let f_moss: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("ledge_moss"))
+    let tint_r2: Option<game2d.types.Color> = .Some(game2d.types.Color.rgb(0.96, 0.90, 1.0))
+
+    let tiles: Vec<game2d.types.Tile2D> = [
+        // Left boundary wall (right face at -6.5)
+        game2d.types.Tile2D { x: -7.0, y: 4.5, width: 1.0, height: 18.0, frame: f_dark, tint: tint_r2, solid: .Some(true) }
+        // Base landing floor (-6.5..1.5, top at -3.0)
+        game2d.types.Tile2D { x: -2.5, y: -3.5, width: 8.0, height: 1.0, frame: f_top, tint: tint_r2, solid: .Some(true) }
+        // Lower hazard pit basin (1.5..15.5, top at -4.0)
+        game2d.types.Tile2D { x: 8.5, y: -4.5, width: 14.0, height: 1.0, frame: f_dark, tint: tint_r2, solid: .Some(true) }
+        // Wall-jump shaft floor (8.4..10.8, top at -1.4)
+        game2d.types.Tile2D { x: 9.6, y: -1.7, width: 2.4, height: 0.6, frame: f_top, tint: tint_r2, solid: .Some(true) }
+        // Wall-jump shaft LEFT wall (x = 7.6..8.4, y = -0.2..4.0; bottom leaves gap for entering from crumble stones)
+        game2d.types.Tile2D { x: 8.0, y: 1.9, width: 0.8, height: 4.2, frame: f_wall, tint: .Some(game2d.types.Color.white()), solid: .Some(true) }
+        // Wall-jump shaft RIGHT wall (x = 10.8..11.6, y = -2.0..5.4)
+        game2d.types.Tile2D { x: 11.2, y: 1.7, width: 0.8, height: 7.4, frame: f_wall, tint: .Some(game2d.types.Color.white()), solid: .Some(true) }
+        // Mid-spire ledge flush with left shaft top (2.8..7.6, top at 4.0)
+        game2d.types.Tile2D { x: 5.2, y: 3.7, width: 4.8, height: 0.6, frame: f_top, tint: tint_r2, solid: .Some(true) }
+        // One-way breather ledge leading to elevator (-0.8..2.0, top at 5.65)
+        game2d.types.Tile2D { x: 0.6, y: 5.4, width: 2.8, height: 0.5, frame: f_moss, tint: .Some(game2d.types.Color.white()), solid: .Some(true), one_way: .Some(true) }
+        // Upper exit terrace (9.0..14.0, top at 9.6)
+        game2d.types.Tile2D { x: 11.5, y: 9.2, width: 5.0, height: 0.8, frame: f_top, tint: tint_r2, solid: .Some(true) }
+        // Right boundary wall (left face at 14.5)
+        game2d.types.Tile2D { x: 15.0, y: 4.5, width: 1.0, height: 18.0, frame: f_dark, tint: tint_r2, solid: .Some(true) }
+    ]
+
+    let terrain = game2d.types.Entity2D {
+        id: "r2_tiles"
+        name: "Crumble Spire Terrain"
+        transform: game2d.types.Transform2D.identity()
+        tilemap: .Some(game2d.types.Tilemap2D {
+            asset_id: ASSET_TILES
+            layer: 0
+            solid: true
+            tiles: move tiles
+        })
+    }
+
+    let lighting = game2d.types.SceneLighting2D {
+        ambient: game2d.types.AmbientLight2D {
+            color: game2d.types.Color.rgb(0.66, 0.64, 0.94)
+            intensity: 0.48
+        }
+        points: [
+            game2d.types.PointLight2D {
+                x: -2.0, y: 0.0, radius: 7.0, falloff: 1.4
+                color: game2d.types.Color.rgb(0.50, 0.54, 0.98), intensity: 0.50
+            }
+            game2d.types.PointLight2D {
+                x: 9.6, y: 1.5, radius: 6.5, falloff: 1.4
+                color: game2d.types.Color.rgb(0.36, 0.88, 0.98), intensity: 0.55
+            }
+            game2d.types.PointLight2D {
+                x: -1.8, y: 7.5, radius: 7.0, falloff: 1.4
+                color: game2d.types.Color.rgb(0.48, 0.70, 1.0), intensity: 0.52
+            }
+        ]
+    }
+
+    let bgs = build_cavern_backgrounds(
+        game2d.types.Color.rgb(1.0, 0.90, 1.0),
+        game2d.types.Color.rgb(0.96, 0.86, 1.0),
+        game2d.types.Color.rgb(0.95, 0.84, 1.0),
+    )
+
+    game2d.document.Scene2D {
+        id: ROOM_2_ID
+        name: "Crumble Spire"
+        lighting: .Some(move lighting)
+        backgrounds: .Some(move bgs)
+        entities: [
+            move terrain
+            make_spike_hazard("spike_r2_pit", 5.2, -3.65, 6.2, 0.65)
+            make_crumble_platform("crumble_r2_1", 3.3, -2.5, 2.2, 0.5, 24, 90)
+            make_crumble_platform("crumble_r2_2", 6.3, -2.0, 2.2, 0.5, 24, 90)
+            make_crumble_platform("crumble_r2_3", 6.0, 9.2, 2.6, 0.5, 24, 90)
+            make_dash_crystal("crystal_r2_1", 9.6, 2.1, 120)
+            make_dash_crystal("crystal_r2_2", 2.2, 9.8, 120)
+            make_moving_platform("plat_r2_elev", -2.2, 5.4, 2.4, 0.5, 0.0, 2.6, 90)
+            make_portal("portal_r2_to_r3", 12.6, 10.4, ROOM_3_ID, false)
+            make_hero(-4.5, -2.4)
+            make_camera(0.0, 0.0, -1.5, 9.0, -0.5, 8.5)
+        ]
+    }
+}
+
+priv fn build_room_3() -> game2d.document.Scene2D {
+    let f_dark: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_dark"))
+    let f_top: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("stone_top"))
+    let f_altar: Option<game2d.types.SpriteFrame> = .Some(chrono_tile_frame("altar_stone"))
+    let tint_r3: Option<game2d.types.Color> = .Some(game2d.types.Color.rgb(0.90, 0.98, 1.0))
+
+    let tiles: Vec<game2d.types.Tile2D> = [
+        // Left boundary wall (right face at -7.5)
+        game2d.types.Tile2D { x: -8.0, y: 2.5, width: 1.0, height: 15.0, frame: f_dark, tint: tint_r3, solid: .Some(true) }
+        // Starting terrace (-7.5..-1.5, top at -2.0)
+        game2d.types.Tile2D { x: -4.5, y: -2.5, width: 6.0, height: 1.0, frame: f_top, tint: tint_r3, solid: .Some(true) }
+        // Continuous hazard pit floor (-1.5..22.5, top at -4.5)
+        game2d.types.Tile2D { x: 10.5, y: -5.0, width: 24.0, height: 1.0, frame: f_dark, tint: tint_r3, solid: .Some(true) }
+        // Mid sanctuary pillar (8.0..11.2, top at -0.8)
+        game2d.types.Tile2D { x: 9.6, y: -1.2, width: 3.2, height: 0.8, frame: f_top, tint: tint_r3, solid: .Some(true) }
+        // Summit altar plateau (22.0..28.0, top at +2.0)
+        game2d.types.Tile2D { x: 25.0, y: 1.5, width: 6.0, height: 1.0, frame: f_altar, tint: .Some(game2d.types.Color.white()), solid: .Some(true) }
+        // Right boundary wall (left face at 28.0)
+        game2d.types.Tile2D { x: 28.5, y: 2.5, width: 1.0, height: 15.0, frame: f_dark, tint: tint_r3, solid: .Some(true) }
+    ]
+
+    let terrain = game2d.types.Entity2D {
+        id: "r3_tiles"
+        name: "Summit Gauntlet Terrain"
+        transform: game2d.types.Transform2D.identity()
+        tilemap: .Some(game2d.types.Tilemap2D {
+            asset_id: ASSET_TILES
+            layer: 0
+            solid: true
+            tiles: move tiles
+        })
+    }
+
+    let lighting = game2d.types.SceneLighting2D {
+        ambient: game2d.types.AmbientLight2D {
+            color: game2d.types.Color.rgb(0.64, 0.72, 0.96)
+            intensity: 0.48
+        }
+        points: [
+            game2d.types.PointLight2D {
+                x: -4.0, y: 1.2, radius: 7.5, falloff: 1.4
+                color: game2d.types.Color.rgb(0.42, 0.62, 1.0), intensity: 0.50
+            }
+            game2d.types.PointLight2D {
+                x: 9.6, y: 2.0, radius: 7.0, falloff: 1.4
+                color: game2d.types.Color.rgb(0.32, 0.85, 0.95), intensity: 0.54
+            }
+            game2d.types.PointLight2D {
+                x: 17.5, y: 3.0, radius: 8.5, falloff: 1.35
+                color: game2d.types.Color.rgb(0.30, 0.95, 0.88), intensity: 0.56
+            }
+        ]
+    }
+
+    let bgs = build_cavern_backgrounds(
+        game2d.types.Color.rgb(0.92, 0.96, 1.0),
+        game2d.types.Color.rgb(0.88, 0.98, 1.0),
+        game2d.types.Color.rgb(0.84, 1.0, 0.98),
+    )
+
+    game2d.document.Scene2D {
+        id: ROOM_3_ID
+        name: "Summit Gauntlet"
+        lighting: .Some(move lighting)
+        backgrounds: .Some(move bgs)
+        entities: [
+            move terrain
+            make_spike_hazard("spike_r3_pit_1", 4.5, -4.15, 10.5, 0.65)
+            make_spike_hazard("spike_r3_pit_2", 16.5, -4.15, 11.0, 0.65)
+            make_crumble_platform("crumble_r3_1", 0.9, -1.8, 2.2, 0.5, 24, 90)
+            make_moving_platform("plat_r3_1", 3.5, -1.4, 2.8, 0.5, 1.6, 0.0, 80)
+            make_dash_crystal("crystal_r3_1", 13.4, 0.6, 120)
+            make_crumble_platform("crumble_r3_2", 15.5, 0.2, 2.2, 0.5, 24, 90)
+            make_dash_crystal("crystal_r3_2", 17.2, 1.5, 120)
+            make_dash_crystal("crystal_r3_3", 20.1, 2.3, 120)
+            make_portal("summit_beacon", 25.4, 2.95, ROOM_3_ID, true)
+            make_hero(-5.0, -1.4)
+            make_camera(0.0, 0.0, -0.5, 21.0, -0.5, 3.5)
+        ]
+    }
+}
+
+priv fn build_chrono_hud() -> Vec<game2d.types.HudWidget> {
+    [
+        game2d.types.HudWidget.Panel {
+            id: "hud_panel"
+            bounds: game2d.types.HudBounds { x: 0.02, y: 0.02, width: 0.96, height: 0.115 }
+            color: game2d.types.Color.rgba(0.04, 0.06, 0.13, 0.86)
+            border_color: .Some(game2d.types.Color.rgba(0.24, 0.72, 0.92, 0.85))
+        }
+        game2d.types.HudWidget.Text {
+            id: "hud_room"
+            bounds: game2d.types.HudBounds { x: 0.032, y: 0.032, width: 0.42, height: 0.042 }
+            text: "ROOM 1/3  T:{tick}  SCORE:{score}"
+            color: game2d.types.Color.rgb(0.94, 0.98, 1.0)
+        }
+        game2d.types.HudWidget.Text {
+            id: "hud_state"
+            bounds: game2d.types.HudBounds { x: 0.032, y: 0.078, width: 0.42, height: 0.042 }
+            text: "DASH:READY  DEATHS:0  HP:{health}"
+            color: game2d.types.Color.rgb(0.32, 0.95, 0.92)
+        }
+        game2d.types.HudWidget.Text {
+            id: "hud_rewind_label"
+            bounds: game2d.types.HudBounds { x: 0.48, y: 0.032, width: 0.24, height: 0.040 }
+            text: "REWIND"
+            color: game2d.types.Color.rgb(0.68, 0.82, 1.0)
+        }
+        game2d.types.HudWidget.Bar {
+            id: "hud_rewind_bar"
+            bounds: game2d.types.HudBounds { x: 0.48, y: 0.080, width: 0.24, height: 0.034 }
+            value: 0.0
+            max: 1.0
+            fill_color: game2d.types.Color.rgb(0.36, 0.78, 1.0)
+            bg_color: game2d.types.Color.rgb(0.10, 0.14, 0.26)
+        }
+        game2d.types.HudWidget.Text {
+            id: "hud_dash_label"
+            bounds: game2d.types.HudBounds { x: 0.75, y: 0.032, width: 0.21, height: 0.040 }
+            text: "DASH CHARGE"
+            color: game2d.types.Color.rgb(0.45, 0.96, 0.88)
+        }
+        game2d.types.HudWidget.Bar {
+            id: "hud_dash_bar"
+            bounds: game2d.types.HudBounds { x: 0.75, y: 0.080, width: 0.21, height: 0.034 }
+            value: 1.0
+            max: 1.0
+            fill_color: game2d.types.Color.rgb(0.22, 0.94, 0.86)
+            bg_color: game2d.types.Color.rgb(0.24, 0.14, 0.12)
+        }
+    ]
+}
+
+priv fn build_input_actions() -> Vec<game2d.types.InputAction> {
+    [
+        game2d.types.InputAction { id: "move_left", bindings: ["KeyA", "ArrowLeft"] }
+        game2d.types.InputAction { id: "move_right", bindings: ["KeyD", "ArrowRight"] }
+        game2d.types.InputAction { id: "aim_up", bindings: ["KeyW", "ArrowUp"] }
+        game2d.types.InputAction { id: "aim_down", bindings: ["KeyS", "ArrowDown"] }
+        game2d.types.InputAction { id: "jump", bindings: ["Space", "KeyZ"] }
+        game2d.types.InputAction { id: "dash", bindings: ["KeyX", "ShiftLeft", "KeyK"] }
+        game2d.types.InputAction { id: "rewind", bindings: ["KeyR"] }
+        game2d.types.InputAction { id: "ghost_toggle", bindings: ["KeyG"] }
+    ]
+}
+
+/// Builds the complete 3-room Chrono Dash Document2D starting at `initial_scene_id`.
+pub fn build_chrono_document_starting_at(initial_scene_id: str) -> game2d.document.Document2D {
+    let start_id = if initial_scene_id == ROOM_1_ID
+        || initial_scene_id == ROOM_2_ID
+        || initial_scene_id == ROOM_3_ID
+    {
+        initial_scene_id.clone()
+    } else {
+        ROOM_1_ID.clone()
+    }
+    let default_lighting = game2d.types.SceneLighting2D {
+        ambient: game2d.types.AmbientLight2D {
+            color: game2d.types.Color.rgb(0.42, 0.48, 0.85)
+            intensity: 0.36
+        }
+        points: []
+    }
+    let default_bgs = build_cavern_backgrounds(
+        game2d.types.Color.rgb(0.95, 0.97, 1.0),
+        game2d.types.Color.rgb(0.90, 0.95, 1.0),
+        game2d.types.Color.rgb(0.86, 0.98, 1.0),
+    )
+
+    game2d.document.Document2D {
+        id: "chrono_dash"
+        title: "Chrono Dash — Precision Time-Rewind Platformer"
+        initial_scene_id: move start_id
+        gravity: game2d.types.Vec2.new(0.0, CHRONO_GRAVITY_Y)
+        health_entity_id: .Some("hero")
+        assets: build_chrono_assets()
+        input_actions: build_input_actions()
+        camera2d: .Some(game2d.types.Camera2D { width: 16.0, height: 9.0, zoom: 1.0 })
+        lighting: .Some(move default_lighting)
+        backgrounds: move default_bgs
+        hud: build_chrono_hud()
+        scenes: [
+            build_room_1()
+            build_room_2()
+            build_room_3()
+        ]
+    }
+}
+
+/// Builds the default 3-room Chrono Dash Document2D starting at `room_1`.
+pub fn build_chrono_document() -> game2d.document.Document2D {
+    build_chrono_document_starting_at(ROOM_1_ID)
+}
+
+/// Live HUD metrics stamped onto a `Frame2D` before rendering.
+@derive(Copy, Eq, Show, std.Json)
+pub struct ChronoHudState {
+    pub dash_ready: bool = true
+    pub rewind_fuel: f64 = 0.0
+    pub deaths: u64 = 0
+    pub rewinding: bool = false
+}
+
+/// Updates live HUD widgets on a Frame2D with current room number, timer, dash state, rewind bar, and deaths.
+pub fn update_frame_hud(
+    mut frame: game2d.types.Frame2D
+    hud_state: ChronoHudState
+) {
+    let dash_ready = hud_state.dash_ready
+    let rewind_fuel = hud_state.rewind_fuel
+    let deaths = hud_state.deaths
+    let rewinding = hud_state.rewinding
+    let room_num = room_number_for_scene(frame.scene_id)
+    let secs_tenths = (frame.tick * 10u64) / 60u64
+    let whole_s = secs_tenths / 10u64
+    let frac_s = secs_tenths % 10u64
+    let dash_str = if dash_ready { "READY" } else { "SPENT" }
+    let clamped_fuel = std.f64.clamp(rewind_fuel, 0.0, 1.0)
+    let room_line = "ROOM $room_num/3  TIME:${whole_s}.${frac_s}S  SCORE:{score}"
+    let state_line = if rewinding {
+        "REWINDING!  DEATHS:$deaths  HP:{health}"
+    } else {
+        "DASH:$dash_str  DEATHS:$deaths  HP:{health}"
+    }
+    let state_color = if rewinding {
+        game2d.types.Color.rgb(0.65, 0.72, 1.0)
+    } else if dash_ready {
+        game2d.types.Color.rgb(0.32, 0.95, 0.92)
+    } else {
+        game2d.types.Color.rgb(0.98, 0.62, 0.30)
+    }
+    let rewind_fill = if rewinding {
+        game2d.types.Color.rgb(0.75, 0.55, 1.0)
+    } else {
+        game2d.types.Color.rgb(0.36, 0.78, 1.0)
+    }
+    let dash_val = if dash_ready { 1.0 } else { 0.0 }
+
+    for i in 0..frame.hud.len() {
+        match frame.hud[i] {
+            .Text { id, bounds, .. } => {
+                if id == "hud_room" {
+                    frame.hud[i] = game2d.types.HudWidget.Text {
+                        id: id.clone()
+                        bounds
+                        text: room_line.clone()
+                        color: game2d.types.Color.rgb(0.94, 0.98, 1.0)
+                    }
+                } else if id == "hud_state" {
+                    frame.hud[i] = game2d.types.HudWidget.Text {
+                        id: id.clone()
+                        bounds
+                        text: state_line.clone()
+                        color: state_color
+                    }
+                }
+            }
+            .Bar { id, bounds, max, bg_color, .. } => {
+                if id == "hud_rewind_bar" {
+                    frame.hud[i] = game2d.types.HudWidget.Bar {
+                        id: id.clone()
+                        bounds
+                        value: clamped_fuel
+                        max
+                        fill_color: rewind_fill
+                        bg_color
+                    }
+                } else if id == "hud_dash_bar" {
+                    frame.hud[i] = game2d.types.HudWidget.Bar {
+                        id: id.clone()
+                        bounds
+                        value: dash_val
+                        max
+                        fill_color: if dash_ready { HUD_DASH_READY_COLOR } else { HUD_DASH_SPENT_COLOR }
+                        bg_color
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+}

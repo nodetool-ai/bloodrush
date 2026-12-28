@@ -1,0 +1,34 @@
+Package {
+    name: "game2d.ffi"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "game2d.types" }
+        Dep { name: "game2d.document" }
+        Dep { name: "game2d.audio" }
+        Dep { name: "game2d.sim" }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "game2d_slot_load"
+            "game2d_slot_swap"
+            "game2d_init"
+            "game2d_destroy"
+            "game2d_resize"
+            "game2d_step"
+            "game2d_atlas_count"
+            "game2d_atlas_width"
+            "game2d_atlas_height"
+            "game2d_atlas_copy_rgba"
+            "game2d_quad_count"
+            "game2d_copy_quads"
+            "game2d_light_count"
+            "game2d_copy_ambient"
+            "game2d_copy_lights"
+            "game2d_copy_hud_state"
+            "game2d_copy_audio_pcm"
+        ]
+        common: Link {
+            c_sources: ["slot.c"]
+        }
+    }
+}

@@ -1,0 +1,722 @@
+namespace game2d.ffi
+
+// Flat, zero-JSON C-ABI bridge for Chrono Dash targeting native Metal/Swift hosts
+// on macOS, iOS Simulator, and iOS device via `libgame2d_*.a` + `game2d_ffi.h`.
+//
+// Core packages (`types`, `ecs`, `physics2d`, `document`, `audio`, `sim`) stay 100% FFI-free.
+//
+// --- Input Flags (`game2d_step`) ---
+//   bit 0 (1)  : FLAG_JUMP
+//   bit 1 (2)  : FLAG_DASH
+//   bit 2 (4)  : FLAG_REWIND
+//   bit 3 (8)  : FLAG_TOGGLE_GHOST
+//   bit 4 (16) : FLAG_RESTART
+//   room_select: 0 = none, 1 = room_1, 2 = room_2, 3 = room_3
+//
+// --- Flat Float Buffer Layouts ---
+//
+// 1. Quad Instance (`QUAD_STRIDE_F32 = 28` floats = 112 bytes = 7 x float4, 16-byte aligned):
+//    [0..7]   sx0, sy0, sx1, sy1, sx2, sy2, sx3, sy3   Screen corners in pixels (Y-down): TL, BL, BR, TR
+//    [8..15]  wx0, wy0, wx1, wy1, wx2, wy2, wx3, wy3   World corners (Y-up): TL, BL, BR, TR
+//    [16..19] u0, v0, u1, v1                           Resolved atlas UV rect (SpriteFrame + flip_x/flip_y)
+//                                                      Corner UVs: TL=(u0,v0), BL=(u0,v1), BR=(u1,v1), TR=(u1,v0)
+//    [20..23] r, g, b, a                               Linear RGBA tint with opacity baked into `a`
+//    [24]     atlas_id                                 0..atlas_count-1 as f32, or -1.0 for untextured solid quad
+//    [25]     flags                                    bit 0 (1.0) = unlit, bit 1 (2.0) = additive blend
+//    [26..27] pad0, pad1                               0.0f32 padding for 16-byte GPU struct alignment
+//
+// 2. Ambient & Clear (`AMBIENT_FLOATS = 7` floats):
+//    [0..2]   ambient_r, ambient_g, ambient_b
+//    [3..6]   clear_r, clear_g, clear_b, clear_a
+//
+// 3. Point Light (`LIGHT_STRIDE_F32 = 8` floats = 32 bytes = 2 x float4, max 32 lights):
+//    [0..7]   x, y, radius, falloff, r, g, b, intensity
+//
+// 4. HUD & Game Telemetry (`HUD_STATE_FLOATS = 12` floats):
+//    [0]  room_number    (1.0 .. 3.0)
+//    [1]  tick           (simulation tick count)
+//    [2]  score          (current score)
+//    [3]  health         (0.0 .. 100.0)
+//    [4]  deaths         (cumulative hazard hits in current room/run)
+//    [5]  dash_ready     (1.0 = ready, 0.0 = spent)
+//    [6]  rewinding      (1.0 = actively rewinding, 0.0 = forward/idle)
+//    [7]  rewind_fuel    (0.0 .. 1.0 fraction of 360-tick rewind buffer filled)
+//    [8]  ghost_enabled  (1.0 = ghost overlay visible, 0.0 = hidden)
+//    [9]  cleared_flag   (1.0 = summit cleared, 0.0 = in progress)
+//    [10] playfield_w    (viewport width in pixels/points)
+//    [11] playfield_h    (viewport height in pixels/points)
+//
+// 5. Audio PCM (`AUDIO_PCM_FLOATS = 1600` floats = 800 interleaved stereo L/R frames @ 48 kHz):
+//    [0..1599] L0, R0, L1, R1, ..., L799, R799 in [-1.0, 1.0]
+
+pub const FLAG_JUMP: u32 = 1u32
+pub const FLAG_DASH: u32 = 2u32
+pub const FLAG_REWIND: u32 = 4u32
+pub const FLAG_TOGGLE_GHOST: u32 = 8u32
+pub const FLAG_RESTART: u32 = 16u32
+
+pub const QUAD_FLAG_UNLIT: u32 = 1u32
+pub const QUAD_FLAG_ADDITIVE: u32 = 2u32
+
+pub const QUAD_STRIDE_F32: u64 = 28u64
+pub const LIGHT_STRIDE_F32: u64 = 8u64
+pub const AMBIENT_FLOATS: u64 = 7u64
+pub const HUD_STATE_FLOATS: u64 = 12u64
+pub const AUDIO_PCM_FLOATS: u64 = 1600u64
+
+pub const ERR_INVALID_ARGS: i32 = -1i32
+pub const ERR_NOT_INITIALIZED: i32 = -2i32
+pub const ERR_SIM_FAILURE: i32 = -3i32
+
+/// Atomic singleton handle slot implemented in `slot.c` (12 lines of C11 atomics).
+pub extern service EngineSlot {
+    fn load() -> u64 = "game2d_slot_load"
+    fn swap(next: u64) -> u64 = "game2d_slot_swap"
+}
+
+priv struct AtlasEntry {
+    asset_id: str
+    image: game2d.ffi.render.RgbaImage
+}
+
+priv struct EngineState {
+    seed: u32
+    session: game2d.sim.Session
+    clips: Map<str, game2d.audio.PcmClip>
+    atlases: Vec<AtlasEntry>
+    atlas_index_by_id: Map<str, u32>
+    rewind_buf: game2d.ffi.chrono.RewindBuffer
+    recorder: game2d.ffi.chrono.GhostRecorder
+    ghost: game2d.ffi.chrono.GhostPlayback
+    raw_frame: game2d.types.Frame2D
+    viewport: game2d.ffi.render.Viewport2D
+    active_room: str
+    rewinding: bool = false
+    deaths: u64 = 0
+    cleared: bool = false
+    rewind_audio_cursor: u64 = 0
+    quad_count: u32 = 0
+    light_count: u32 = 0
+    quads_flat: Vec<f32> = []
+    ambient_flat: Vec<f32> = []
+    lights_flat: Vec<f32> = []
+    hud_flat: Vec<f32> = []
+    pcm_flat: Vec<f32> = []
+}
+
+priv fn build_sorted_atlases() -> (Vec<AtlasEntry>, Map<str, u32>) {
+    let textures = game2d.ffi.chrono.build_chrono_textures()
+    let keys: Vec<str> = []
+    for k in textures.keys_view() {
+        keys.push(k.clone())
+    }
+    keys.sort_by { a, b => a.cmp(b) }
+
+    let atlases: Vec<AtlasEntry> = Vec.with_capacity(keys.len())
+    let index_map: Map<str, u32> = Map.new()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if textures.get_cloned(key) is .Some(img) {
+            let idx = atlases.len().to_u32()
+            index_map.insert(key.clone(), idx)
+            atlases.push(AtlasEntry { asset_id: key.clone(), image: move img })
+        }
+    }
+    (move atlases, move index_map)
+}
+
+priv fn build_room_reference_ghost(
+    room_id: str
+    clips: Map<str, game2d.audio.PcmClip>
+) -> game2d.ffi.chrono.GhostPlayback fails { game2d.types.GameError } {
+    let doc = game2d.ffi.chrono.build_chrono_document_starting_at(room_id)
+    let trace = game2d.ffi.chrono.scripted_room_trace(room_id)
+    provide { game2d.ffi.chrono.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips.clone()) } {
+        let sess = game2d.sim.Session.new(doc, trace.seed)?
+        let rec = game2d.ffi.chrono.GhostRecorder.new(trace.seed)
+        for i in 0..trace.inputs.len() {
+            let inp = trace.inputs[i]
+            let f = sess.step(inp)?
+            rec.record(inp, f)
+        }
+        rec.to_playback()
+    }
+}
+
+priv fn fill_silent_pcm(mut pcm: Vec<f32>) {
+    pcm.clear()
+    for _ in 0..AUDIO_PCM_FLOATS {
+        pcm.push(0.0f32)
+    }
+}
+
+priv fn fill_session_pcm(mut pcm: Vec<f32>, src: [f32]) {
+    pcm.clear()
+    let n = if src.len() < AUDIO_PCM_FLOATS { src.len() } else { AUDIO_PCM_FLOATS }
+    for i in 0..n {
+        pcm.push(src[i])
+    }
+    for _ in n..AUDIO_PCM_FLOATS {
+        pcm.push(0.0f32)
+    }
+}
+
+priv fn fill_rewind_pcm(mut st: EngineState) {
+    st.pcm_flat.clear()
+    if st.clips.get_view(game2d.ffi.chrono.SFX_REWIND) is .Some(clip) {
+        let total = clip.stereo.len()
+        if total >= 2u64 {
+            let cur = st.rewind_audio_cursor % total
+            for _ in 0..AUDIO_PCM_FLOATS {
+                st.pcm_flat.push(clip.stereo[cur] * 0.55f32)
+                cur = cur + 1u64
+                if cur >= total { cur = 0u64 }
+            }
+            st.rewind_audio_cursor = cur
+            return
+        }
+    }
+    for _ in 0..AUDIO_PCM_FLOATS {
+        st.pcm_flat.push(0.0f32)
+    }
+}
+
+priv fn rebuild_cached_buffers(mut st: EngineState) -> () fails { game2d.types.GameError } {
+    let dash_ready = game2d.ffi.chrono.frame_hero_dash_ready(st.raw_frame)
+    let fuel = std.f64.clamp(st.rewind_buf.fuel_fraction(), 0.0, 1.0)
+    let hud_state = game2d.ffi.chrono.ChronoHudState {
+        dash_ready
+        rewind_fuel: fuel
+        deaths: st.deaths
+        rewinding: st.rewinding
+    }
+    let display_frame = st.ghost.inject_into_frame(st.raw_frame)
+    game2d.ffi.chrono.update_frame_hud(mut display_frame, hud_state)
+
+    let dl = game2d.ffi.render.compile_frame(display_frame, st.viewport)?
+
+    // 1. Pack flat quad buffer (28 floats per quad)
+    st.quads_flat.clear()
+    let q_count = dl.quads.len()
+    for i in 0..q_count {
+        let q = dl.quads[i]
+        let atlas_id_f = -1.0f32
+        let u0 = if q.flip_x { 1.0f32 } else { 0.0f32 }
+        let u1 = if q.flip_x { 0.0f32 } else { 1.0f32 }
+        let v0 = if q.flip_y { 1.0f32 } else { 0.0f32 }
+        let v1 = if q.flip_y { 0.0f32 } else { 1.0f32 }
+
+        if !q.asset_id.is_empty() {
+            if st.atlas_index_by_id.get_cloned(q.asset_id) is .Some(a_idx) {
+                atlas_id_f = a_idx.to_f32()
+                let img = st.atlases[a_idx.to_u64()].image
+                if img.width > 0u64 && img.height > 0u64 {
+                    let (rx, ry, rw, rh) = game2d.ffi.render.resolve_sprite_rect(img, q.frame)
+                    let aw = img.width.to_f64()
+                    let ah = img.height.to_f64()
+                    let u_min = (rx.to_f64() / aw).to_f32()
+                    let u_max = ((rx + rw).to_f64() / aw).to_f32()
+                    let v_min = (ry.to_f64() / ah).to_f32()
+                    let v_max = ((ry + rh).to_f64() / ah).to_f32()
+                    u0 = if q.flip_x { u_max } else { u_min }
+                    u1 = if q.flip_x { u_min } else { u_max }
+                    v0 = if q.flip_y { v_max } else { v_min }
+                    v1 = if q.flip_y { v_min } else { v_max }
+                }
+            }
+        }
+
+        let flag_bits: u32 = (if q.unlit { QUAD_FLAG_UNLIT } else { 0u32 })
+            | (if q.blend == .Additive { QUAD_FLAG_ADDITIVE } else { 0u32 })
+
+        // [0..7] screen corners: TL, BL, BR, TR
+        st.quads_flat.push(q.sx0.to_f32())
+        st.quads_flat.push(q.sy0.to_f32())
+        st.quads_flat.push(q.sx1.to_f32())
+        st.quads_flat.push(q.sy1.to_f32())
+        st.quads_flat.push(q.sx2.to_f32())
+        st.quads_flat.push(q.sy2.to_f32())
+        st.quads_flat.push(q.sx3.to_f32())
+        st.quads_flat.push(q.sy3.to_f32())
+        // [8..15] world corners: TL, BL, BR, TR
+        st.quads_flat.push(q.wx0.to_f32())
+        st.quads_flat.push(q.wy0.to_f32())
+        st.quads_flat.push(q.wx1.to_f32())
+        st.quads_flat.push(q.wy1.to_f32())
+        st.quads_flat.push(q.wx2.to_f32())
+        st.quads_flat.push(q.wy2.to_f32())
+        st.quads_flat.push(q.wx3.to_f32())
+        st.quads_flat.push(q.wy3.to_f32())
+        // [16..19] resolved UV rect
+        st.quads_flat.push(u0)
+        st.quads_flat.push(v0)
+        st.quads_flat.push(u1)
+        st.quads_flat.push(v1)
+        // [20..23] tint RGB + combined opacity
+        st.quads_flat.push(q.tint.r.to_f32())
+        st.quads_flat.push(q.tint.g.to_f32())
+        st.quads_flat.push(q.tint.b.to_f32())
+        st.quads_flat.push(q.opacity.to_f32())
+        // [24..27] atlas_id, flags, pad0, pad1
+        st.quads_flat.push(atlas_id_f)
+        st.quads_flat.push(flag_bits.to_f32())
+        st.quads_flat.push(0.0f32)
+        st.quads_flat.push(0.0f32)
+    }
+    st.quad_count = q_count.to_u32()
+
+    // 2. Pack ambient + clear color (7 floats)
+    st.ambient_flat.clear()
+    st.ambient_flat.push(dl.lighting.ambient_r.to_f32())
+    st.ambient_flat.push(dl.lighting.ambient_g.to_f32())
+    st.ambient_flat.push(dl.lighting.ambient_b.to_f32())
+    st.ambient_flat.push(dl.clear_color.r.to_f32())
+    st.ambient_flat.push(dl.clear_color.g.to_f32())
+    st.ambient_flat.push(dl.clear_color.b.to_f32())
+    st.ambient_flat.push(dl.clear_color.a.to_f32())
+
+    // 3. Pack point lights (8 floats per light, capped at MAX_LIGHTS_2D = 32)
+    st.lights_flat.clear()
+    let max_l = game2d.types.MAX_LIGHTS_2D
+    let l_count = if dl.lighting.points.len() > max_l { max_l } else { dl.lighting.points.len() }
+    for i in 0..l_count {
+        let p = dl.lighting.points[i]
+        st.lights_flat.push(p.x.to_f32())
+        st.lights_flat.push(p.y.to_f32())
+        st.lights_flat.push(p.radius.to_f32())
+        st.lights_flat.push(p.falloff.to_f32())
+        st.lights_flat.push(p.r.to_f32())
+        st.lights_flat.push(p.g.to_f32())
+        st.lights_flat.push(p.b.to_f32())
+        st.lights_flat.push(p.intensity.to_f32())
+    }
+    st.light_count = l_count.to_u32()
+
+    // 4. Pack HUD & telemetry state (12 floats)
+    st.hud_flat.clear()
+    let room_num = game2d.ffi.chrono.room_number_for_scene(st.raw_frame.scene_id)
+    st.hud_flat.push(room_num.to_f32())
+    st.hud_flat.push(st.raw_frame.tick.to_f32())
+    st.hud_flat.push(st.raw_frame.score.to_f32())
+    st.hud_flat.push(st.raw_frame.health.to_f32())
+    st.hud_flat.push(st.deaths.to_f32())
+    st.hud_flat.push(if dash_ready { 1.0f32 } else { 0.0f32 })
+    st.hud_flat.push(if st.rewinding { 1.0f32 } else { 0.0f32 })
+    st.hud_flat.push(fuel.to_f32())
+    st.hud_flat.push(if st.ghost.is_enabled() { 1.0f32 } else { 0.0f32 })
+    st.hud_flat.push(if st.cleared { 1.0f32 } else { 0.0f32 })
+    st.hud_flat.push(st.viewport.width.to_f32())
+    st.hud_flat.push(st.viewport.height.to_f32())
+}
+
+priv fn reload_room(
+    mut st: EngineState
+    target_room: str
+    keep_player_ghost: bool
+) -> () fails { game2d.types.GameError } {
+    let doc = game2d.ffi.chrono.build_chrono_document_starting_at(target_room)
+    let ghost_was_enabled = st.ghost.is_enabled()
+    let next_ghost = if keep_player_ghost && st.recorder.len() >= 30u64 {
+        st.recorder.to_playback()
+    } else {
+        build_room_reference_ghost(target_room, st.clips)?
+    }
+    next_ghost.set_enabled(ghost_was_enabled)
+
+    let sess = game2d.sim.Session.new(doc, st.seed)?
+    let raw = sess.frame()?
+
+    st.session = move sess
+    st.rewind_buf.clear()
+    st.recorder = game2d.ffi.chrono.GhostRecorder.new(st.seed)
+    st.ghost = move next_ghost
+    st.raw_frame = move raw
+    st.active_room = target_room.clone()
+    st.rewinding = false
+    st.deaths = 0u64
+    st.cleared = false
+    st.rewind_audio_cursor = 0u64
+    fill_silent_pcm(mut st.pcm_flat)
+    rebuild_cached_buffers(mut st)?
+}
+
+priv fn room_id_from_select(room_select: u32) -> Option<str> {
+    if room_select == 1u32 { return .Some(game2d.ffi.chrono.ROOM_1_ID.clone()) }
+    if room_select == 2u32 { return .Some(game2d.ffi.chrono.ROOM_2_ID.clone()) }
+    if room_select == 3u32 { return .Some(game2d.ffi.chrono.ROOM_3_ID.clone()) }
+    .None
+}
+
+// --- Plain Blood API (callable by tests in other packages via `provide { EngineSlot }`) ---
+
+pub fn engine_init(seed: u32, width: u32, height: u32) -> i32 needs { EngineSlot } {
+    if width == 0u32 || height == 0u32 {
+        return ERR_INVALID_ARGS
+    }
+    let actual_seed = if seed == 0u32 { game2d.ffi.chrono.CHRONO_DEFAULT_SEED } else { seed }
+    let res: Option<EngineState> = try {
+        let start_room = game2d.ffi.chrono.ROOM_1_ID.clone()
+        let doc = game2d.ffi.chrono.build_chrono_document_starting_at(start_room)
+        let clips = game2d.ffi.chrono.build_chrono_audio_clips()?
+        let (atlases, atlas_index_by_id) = build_sorted_atlases()
+        let ghost = build_room_reference_ghost(start_room, clips)?
+        let sess = game2d.sim.Session.new(doc, actual_seed)?
+        let raw = sess.frame()?
+
+        let st = EngineState {
+            seed: actual_seed
+            session: move sess
+            clips: move clips
+            atlases: move atlases
+            atlas_index_by_id: move atlas_index_by_id
+            rewind_buf: game2d.ffi.chrono.RewindBuffer.default_buffer()
+            recorder: game2d.ffi.chrono.GhostRecorder.new(actual_seed)
+            ghost: move ghost
+            raw_frame: move raw
+            viewport: game2d.ffi.render.Viewport2D.new(width.to_u64(), height.to_u64())
+            active_room: start_room
+        }
+        fill_silent_pcm(mut st.pcm_flat)
+        rebuild_cached_buffers(mut st)?
+        .Some(move st)
+    } catch {
+        game2d.types.GameError { .. } => .None
+    }
+
+    let .Some(engine) = move res else {
+        return ERR_SIM_FAILURE
+    }
+    let handle = std.hot.box_new_shared(move engine)
+    let prev = EngineSlot.swap(handle)
+    if prev != 0u64 {
+        let _ = std.hot.try_box_drop<EngineState>(prev)
+    }
+    0i32
+}
+
+pub fn engine_destroy() needs { EngineSlot } {
+    let prev = EngineSlot.swap(0u64)
+    if prev != 0u64 {
+        let _ = std.hot.try_box_drop<EngineState>(prev)
+    }
+}
+
+pub fn engine_resize(width: u32, height: u32) -> i32 needs { EngineSlot } {
+    if width == 0u32 || height == 0u32 {
+        return ERR_INVALID_ARGS
+    }
+    let handle = EngineSlot.load()
+    if handle == 0u64 {
+        return ERR_NOT_INITIALIZED
+    }
+    let res = std.hot.try_with_box_mut<EngineState, i32>(handle, { mut st =>
+        let prev_vp = st.viewport
+        st.viewport = game2d.ffi.render.Viewport2D.new(width.to_u64(), height.to_u64())
+        try {
+            rebuild_cached_buffers(mut st)?
+            0i32
+        } catch {
+            game2d.types.GameError { .. } => {
+                st.viewport = prev_vp
+                ERR_SIM_FAILURE
+            }
+        }
+    })
+    res ?? ERR_NOT_INITIALIZED
+}
+
+pub fn engine_step(move_x: f32, aim_y: f32, flags: u32, room_select: u32) -> i32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 {
+        return ERR_NOT_INITIALIZED
+    }
+    let res = std.hot.try_with_box_mut<EngineState, i32>(handle, { mut st =>
+        if (flags & FLAG_TOGGLE_GHOST) != 0u32 {
+            let next_on = !st.ghost.is_enabled()
+            st.ghost.set_enabled(next_on)
+        }
+
+        if room_id_from_select(room_select) is .Some(target_room) {
+            return try {
+                reload_room(mut st, target_room, false)?
+                0i32
+            } catch {
+                game2d.types.GameError { .. } => ERR_SIM_FAILURE
+            }
+        }
+
+        if (flags & FLAG_RESTART) != 0u32 {
+            let cur_room = st.active_room.clone()
+            return try {
+                reload_room(mut st, cur_room, true)?
+                0i32
+            } catch {
+                game2d.types.GameError { .. } => ERR_SIM_FAILURE
+            }
+        }
+
+        if (flags & FLAG_REWIND) != 0u32 {
+            if !st.rewind_buf.is_empty() {
+                st.rewinding = true
+                return try {
+                    if st.rewind_buf.step_rewind(mut st.session)? is .Some(rf) {
+                        st.recorder.truncate_to_tick(st.session.tick())
+                        st.active_room = rf.scene_id.clone()
+                        st.cleared = false
+                        st.raw_frame = move rf
+                    }
+                    fill_rewind_pcm(mut st)
+                    rebuild_cached_buffers(mut st)?
+                    0i32
+                } catch {
+                    game2d.types.GameError { .. } => ERR_SIM_FAILURE
+                }
+            }
+            st.rewinding = false
+            fill_silent_pcm(mut st.pcm_flat)
+            return try {
+                rebuild_cached_buffers(mut st)?
+                0i32
+            } catch {
+                game2d.types.GameError { .. } => ERR_SIM_FAILURE
+            }
+        }
+
+        st.rewinding = false
+        let mx = std.f64.clamp(move_x.to_f64(), -1.0, 1.0)
+        let my = std.f64.clamp(aim_y.to_f64(), -1.0, 1.0)
+        let jump = (flags & FLAG_JUMP) != 0u32
+        let dash = (flags & FLAG_DASH) != 0u32
+        let inp = game2d.ffi.chrono.make_chrono_input(game2d.ffi.chrono.ChronoControlInput {
+            mx
+            my
+            jump
+            dash
+        })
+
+        try {
+            let pre_snap = st.session.snapshot()?
+            st.rewind_buf.push(move pre_snap)
+            let raw = provide {
+                game2d.ffi.chrono.ChronoBehaviors,
+                game2d.sim.GameAssets.Memory(st.clips.clone())
+            } {
+                st.session.step(inp)?
+            }
+            st.recorder.record(inp, raw)
+            if game2d.ffi.chrono.frame_has_event(raw, "hazard_hit") {
+                st.deaths = st.deaths + 1u64
+            }
+            if game2d.ffi.chrono.frame_has_event(raw, "summit_cleared") {
+                st.cleared = true
+            }
+            st.active_room = raw.scene_id.clone()
+            st.raw_frame = move raw
+            let tick_pcm = st.session.last_audio_pcm()
+            fill_session_pcm(mut st.pcm_flat, tick_pcm.view_of())
+            rebuild_cached_buffers(mut st)?
+            0i32
+        } catch {
+            game2d.types.GameError { .. } => ERR_SIM_FAILURE
+        }
+    })
+    res ?? ERR_NOT_INITIALIZED
+}
+
+pub fn engine_atlas_count() -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st => st.atlases.len().to_u32() }) ?? 0u32
+}
+
+pub fn engine_atlas_width(idx: u32) -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st =>
+        let i = idx.to_u64()
+        if i >= st.atlases.len() { 0u32 } else { st.atlases[i].image.width.to_u32() }
+    }) ?? 0u32
+}
+
+pub fn engine_atlas_height(idx: u32) -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st =>
+        let i = idx.to_u64()
+        if i >= st.atlases.len() { 0u32 } else { st.atlases[i].image.height.to_u32() }
+    }) ?? 0u32
+}
+
+pub fn engine_atlas_copy_rgba(idx: u32, mut out: [u8]) -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st =>
+        let i = idx.to_u64()
+        if i >= st.atlases.len() { return 0u32 }
+        let px = st.atlases[i].image.pixels
+        let n = if px.len() < out.len() { px.len() } else { out.len() }
+        for b in 0..n {
+            out[b] = px[b]
+        }
+        n.to_u32()
+    }) ?? 0u32
+}
+
+pub fn engine_quad_count() -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st => st.quad_count }) ?? 0u32
+}
+
+pub fn engine_copy_quads(mut out: [f32]) -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st =>
+        let avail_quads = st.quad_count.to_u64()
+        let cap_quads = out.len() / QUAD_STRIDE_F32
+        let copy_quads = if avail_quads < cap_quads { avail_quads } else { cap_quads }
+        let n = copy_quads * QUAD_STRIDE_F32
+        let src_len = st.quads_flat.len()
+        let count = if n < src_len { n } else { src_len }
+        for i in 0..count {
+            out[i] = st.quads_flat[i]
+        }
+        count.to_u32()
+    }) ?? 0u32
+}
+
+pub fn engine_light_count() -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st => st.light_count }) ?? 0u32
+}
+
+pub fn engine_copy_ambient(mut out: [f32]) -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st =>
+        let n = if st.ambient_flat.len() < out.len() { st.ambient_flat.len() } else { out.len() }
+        for i in 0..n {
+            out[i] = st.ambient_flat[i]
+        }
+        n.to_u32()
+    }) ?? 0u32
+}
+
+pub fn engine_copy_lights(mut out: [f32]) -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st =>
+        let avail_lights = st.light_count.to_u64()
+        let cap_lights = out.len() / LIGHT_STRIDE_F32
+        let copy_lights = if avail_lights < cap_lights { avail_lights } else { cap_lights }
+        let n = copy_lights * LIGHT_STRIDE_F32
+        let src_len = st.lights_flat.len()
+        let count = if n < src_len { n } else { src_len }
+        for i in 0..count {
+            out[i] = st.lights_flat[i]
+        }
+        count.to_u32()
+    }) ?? 0u32
+}
+
+pub fn engine_copy_hud_state(mut out: [f32]) -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st =>
+        let n = if st.hud_flat.len() < out.len() { st.hud_flat.len() } else { out.len() }
+        for i in 0..n {
+            out[i] = st.hud_flat[i]
+        }
+        n.to_u32()
+    }) ?? 0u32
+}
+
+pub fn engine_copy_audio_pcm(mut out: [f32]) -> u32 needs { EngineSlot } {
+    let handle = EngineSlot.load()
+    if handle == 0u64 { return 0u32 }
+    std.hot.try_with_box<EngineState, u32>(handle, { st =>
+        let n = if st.pcm_flat.len() < out.len() { st.pcm_flat.len() } else { out.len() }
+        for i in 0..n {
+            out[i] = st.pcm_flat[i]
+        }
+        n.to_u32()
+    }) ?? 0u32
+}
+
+// --- Exported C ABI Symbols (`game2d_ffi.h`) ---
+
+@export("game2d_init")
+pub fn game2d_init(seed: u32, width: u32, height: u32) -> i32 {
+    provide { EngineSlot } { engine_init(seed, width, height) }
+}
+
+@export("game2d_destroy")
+pub fn game2d_destroy() {
+    provide { EngineSlot } { engine_destroy() }
+}
+
+@export("game2d_resize")
+pub fn game2d_resize(width: u32, height: u32) -> i32 {
+    provide { EngineSlot } { engine_resize(width, height) }
+}
+
+@export("game2d_step")
+pub fn game2d_step(move_x: f32, aim_y: f32, flags: u32, room_select: u32) -> i32 {
+    provide { EngineSlot } { engine_step(move_x, aim_y, flags, room_select) }
+}
+
+@export("game2d_atlas_count")
+pub fn game2d_atlas_count() -> u32 {
+    provide { EngineSlot } { engine_atlas_count() }
+}
+
+@export("game2d_atlas_width")
+pub fn game2d_atlas_width(idx: u32) -> u32 {
+    provide { EngineSlot } { engine_atlas_width(idx) }
+}
+
+@export("game2d_atlas_height")
+pub fn game2d_atlas_height(idx: u32) -> u32 {
+    provide { EngineSlot } { engine_atlas_height(idx) }
+}
+
+@export("game2d_atlas_copy_rgba")
+pub fn game2d_atlas_copy_rgba(idx: u32, mut out: [u8]) -> u32 {
+    provide { EngineSlot } { engine_atlas_copy_rgba(idx, mut out) }
+}
+
+@export("game2d_quad_count")
+pub fn game2d_quad_count() -> u32 {
+    provide { EngineSlot } { engine_quad_count() }
+}
+
+@export("game2d_copy_quads")
+pub fn game2d_copy_quads(mut out: [f32]) -> u32 {
+    provide { EngineSlot } { engine_copy_quads(mut out) }
+}
+
+@export("game2d_light_count")
+pub fn game2d_light_count() -> u32 {
+    provide { EngineSlot } { engine_light_count() }
+}
+
+@export("game2d_copy_ambient")
+pub fn game2d_copy_ambient(mut out: [f32]) -> u32 {
+    provide { EngineSlot } { engine_copy_ambient(mut out) }
+}
+
+@export("game2d_copy_lights")
+pub fn game2d_copy_lights(mut out: [f32]) -> u32 {
+    provide { EngineSlot } { engine_copy_lights(mut out) }
+}
+
+@export("game2d_copy_hud_state")
+pub fn game2d_copy_hud_state(mut out: [f32]) -> u32 {
+    provide { EngineSlot } { engine_copy_hud_state(mut out) }
+}
+
+@export("game2d_copy_audio_pcm")
+pub fn game2d_copy_audio_pcm(mut out: [f32]) -> u32 {
+    provide { EngineSlot } { engine_copy_audio_pcm(mut out) }
+}

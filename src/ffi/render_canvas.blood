@@ -1,0 +1,1051 @@
+namespace game2d.ffi.render
+
+/// Pure-Blood mutable RGBA8 2D pixel canvas for procedural sprite, tile, and backdrop authoring.
+@derive(Eq, Show)
+pub struct Canvas {
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub pixels: Vec<u8> = []
+}
+
+/// Character-to-color mapping used by `blit_pattern` for code-defined pixel art.
+@derive(Eq, Show)
+pub struct Palette {
+    pub entries: Map<u8, game2d.types.Color> = Map.new()
+}
+
+// --- Internal math & deterministic hash helpers ---
+
+priv fn cmin(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+priv fn cmax(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+priv fn cclamp(x: f64, lo: f64, hi: f64) -> f64 { cmin(cmax(x, lo), hi) }
+priv fn clerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+priv fn lerp_color(a: game2d.types.Color, b: game2d.types.Color, t: f64) -> game2d.types.Color {
+    let u = cclamp(t, 0.0, 1.0)
+    game2d.types.Color {
+        r: clerp(a.r, b.r, u)
+        g: clerp(a.g, b.g, u)
+        b: clerp(a.b, b.b, u)
+        a: clerp(a.a, b.a, u)
+    }
+}
+
+priv fn imin(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+priv fn imax(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+priv fn iabs(a: i64) -> i64 { if a < 0 { -a } else { a } }
+
+@overflow(wrap)
+priv fn hash_2d(x: u64, y: u64, seed: u64) -> u64 {
+    let h = seed ^ (x * 11400714819323198485u64) ^ (y * 14029467366897019727u64)
+    let h2 = (h ^ (h >> 30u64)) * 13787848793156543929u64
+    let h3 = (h2 ^ (h2 >> 27u64)) * 10723151780598845931u64
+    h3 ^ (h3 >> 31u64)
+}
+
+@overflow(wrap)
+priv fn rng_next(state: u64) -> u64 {
+    state * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+priv fn hash_unit(h: u64) -> f64 {
+    ((h >> 40u64) & 16777215u64).to_f64() / 16777215.0
+}
+
+priv fn canvas_edge_fn(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
+    (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+}
+
+// --- Palette ---
+
+pub fn Palette.new() -> Palette {
+    Palette { entries: Map.new() }
+}
+
+pub fn Palette.set(mut p: Palette, ch: u8, color: game2d.types.Color) {
+    p.entries.insert(ch, color)
+}
+
+pub fn Palette.with(move p: Palette, ch: u8, color: game2d.types.Color) -> Palette {
+    p.entries.insert(ch, color)
+    move p
+}
+
+pub fn Palette.with_hex(move p: Palette, ch: u8, hex: str) -> Palette fails { game2d.types.GameError } {
+    let c = game2d.types.Color.from_hex(hex)?
+    p.entries.insert(ch, c)
+    move p
+}
+
+pub fn Palette.get(p: Palette, ch: u8) -> Option<game2d.types.Color> {
+    p.entries.get_cloned(ch)
+}
+
+// --- Canvas constructors & conversion ---
+
+/// Creates a transparent `width x height` RGBA8 canvas.
+pub fn Canvas.new(width: u64, height: u64) -> Canvas {
+    let total = width * height * 4
+    let pixels = Vec.filled<u8>(total, 0u8)
+    Canvas { width, height, pixels: move pixels }
+}
+
+/// Creates a `width x height` RGBA8 canvas pre-filled with `color`.
+pub fn Canvas.filled(width: u64, height: u64, color: game2d.types.Color) -> Canvas {
+    let r = to_u8_channel(color.r)
+    let g = to_u8_channel(color.g)
+    let b = to_u8_channel(color.b)
+    let a = to_u8_channel(color.a)
+    let count = width * height
+    let pixels: Vec<u8> = Vec.with_capacity(count * 4)
+    for _ in 0..count {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+    }
+    Canvas { width, height, pixels: move pixels }
+}
+
+/// Copies an `RgbaImage` into an editable `Canvas`.
+pub fn Canvas.from_image(img: RgbaImage) -> Canvas {
+    Canvas { width: img.width, height: img.height, pixels: img.pixels.clone() }
+}
+
+/// Builds a `Canvas` sized to the ASCII pattern rows and blits the pattern at `(0, 0)`.
+pub fn Canvas.from_pattern(rows: Vec<str>, palette: Palette) -> Canvas {
+    let h = rows.len()
+    let w: u64 = 0
+    for row in rows {
+        let bytes: [u8] = row
+        if bytes.len() > w { w = bytes.len() }
+    }
+    let c = Canvas.new(w, h)
+    blit_pattern(mut c, 0, 0, rows, palette)
+    move c
+}
+
+/// Clones the canvas pixels into an `RgbaImage`.
+pub fn Canvas.to_image(c: Canvas) -> RgbaImage {
+    RgbaImage { width: c.width, height: c.height, pixels: c.pixels.clone() }
+}
+
+/// Moves the canvas pixel buffer into an `RgbaImage` without copying.
+pub fn Canvas.into_image(move c: Canvas) -> RgbaImage {
+    RgbaImage { width: c.width, height: c.height, pixels: move c.pixels }
+}
+
+// --- Pixel access & blending ---
+
+/// Overwrites every pixel in the canvas with `color`.
+pub fn Canvas.clear(mut c: Canvas, color: game2d.types.Color) {
+    let r = to_u8_channel(color.r)
+    let g = to_u8_channel(color.g)
+    let b = to_u8_channel(color.b)
+    let a = to_u8_channel(color.a)
+    let count = c.width * c.height
+    for i in 0..count {
+        let off = i * 4
+        c.pixels[off] = r
+        c.pixels[off + 1] = g
+        c.pixels[off + 2] = b
+        c.pixels[off + 3] = a
+    }
+}
+
+/// Sets pixel `(x, y)` directly if within canvas bounds.
+pub fn Canvas.set_pixel(mut c: Canvas, x: i64, y: i64, color: game2d.types.Color) {
+    if x < 0 || y < 0 { return }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= c.width || uy >= c.height { return }
+    let idx = (uy * c.width + ux) * 4
+    c.pixels[idx] = to_u8_channel(color.r)
+    c.pixels[idx + 1] = to_u8_channel(color.g)
+    c.pixels[idx + 2] = to_u8_channel(color.b)
+    c.pixels[idx + 3] = to_u8_channel(color.a)
+}
+
+/// Reads pixel `(x, y)` as raw RGBA8 bytes, returning `(0, 0, 0, 0)` when out of bounds.
+pub fn Canvas.get_rgba(c: Canvas, x: i64, y: i64) -> (u8, u8, u8, u8) {
+    if x < 0 || y < 0 { return (0u8, 0u8, 0u8, 0u8) }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= c.width || uy >= c.height { return (0u8, 0u8, 0u8, 0u8) }
+    let idx = (uy * c.width + ux) * 4
+    (c.pixels[idx], c.pixels[idx + 1], c.pixels[idx + 2], c.pixels[idx + 3])
+}
+
+/// Reads pixel `(x, y)` as normalized linear `Color`, returning transparent when out of bounds.
+pub fn Canvas.get_pixel(c: Canvas, x: i64, y: i64) -> game2d.types.Color {
+    let (r, g, b, a) = Canvas.get_rgba(c, x, y)
+    game2d.types.Color {
+        r: r.to_f64() / 255.0
+        g: g.to_f64() / 255.0
+        b: b.to_f64() / 255.0
+        a: a.to_f64() / 255.0
+    }
+}
+
+/// Blends `color` onto pixel `(x, y)` using straight-alpha source-over or additive compositing.
+pub fn Canvas.blend_pixel(
+    mut c: Canvas
+    x: i64
+    y: i64
+    color: game2d.types.Color
+    blend: game2d.types.BlendMode
+) {
+    if x < 0 || y < 0 { return }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= c.width || uy >= c.height { return }
+    let sa = cclamp(color.a, 0.0, 1.0)
+    if sa <= 0.0 { return }
+    let sr = cclamp(color.r, 0.0, 1.0)
+    let sg = cclamp(color.g, 0.0, 1.0)
+    let sb = cclamp(color.b, 0.0, 1.0)
+    let idx = (uy * c.width + ux) * 4
+    let dr = c.pixels[idx].to_f64() / 255.0
+    let dg = c.pixels[idx + 1].to_f64() / 255.0
+    let db = c.pixels[idx + 2].to_f64() / 255.0
+    let da = c.pixels[idx + 3].to_f64() / 255.0
+
+    if blend == .Additive {
+        let out_a = cclamp(da + sa * (1.0 - da), 0.0, 1.0)
+        if out_a <= 0.000001 { return }
+        let out_r = cclamp((dr * da + sr * sa) / out_a, 0.0, 1.0)
+        let out_g = cclamp((dg * da + sg * sa) / out_a, 0.0, 1.0)
+        let out_b = cclamp((db * da + sb * sa) / out_a, 0.0, 1.0)
+        c.pixels[idx] = to_u8_channel(out_r)
+        c.pixels[idx + 1] = to_u8_channel(out_g)
+        c.pixels[idx + 2] = to_u8_channel(out_b)
+        c.pixels[idx + 3] = to_u8_channel(out_a)
+        return
+    }
+
+    if sa >= 1.0 {
+        c.pixels[idx] = to_u8_channel(sr)
+        c.pixels[idx + 1] = to_u8_channel(sg)
+        c.pixels[idx + 2] = to_u8_channel(sb)
+        c.pixels[idx + 3] = 255u8
+        return
+    }
+
+    let out_a = sa + da * (1.0 - sa)
+    if out_a <= 0.000001 { return }
+    let inv = 1.0 / out_a
+    let out_r = (sr * sa + dr * da * (1.0 - sa)) * inv
+    let out_g = (sg * sa + dg * da * (1.0 - sa)) * inv
+    let out_b = (sb * sa + db * da * (1.0 - sa)) * inv
+    c.pixels[idx] = to_u8_channel(out_r)
+    c.pixels[idx + 1] = to_u8_channel(out_g)
+    c.pixels[idx + 2] = to_u8_channel(out_b)
+    c.pixels[idx + 3] = to_u8_channel(out_a)
+}
+
+// --- 2D Drawing primitives ---
+
+/// Draws an alpha-blended filled rectangle `[x, x + w) x [y, y + h)`.
+pub fn Canvas.fill_rect(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: game2d.types.Color) {
+    if w <= 0 || h <= 0 || color.a <= 0.0 || c.width == 0 || c.height == 0 { return }
+    let x0 = imax(0, x)
+    let y0 = imax(0, y)
+    let x1 = imin(c.width.to_i64(), x + w)
+    let y1 = imin(c.height.to_i64(), y + h)
+    if x0 >= x1 || y0 >= y1 { return }
+    let py = y0
+    while py < y1 {
+        let px = x0
+        while px < x1 {
+            Canvas.blend_pixel(mut c, px, py, color, .Alpha)
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+/// Draws a rectangular border of `thickness` pixels inside `[x, x + w) x [y, y + h)`.
+pub fn Canvas.stroke_rect(
+    mut c: Canvas
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+    thickness: i64
+    color: game2d.types.Color
+) {
+    if w <= 0 || h <= 0 || thickness <= 0 || color.a <= 0.0 { return }
+    let t = imin(thickness, imin((w + 1) / 2, (h + 1) / 2))
+    let t_eff = if t < 1 { 1 } else { t }
+    Canvas.fill_rect(mut c, x, y, w, t_eff, color)
+    if h > t_eff {
+        Canvas.fill_rect(mut c, x, y + h - t_eff, w, t_eff, color)
+    }
+    let inner_h = h - 2 * t_eff
+    if inner_h > 0 {
+        Canvas.fill_rect(mut c, x, y + t_eff, t_eff, inner_h, color)
+        if w > t_eff {
+            Canvas.fill_rect(mut c, x + w - t_eff, y + t_eff, t_eff, inner_h, color)
+        }
+    }
+}
+
+/// Draws a filled rectangle with rounded corners of radius `radius`.
+pub fn Canvas.fill_rounded_rect(
+    mut c: Canvas
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+    radius: f64
+    color: game2d.types.Color
+) {
+    if w <= 0 || h <= 0 || color.a <= 0.0 || c.width == 0 || c.height == 0 { return }
+    let x0 = imax(0, x)
+    let y0 = imax(0, y)
+    let x1 = imin(c.width.to_i64(), x + w)
+    let y1 = imin(c.height.to_i64(), y + h)
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let r = cclamp(radius, 0.0, cmin(w.to_f64(), h.to_f64()) * 0.5)
+    let cx = x.to_f64() + w.to_f64() * 0.5
+    let cy = y.to_f64() + h.to_f64() * 0.5
+    let hx = w.to_f64() * 0.5 - r
+    let hy = h.to_f64() * 0.5 - r
+
+    let py = y0
+    while py < y1 {
+        let dy = std.f64.abs((py.to_f64() + 0.5) - cy) - hy
+        let qy = cmax(dy, 0.0)
+        let px = x0
+        while px < x1 {
+            let dx = std.f64.abs((px.to_f64() + 0.5) - cx) - hx
+            let qx = cmax(dx, 0.0)
+            if std.f64.hypot(qx, qy) <= r + 0.0001 {
+                Canvas.blend_pixel(mut c, px, py, color, .Alpha)
+            }
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+/// Draws a filled circle centered at `(cx, cy)` with radius `radius`.
+pub fn Canvas.fill_circle(mut c: Canvas, cx: f64, cy: f64, radius: f64, color: game2d.types.Color) {
+    if radius <= 0.0 || color.a <= 0.0 || c.width == 0 || c.height == 0 { return }
+    let x0 = imax(0, std.f64.floor(cx - radius).to_i64())
+    let y0 = imax(0, std.f64.floor(cy - radius).to_i64())
+    let x1 = imin(c.width.to_i64(), std.f64.ceil(cx + radius).to_i64())
+    let y1 = imin(c.height.to_i64(), std.f64.ceil(cy + radius).to_i64())
+    let r2 = radius * radius
+    let py = y0
+    while py < y1 {
+        let dy = (py.to_f64() + 0.5) - cy
+        let px = x0
+        while px < x1 {
+            let dx = (px.to_f64() + 0.5) - cx
+            if dx * dx + dy * dy <= r2 {
+                Canvas.blend_pixel(mut c, px, py, color, .Alpha)
+            }
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+/// Draws a filled ellipse centered at `(cx, cy)` with semi-axes `(rx, ry)`.
+pub fn Canvas.fill_ellipse(
+    mut c: Canvas
+    cx: f64
+    cy: f64
+    rx: f64
+    ry: f64
+    color: game2d.types.Color
+) {
+    if rx <= 0.0 || ry <= 0.0 || color.a <= 0.0 || c.width == 0 || c.height == 0 { return }
+    let x0 = imax(0, std.f64.floor(cx - rx).to_i64())
+    let y0 = imax(0, std.f64.floor(cy - ry).to_i64())
+    let x1 = imin(c.width.to_i64(), std.f64.ceil(cx + rx).to_i64())
+    let y1 = imin(c.height.to_i64(), std.f64.ceil(cy + ry).to_i64())
+    let inv_rx = 1.0 / rx
+    let inv_ry = 1.0 / ry
+    let py = y0
+    while py < y1 {
+        let ny = ((py.to_f64() + 0.5) - cy) * inv_ry
+        let px = x0
+        while px < x1 {
+            let nx = ((px.to_f64() + 0.5) - cx) * inv_rx
+            if nx * nx + ny * ny <= 1.0 {
+                Canvas.blend_pixel(mut c, px, py, color, .Alpha)
+            }
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+/// Draws a filled ring (annulus) between `inner_r` and `outer_r`.
+pub fn Canvas.fill_ring(
+    mut c: Canvas
+    cx: f64
+    cy: f64
+    outer_r: f64
+    inner_r: f64
+    color: game2d.types.Color
+) {
+    if outer_r <= 0.0 || outer_r <= inner_r || color.a <= 0.0 || c.width == 0 || c.height == 0 {
+        return
+    }
+    let ir = cmax(0.0, inner_r)
+    let x0 = imax(0, std.f64.floor(cx - outer_r).to_i64())
+    let y0 = imax(0, std.f64.floor(cy - outer_r).to_i64())
+    let x1 = imin(c.width.to_i64(), std.f64.ceil(cx + outer_r).to_i64())
+    let y1 = imin(c.height.to_i64(), std.f64.ceil(cy + outer_r).to_i64())
+    let out2 = outer_r * outer_r
+    let in2 = ir * ir
+    let py = y0
+    while py < y1 {
+        let dy = (py.to_f64() + 0.5) - cy
+        let px = x0
+        while px < x1 {
+            let dx = (px.to_f64() + 0.5) - cx
+            let d2 = dx * dx + dy * dy
+            if d2 <= out2 && d2 >= in2 {
+                Canvas.blend_pixel(mut c, px, py, color, .Alpha)
+            }
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+/// Draws a filled triangle `(x0, y0) - (x1, y1) - (x2, y2)`.
+pub fn Canvas.fill_triangle(
+    mut c: Canvas
+    x0: f64, y0: f64
+    x1: f64, y1: f64
+    x2: f64, y2: f64
+    color: game2d.types.Color
+) {
+    if color.a <= 0.0 || c.width == 0 || c.height == 0 { return }
+    let area = canvas_edge_fn(x0, y0, x1, y1, x2, y2)
+    if std.f64.abs(area) < 0.000001 { return }
+    let inv = 1.0 / area
+    let min_x = imax(0, std.f64.floor(cmin(x0, cmin(x1, x2))).to_i64())
+    let min_y = imax(0, std.f64.floor(cmin(y0, cmin(y1, y2))).to_i64())
+    let max_x = imin(c.width.to_i64(), std.f64.ceil(cmax(x0, cmax(x1, x2))).to_i64())
+    let max_y = imin(c.height.to_i64(), std.f64.ceil(cmax(y0, cmax(y1, y2))).to_i64())
+    let py = min_y
+    while py < max_y {
+        let cy = py.to_f64() + 0.5
+        let px = min_x
+        while px < max_x {
+            let cx = px.to_f64() + 0.5
+            let w0 = canvas_edge_fn(x1, y1, x2, y2, cx, cy) * inv
+            let w1 = canvas_edge_fn(x2, y2, x0, y0, cx, cy) * inv
+            let w2 = canvas_edge_fn(x0, y0, x1, y1, cx, cy) * inv
+            if w0 >= -0.000001 && w1 >= -0.000001 && w2 >= -0.000001 {
+                Canvas.blend_pixel(mut c, px, py, color, .Alpha)
+            }
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+/// Draws a 1px crisp Bresenham line between `(x0, y0)` and `(x1, y1)`.
+pub fn Canvas.draw_line(
+    mut c: Canvas
+    x0: i64, y0: i64
+    x1: i64, y1: i64
+    color: game2d.types.Color
+) {
+    if color.a <= 0.0 || c.width == 0 || c.height == 0 { return }
+    let dx = iabs(x1 - x0)
+    let dy = -iabs(y1 - y0)
+    let sx = if x0 < x1 { 1 } else { -1 }
+    let sy = if y0 < y1 { 1 } else { -1 }
+    let err = dx + dy
+    let x = x0
+    let y = y0
+    loop () {
+        Canvas.blend_pixel(mut c, x, y, color, .Alpha)
+        if x == x1 && y == y1 { break }
+        let e2 = 2 * err
+        if e2 >= dy {
+            err = err + dy
+            x = x + sx
+        }
+        if e2 <= dx {
+            err = err + dx
+            y = y + sy
+        }
+        continue()
+    }
+}
+
+/// Draws a rounded capsule (thick line segment with circular endcaps) of given `radius`.
+pub fn Canvas.draw_capsule(
+    mut c: Canvas
+    x0: f64, y0: f64
+    x1: f64, y1: f64
+    radius: f64
+    color: game2d.types.Color
+) {
+    if radius <= 0.0 || color.a <= 0.0 || c.width == 0 || c.height == 0 { return }
+    let min_x = imax(0, std.f64.floor(cmin(x0, x1) - radius).to_i64())
+    let min_y = imax(0, std.f64.floor(cmin(y0, y1) - radius).to_i64())
+    let max_x = imin(c.width.to_i64(), std.f64.ceil(cmax(x0, x1) + radius).to_i64())
+    let max_y = imin(c.height.to_i64(), std.f64.ceil(cmax(y0, y1) + radius).to_i64())
+    let vx = x1 - x0
+    let vy = y1 - y0
+    let len_sq = vx * vx + vy * vy
+    let r2 = radius * radius
+
+    let py = min_y
+    while py < max_y {
+        let cy = py.to_f64() + 0.5
+        let px = min_x
+        while px < max_x {
+            let cx = px.to_f64() + 0.5
+            let t = if len_sq > 0.000001 {
+                cclamp(((cx - x0) * vx + (cy - y0) * vy) / len_sq, 0.0, 1.0)
+            } else {
+                0.0
+            }
+            let proj_x = x0 + vx * t
+            let proj_y = y0 + vy * t
+            let dx = cx - proj_x
+            let dy = cy - proj_y
+            if dx * dx + dy * dy <= r2 {
+                Canvas.blend_pixel(mut c, px, py, color, .Alpha)
+            }
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+/// Fills `[x, x + w) x [y, y + h)` with a vertical linear gradient from `top` to `bottom`.
+pub fn Canvas.linear_gradient_v(
+    mut c: Canvas
+    x: i64, y: i64
+    w: i64, h: i64
+    top: game2d.types.Color
+    bottom: game2d.types.Color
+) {
+    if w <= 0 || h <= 0 || c.width == 0 || c.height == 0 { return }
+    let x0 = imax(0, x)
+    let y0 = imax(0, y)
+    let x1 = imin(c.width.to_i64(), x + w)
+    let y1 = imin(c.height.to_i64(), y + h)
+    if x0 >= x1 || y0 >= y1 { return }
+    let denom = if h > 1 { (h - 1).to_f64() } else { 1.0 }
+    let py = y0
+    while py < y1 {
+        let t = (py - y).to_f64() / denom
+        let col = lerp_color(top, bottom, t)
+        let px = x0
+        while px < x1 {
+            Canvas.blend_pixel(mut c, px, py, col, .Alpha)
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+/// Fills `[x, x + w) x [y, y + h)` with a horizontal linear gradient from `left` to `right`.
+pub fn Canvas.linear_gradient_h(
+    mut c: Canvas
+    x: i64, y: i64
+    w: i64, h: i64
+    left: game2d.types.Color
+    right: game2d.types.Color
+) {
+    if w <= 0 || h <= 0 || c.width == 0 || c.height == 0 { return }
+    let x0 = imax(0, x)
+    let y0 = imax(0, y)
+    let x1 = imin(c.width.to_i64(), x + w)
+    let y1 = imin(c.height.to_i64(), y + h)
+    if x0 >= x1 || y0 >= y1 { return }
+    let denom = if w > 1 { (w - 1).to_f64() } else { 1.0 }
+    let px = x0
+    while px < x1 {
+        let t = (px - x).to_f64() / denom
+        let col = lerp_color(left, right, t)
+        let py = y0
+        while py < y1 {
+            Canvas.blend_pixel(mut c, px, py, col, .Alpha)
+            py = py + 1
+        }
+        px = px + 1
+    }
+}
+
+/// Paints a smooth radial glow centered at `(cx, cy)` with falloff exponent `falloff`.
+pub fn Canvas.radial_glow(
+    mut c: Canvas
+    cx: f64
+    cy: f64
+    radius: f64
+    color: game2d.types.Color
+    falloff: f64
+    blend: game2d.types.BlendMode
+) {
+    if radius <= 0.0 || color.a <= 0.0 || c.width == 0 || c.height == 0 { return }
+    let exp = if falloff > 0.0 { falloff } else { 1.0 }
+    let x0 = imax(0, std.f64.floor(cx - radius).to_i64())
+    let y0 = imax(0, std.f64.floor(cy - radius).to_i64())
+    let x1 = imin(c.width.to_i64(), std.f64.ceil(cx + radius).to_i64())
+    let y1 = imin(c.height.to_i64(), std.f64.ceil(cy + radius).to_i64())
+    let py = y0
+    while py < y1 {
+        let dy = (py.to_f64() + 0.5) - cy
+        let px = x0
+        while px < x1 {
+            let dx = (px.to_f64() + 0.5) - cx
+            let dist = std.f64.hypot(dx, dy)
+            if dist < radius {
+                let linear = 1.0 - dist / radius
+                let att = if exp == 1.0 { linear } else { std.f64.pow(linear, exp) }
+                let col = game2d.types.Color.rgba(color.r, color.g, color.b, color.a * att)
+                Canvas.blend_pixel(mut c, px, py, col, blend)
+            }
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+/// Alpha-blits `src` onto `dst` at `(dst_x, dst_y)`.
+pub fn Canvas.blit(mut dst: Canvas, src: Canvas, dst_x: i64, dst_y: i64) {
+    if src.width == 0 || src.height == 0 || dst.width == 0 || dst.height == 0 { return }
+    for sy in 0..src.height {
+        let dy = dst_y + sy.to_i64()
+        if dy < 0 || dy >= dst.height.to_i64() { continue }
+        for sx in 0..src.width {
+            let dx = dst_x + sx.to_i64()
+            if dx < 0 || dx >= dst.width.to_i64() { continue }
+            let idx = (sy * src.width + sx) * 4
+            let a = src.pixels[idx + 3]
+            if a == 0u8 { continue }
+            let col = game2d.types.Color {
+                r: src.pixels[idx].to_f64() / 255.0
+                g: src.pixels[idx + 1].to_f64() / 255.0
+                b: src.pixels[idx + 2].to_f64() / 255.0
+                a: a.to_f64() / 255.0
+            }
+            Canvas.blend_pixel(mut dst, dx, dy, col, .Alpha)
+        }
+    }
+}
+
+// --- Code-defined pixel-art DSL ---
+
+/// Renders an ASCII pixel-art grid onto `c` at `(x, y)` using `palette`.
+/// Characters `'.'` and `' '` are always treated as transparent.
+pub fn blit_pattern(mut c: Canvas, x: i64, y: i64, rows: Vec<str>, palette: Palette) {
+    let row_count = rows.len()
+    for ry in 0..row_count {
+        let bytes: [u8] = rows[ry]
+        let dy = y + ry.to_i64()
+        for rx in 0..bytes.len() {
+            let ch = bytes[rx]
+            if ch == '.' || ch == ' ' { continue }
+            if palette.entries.get_view(ch) is .Some(col) {
+                if col.a > 0.0 {
+                    Canvas.blend_pixel(mut c, x + rx.to_i64(), dy, col, .Alpha)
+                }
+            }
+        }
+    }
+}
+
+/// Method alias for `blit_pattern`.
+pub fn Canvas.blit_pattern(mut c: Canvas, x: i64, y: i64, rows: Vec<str>, palette: Palette) {
+    blit_pattern(mut c, x, y, rows, palette)
+}
+
+// --- Post-processing helpers ---
+
+/// Returns a copy of `c` with a 1px 4-connected outline of `color` around non-transparent pixels.
+pub fn Canvas.with_outline(c: Canvas, color: game2d.types.Color) -> Canvas {
+    let out = Canvas { width: c.width, height: c.height, pixels: c.pixels.clone() }
+    if c.width == 0 || c.height == 0 || color.a <= 0.0 { return move out }
+    let r = to_u8_channel(color.r)
+    let g = to_u8_channel(color.g)
+    let b = to_u8_channel(color.b)
+    let a = to_u8_channel(color.a)
+
+    for y in 0..c.height {
+        for x in 0..c.width {
+            let idx = (y * c.width + x) * 4
+            if c.pixels[idx + 3] != 0u8 { continue }
+            let has_neighbor = false
+            if x > 0 && c.pixels[(y * c.width + (x - 1)) * 4 + 3] > 0u8 { has_neighbor = true }
+            if !has_neighbor && x + 1 < c.width && c.pixels[(y * c.width + (x + 1)) * 4 + 3] > 0u8 { has_neighbor = true }
+            if !has_neighbor && y > 0 && c.pixels[((y - 1) * c.width + x) * 4 + 3] > 0u8 { has_neighbor = true }
+            if !has_neighbor && y + 1 < c.height && c.pixels[((y + 1) * c.width + x) * 4 + 3] > 0u8 { has_neighbor = true }
+            if has_neighbor {
+                out.pixels[idx] = r
+                out.pixels[idx + 1] = g
+                out.pixels[idx + 2] = b
+                out.pixels[idx + 3] = a
+            }
+        }
+    }
+    move out
+}
+
+/// Returns a copy of `c` with directional top/left rim highlights blended onto silhouette edge pixels.
+pub fn Canvas.with_rim_highlight(c: Canvas, color: game2d.types.Color, strength: f64) -> Canvas {
+    let out = Canvas { width: c.width, height: c.height, pixels: c.pixels.clone() }
+    let s = cclamp(strength, 0.0, 1.0)
+    if c.width == 0 || c.height == 0 || s <= 0.0 { return move out }
+
+    for y in 0..c.height {
+        for x in 0..c.width {
+            let idx = (y * c.width + x) * 4
+            let a = c.pixels[idx + 3]
+            if a == 0u8 { continue }
+            let top_exposed = y == 0 || c.pixels[((y - 1) * c.width + x) * 4 + 3] == 0u8
+            let left_exposed = x == 0 || c.pixels[(y * c.width + (x - 1)) * 4 + 3] == 0u8
+            let weight = if top_exposed { s } else if left_exposed { s * 0.55 } else { 0.0 }
+            if weight > 0.0 {
+                let pr = c.pixels[idx].to_f64() / 255.0
+                let pg = c.pixels[idx + 1].to_f64() / 255.0
+                let pb = c.pixels[idx + 2].to_f64() / 255.0
+                out.pixels[idx] = to_u8_channel(clerp(pr, color.r, weight))
+                out.pixels[idx + 1] = to_u8_channel(clerp(pg, color.g, weight))
+                out.pixels[idx + 2] = to_u8_channel(clerp(pb, color.b, weight))
+                out.pixels[idx + 3] = a
+            }
+        }
+    }
+    move out
+}
+
+/// Returns a horizontally mirrored copy of `c`.
+pub fn Canvas.flip_x(c: Canvas) -> Canvas {
+    let out = Canvas.new(c.width, c.height)
+    for y in 0..c.height {
+        for x in 0..c.width {
+            let src = (y * c.width + x) * 4
+            let dst = (y * c.width + (c.width - 1 - x)) * 4
+            out.pixels[dst] = c.pixels[src]
+            out.pixels[dst + 1] = c.pixels[src + 1]
+            out.pixels[dst + 2] = c.pixels[src + 2]
+            out.pixels[dst + 3] = c.pixels[src + 3]
+        }
+    }
+    move out
+}
+
+/// Returns a vertically mirrored copy of `c`.
+pub fn Canvas.flip_y(c: Canvas) -> Canvas {
+    let out = Canvas.new(c.width, c.height)
+    for y in 0..c.height {
+        let dy = c.height - 1 - y
+        for x in 0..c.width {
+            let src = (y * c.width + x) * 4
+            let dst = (dy * c.width + x) * 4
+            out.pixels[dst] = c.pixels[src]
+            out.pixels[dst + 1] = c.pixels[src + 1]
+            out.pixels[dst + 2] = c.pixels[src + 2]
+            out.pixels[dst + 3] = c.pixels[src + 3]
+        }
+    }
+    move out
+}
+
+/// Returns an integer nearest-neighbor upscaled copy of `c`.
+pub fn Canvas.scale_nearest(c: Canvas, factor: u64) -> Canvas {
+    if factor == 0 || c.width == 0 || c.height == 0 { return Canvas.new(0, 0) }
+    if factor == 1 { return Canvas { width: c.width, height: c.height, pixels: c.pixels.clone() } }
+    let nw = c.width * factor
+    let nh = c.height * factor
+    let out = Canvas.new(nw, nh)
+    for y in 0..c.height {
+        for x in 0..c.width {
+            let src = (y * c.width + x) * 4
+            let r = c.pixels[src]
+            let g = c.pixels[src + 1]
+            let b = c.pixels[src + 2]
+            let a = c.pixels[src + 3]
+            for fy in 0..factor {
+                let dy = y * factor + fy
+                for fx in 0..factor {
+                    let dx = x * factor + fx
+                    let dst = (dy * nw + dx) * 4
+                    out.pixels[dst] = r
+                    out.pixels[dst + 1] = g
+                    out.pixels[dst + 2] = b
+                    out.pixels[dst + 3] = a
+                }
+            }
+        }
+    }
+    move out
+}
+
+/// Returns a copy of `c` with every pixel multiplied channel-wise by `color`.
+pub fn Canvas.tint(c: Canvas, color: game2d.types.Color) -> Canvas {
+    let out = Canvas.new(c.width, c.height)
+    let count = c.width * c.height
+    for i in 0..count {
+        let off = i * 4
+        let a = c.pixels[off + 3]
+        if a == 0u8 { continue }
+        let pr = (c.pixels[off].to_f64() / 255.0) * color.r
+        let pg = (c.pixels[off + 1].to_f64() / 255.0) * color.g
+        let pb = (c.pixels[off + 2].to_f64() / 255.0) * color.b
+        let pa = (a.to_f64() / 255.0) * color.a
+        out.pixels[off] = to_u8_channel(pr)
+        out.pixels[off + 1] = to_u8_channel(pg)
+        out.pixels[off + 2] = to_u8_channel(pb)
+        out.pixels[off + 3] = to_u8_channel(pa)
+    }
+    move out
+}
+
+// --- Deterministic procedural surface & backdrop generators ---
+
+/// Generates a deterministic beveled cavern stone masonry tile.
+pub fn gen_stone_tile(
+    w: u64
+    h: u64
+    base: game2d.types.Color
+    highlight: game2d.types.Color
+    shadow: game2d.types.Color
+    seed: u64
+) -> Canvas {
+    let c = Canvas.filled(w, h, base)
+    if w == 0 || h == 0 { return move c }
+
+    let mid_hi = lerp_color(base, highlight, 0.45)
+    let mid_lo = lerp_color(base, shadow, 0.45)
+    let mortar = lerp_color(shadow, game2d.types.Color.black(), 0.35)
+    let row_h = if h >= 8 { h / 2 } else { h }
+
+    for y in 0..h {
+        let brick_row = if row_h > 0 { y / row_h } else { 0u64 }
+        let local_y = if row_h > 0 { y % row_h } else { y }
+        let stagger = if brick_row % 2 == 1 { w / 2 } else { 0u64 }
+        let brick_w = if w >= 8 { w / 2 } else { w }
+
+        for x in 0..w {
+            let shifted_x = (x + stagger) % w
+            let local_x = if brick_w > 0 { shifted_x % brick_w } else { shifted_x }
+            let col = base
+
+            // Quantized subtle stone grain (greedy-mesh friendly)
+            let n = hash_2d(x / 2, y / 2, seed) % 16
+            if n == 0 || n == 1 {
+                col = mid_hi
+            } else if n == 2 || n == 3 {
+                col = mid_lo
+            }
+
+            // Brick mortar lines & interior bevels
+            let is_h_seam = row_h >= 4 && local_y == row_h - 1
+            let is_v_seam = brick_w >= 4 && local_x == brick_w - 1
+            if is_h_seam || is_v_seam {
+                col = mortar
+            } else if local_y == 0 {
+                col = highlight
+            } else if local_x == 0 {
+                col = mid_hi
+            } else if row_h >= 4 && local_y == row_h - 2 {
+                col = shadow
+            } else if brick_w >= 4 && local_x == brick_w - 2 {
+                col = mid_lo
+            }
+
+            // Outer tile bevel
+            if y == 0 {
+                col = highlight
+            } else if y == h - 1 || x == w - 1 {
+                col = shadow
+            } else if x == 0 && y > 0 {
+                col = mid_hi
+            }
+
+            Canvas.set_pixel(mut c, x.to_i64(), y.to_i64(), col)
+        }
+    }
+    move c
+}
+
+/// Generates a deterministic faceted crystal tile with diagonal planes and specular glints.
+pub fn gen_crystal_tile(
+    w: u64
+    h: u64
+    base: game2d.types.Color
+    highlight: game2d.types.Color
+    shadow: game2d.types.Color
+    seed: u64
+) -> Canvas {
+    let c = Canvas.filled(w, h, base)
+    if w == 0 || h == 0 { return move c }
+
+    let bright = lerp_color(base, highlight, 0.65)
+    let deep = lerp_color(base, shadow, 0.6)
+    let glint = lerp_color(highlight, game2d.types.Color.white(), 0.7)
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let phase = hash_unit(hash_2d(1, 7, seed)) * 3.0
+
+    for y in 0..h {
+        let ny = (y.to_f64() + 0.5) / hf
+        for x in 0..w {
+            let nx = (x.to_f64() + 0.5) / wf
+            let diag1 = nx * 1.4 + ny * 0.9 + phase
+            let diag2 = nx * 0.8 - ny * 1.3 + phase * 0.5
+            let band1 = std.f64.floor(diag1 * 2.5).to_i64()
+            let band2 = std.f64.floor(diag2 * 2.5).to_i64()
+            let facet = iabs((band1 * 3 + band2 * 5 + (seed % 7).to_i64())) % 4
+
+            let col = match facet {
+                0 => highlight
+                1 => bright
+                2 => base
+                _ => deep
+            }
+
+            // Crisp outer crystal rim & dark base
+            if x == 0 || y == 0 {
+                col = highlight
+            } else if x == w - 1 || y == h - 1 {
+                col = shadow
+            }
+
+            // Occasional deterministic internal sparkle glint
+            if x > 1 && y > 1 && x + 2 < w && y + 2 < h {
+                if hash_2d(x, y, seed + 911u64) % 47 == 0 {
+                    col = glint
+                }
+            }
+            Canvas.set_pixel(mut c, x.to_i64(), y.to_i64(), col)
+        }
+    }
+    move c
+}
+
+/// Generates a deterministic starlit sky backdrop with vertical gradient and twinkling stars.
+pub fn gen_starfield(
+    w: u64
+    h: u64
+    sky_top: game2d.types.Color
+    sky_bot: game2d.types.Color
+    star_count: u64
+    seed: u64
+) -> Canvas {
+    let c = Canvas.new(w, h)
+    if w == 0 || h == 0 { return move c }
+
+    // Banded vertical sky gradient (clean tonal steps, fast to greedy-mesh)
+    let bands: u64 = if h > 24 { 24 } else { h }
+    let denom_b = if bands > 1 { (bands - 1).to_f64() } else { 1.0 }
+    for y in 0..h {
+        let band_idx = (y * bands) / h
+        let t = band_idx.to_f64() / denom_b
+        let col = lerp_color(sky_top, sky_bot, t)
+        for x in 0..w {
+            Canvas.set_pixel(mut c, x.to_i64(), y.to_i64(), col)
+        }
+    }
+
+    let state = seed ^ 719936931u64
+    for _ in 0..star_count {
+        state = rng_next(state)
+        let sx = ((state >> 16u64) % w).to_i64()
+        state = rng_next(state)
+        let sy = ((state >> 16u64) % h).to_i64()
+        state = rng_next(state)
+        let style = (state >> 24u64) % 10
+
+        let star_col = if style < 3 {
+            // Cool cyan-white star
+            game2d.types.Color.rgba(0.75, 0.90, 1.0, 0.92)
+        } else if style < 5 {
+            // Warm gold star
+            game2d.types.Color.rgba(1.0, 0.92, 0.72, 0.88)
+        } else if style < 8 {
+            // Faint distant star
+            game2d.types.Color.rgba(0.68, 0.76, 0.92, 0.58)
+        } else {
+            // Bright hero star with subtle cross halo
+            game2d.types.Color.rgba(0.98, 0.99, 1.0, 1.0)
+        }
+
+        Canvas.blend_pixel(mut c, sx, sy, star_col, .Alpha)
+        if style >= 8 && w >= 8 && h >= 8 {
+            let halo = game2d.types.Color.rgba(star_col.r, star_col.g, star_col.b, 0.42)
+            Canvas.blend_pixel(mut c, sx - 1, sy, halo, .Alpha)
+            Canvas.blend_pixel(mut c, sx + 1, sy, halo, .Alpha)
+            Canvas.blend_pixel(mut c, sx, sy - 1, halo, .Alpha)
+            Canvas.blend_pixel(mut c, sx, sy + 1, halo, .Alpha)
+        }
+    }
+    move c
+}
+
+/// Generates a deterministic, horizontally seamless mountain/crystal ridge silhouette on a transparent sky.
+pub fn gen_mountain_silhouette(
+    w: u64
+    h: u64
+    color: game2d.types.Color
+    ridge_color: game2d.types.Color
+    seed: u64
+) -> Canvas {
+    let c = Canvas.new(w, h)
+    if w == 0 || h == 0 { return move c }
+
+    let p1 = hash_unit(hash_2d(1, 1, seed)) * std.f64.TAU
+    let p2 = hash_unit(hash_2d(2, 3, seed)) * std.f64.TAU
+    let p3 = hash_unit(hash_2d(5, 8, seed)) * std.f64.TAU
+    let p4 = hash_unit(hash_2d(13, 21, seed)) * std.f64.TAU
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let shade = lerp_color(color, game2d.types.Color.black(), 0.25)
+    let deep = lerp_color(color, game2d.types.Color.black(), 0.45)
+
+    for x in 0..w {
+        let u = x.to_f64() / wf
+        let a1 = u * std.f64.TAU * 2.0 + p1
+        let a2 = u * std.f64.TAU * 5.0 + p2
+        let a3 = u * std.f64.TAU * 9.0 + p3
+        let a4 = u * std.f64.TAU * 15.0 + p4
+        let (s1, _) = std.f64.sin_cos(a1)
+        let (s2, _) = std.f64.sin_cos(a2)
+        let (s3, _) = std.f64.sin_cos(a3)
+        let (s4, _) = std.f64.sin_cos(a4)
+
+        // Sharp folded mountain peaks that wrap seamlessly at x = 0 and x = w
+        let peak = (1.0 - std.f64.abs(s1)) * 0.48
+            + (1.0 - std.f64.abs(s2)) * 0.28
+            + (s3 * 0.5 + 0.5) * 0.16
+            + (s4 * 0.5 + 0.5) * 0.08
+        let height_frac = cclamp(0.22 + peak * 0.62, 0.12, 0.90)
+        let ridge_y = ((1.0 - height_frac) * hf).to_i64()
+        let top_y = imax(0, imin(h.to_i64() - 1, ridge_y)).to_u64()
+        let span = h - top_y
+
+        for y in top_y..h {
+            let depth = y - top_y
+            let col = if depth == 0 {
+                ridge_color
+            } else if depth == 1 && span >= 6 {
+                lerp_color(ridge_color, color, 0.5)
+            } else if depth * 3 < span {
+                color
+            } else if depth * 3 < span * 2 {
+                shade
+            } else {
+                deep
+            }
+            Canvas.set_pixel(mut c, x.to_i64(), y.to_i64(), col)
+        }
+    }
+    move c
+}

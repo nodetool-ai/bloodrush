@@ -7,6 +7,7 @@ Workspace {
         "src/audio"
         "src/sim"
         "src/render2d"
+        "src/ffi"
         "src/cli"
         "examples/demo"
         "examples/chrono_dash"

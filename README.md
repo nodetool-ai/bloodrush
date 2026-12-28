@@ -82,6 +82,31 @@ Window mode controls: `Left`/`Right` or `A`/`D` move, `Down`/`S` stop, `Space`/`
 
 Window mode controls: `A`/`D` or `Left`/`Right` move, `W`/`Up` aim up, `S`/`Down` aim down, `Space`/`Z` jump or wall-jump, `X`/`Shift`/`K` dash, hold `R` to rewind frame-by-frame, `G` toggle ghost overlay, `1`/`2`/`3` jump to room, `Backspace` restart room, `Esc` quit.
 
+## Native Apple Shell (macOS + iOS Metal)
+
+Chrono Dash also ships a shared Swift + Metal + `AVAudioEngine` + SwiftUI shell in `platforms/apple/` linking directly against the zero-JSON Blood C-ABI static library (`src/ffi/`, `build/apple/game2d_ffi.h`) across **macOS**, **iOS Simulator**, and **iOS device** (`arm64`) — no manual Xcode project setup required.
+
+- **Metal 2D renderer (`platforms/apple/Shared/Shaders.metal`, `MetalGameRenderer.swift`):** uploads all 13 procedural RGBA8 atlases once into `MTLTexture` objects, renders all quads in 1–2 instanced draw calls (alpha + additive pipelines) with nearest-neighbor sampling and per-pixel ambient + 32-light 2D lighting, and centers the 16:9 playfield across window resize, fullscreen, rotation, and Retina scaling.
+- **48 kHz Audio (`GameAudioEngine.swift`):** ring-buffered `AVAudioEngine` + `AVAudioSourceNode` streaming 800 stereo float32 frames per 60 Hz tick from `game2d_copy_audio_pcm` with silent fallback when no audio device is present.
+- **HUD & controls (`GameAppViews.swift`):** shared translucent glass top HUD bar (room switcher, dash ready/spent badge, rewind fuel meter, clock, deaths, ghost toggle), macOS keyboard + bottom keycap dock, iOS safe-area multi-touch directional pad + tactile JUMP/DASH/REWIND buttons with haptics, and `GCController` gamepad support on both platforms.
+
+```sh
+# 1. Build Blood C-ABI static libraries (macOS, iOS device, iOS Simulator) and game2d_ffi.h
+./scripts/build-apple-ffi.sh
+
+# 2. Build and launch on macOS (arm64-apple-macos15.0)
+./platforms/apple/build-macos.sh
+open build/apple/ChronoDashMac.app
+
+# 3. Build, install, and launch on a booted iOS Simulator (arm64-apple-ios17.4-simulator)
+./platforms/apple/build-ios-sim.sh
+xcrun simctl install booted build/apple/ChronoDashSim.app
+xcrun simctl launch booted dev.blood.chronodash.sim
+
+# 4. Build unsigned iOS device app bundle for link verification (arm64-apple-ios17.4)
+./platforms/apple/build-ios-device.sh
+```
+
 ## Code-Defined Sprites & Procedural Graphics
 
 Sprites, animation sheets, beveled stone tiles, and seamless parallax backdrops are authored directly in Blood code with `game2d.render2d.Canvas`, `Palette`, `SpriteSheetBuilder`, and `SpriteBank` — zero external PNG files required. Both the deterministic software/PPM rasterizer (`render_frame`) and the native GPU window backend (`render_frame_to_view_textured`) render the same procedural `RgbaImage` atlases with 2D lighting, `SpriteFrame` animation, and `flip_x`/`flip_y`.

@@ -1,0 +1,291 @@
+namespace game2d.ffi.chrono
+
+// Procedural 48 kHz stereo PCM sound bank for Chrono Dash (zero external WAV assets).
+
+pub const SFX_JUMP: str = "sfx_jump"
+pub const SFX_WALL_JUMP: str = "sfx_wall_jump"
+pub const SFX_DASH: str = "sfx_dash"
+pub const SFX_CRYSTAL: str = "sfx_crystal"
+pub const SFX_CRUMBLE: str = "sfx_crumble"
+pub const SFX_REWIND: str = "sfx_rewind"
+pub const SFX_HAZARD: str = "sfx_hazard"
+pub const SFX_ROOM_CLEAR: str = "sfx_room_clear"
+pub const SFX_VICTORY: str = "sfx_victory"
+pub const BGM_CAVERN: str = "bgm_cavern"
+
+@overflow(wrap)
+priv fn lcg_next(state: u32) -> u32 {
+    1664525u32 * state + 1013904223u32
+}
+
+priv fn noise_sample(state: u32) -> f64 {
+    let bits = (state >> 16u32) & 65535u32
+    (bits.to_f64() / 32767.5) - 1.0
+}
+
+priv fn clamp_f32(v: f64) -> f32 {
+    std.f32.clamp(v.to_f32(), -1.0f32, 1.0f32)
+}
+
+/// Generates a pitch-swept harmonic tone with smooth attack/decay envelope.
+priv fn synth_sweep_clip(
+    start_hz: f64
+    end_hz: f64
+    overtone_mix: f64
+    duration_secs: f64
+    sr: u32
+    amp: f64
+    decay_rate: f64
+) -> game2d.audio.PcmClip {
+    let frames = (duration_secs * sr.to_f64()).to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sr.to_f64()
+    let phase = 0.0
+    let phase2 = 0.0
+    for i in 0..frames {
+        let t = i.to_f64() / frames.to_f64()
+        let freq = start_hz + (end_hz - start_hz) * t
+        phase = phase + std.f64.TAU * freq / rate_f
+        phase2 = phase2 + std.f64.TAU * (freq * 1.5) / rate_f
+        let attack = if t < 0.04 { t / 0.04 } else { 1.0 }
+        let env = attack * std.f64.exp(-decay_rate * t)
+        let s = (std.f64.sin(phase) + overtone_mix * std.f64.sin(phase2)) * env * amp
+        let out = clamp_f32(s)
+        stereo.push(out)
+        stereo.push(out)
+    }
+    game2d.audio.PcmClip.new(sr, move stereo)
+}
+
+/// Generates a stereo dash whoosh combining sub-bass drop and deterministic stereo noise.
+priv fn synth_dash_clip(sr: u32) -> game2d.audio.PcmClip {
+    let duration_secs = 0.14
+    let frames = (duration_secs * sr.to_f64()).to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sr.to_f64()
+    let phase = 0.0
+    let rng_l = 135792468u32
+    let rng_r = 987654321u32
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+    for i in 0..frames {
+        let t = i.to_f64() / frames.to_f64()
+        let freq = 250.0 - 175.0 * t
+        phase = phase + std.f64.TAU * freq / rate_f
+        let env = std.f64.exp(-4.2 * t)
+        let body = std.f64.sin(phase) * 0.42 * env
+        rng_l = lcg_next(rng_l)
+        rng_r = lcg_next(rng_r)
+        let n_l = noise_sample(rng_l)
+        let n_r = noise_sample(rng_r)
+        lp_l = lp_l * 0.72 + n_l * 0.28
+        lp_r = lp_r * 0.72 + n_r * 0.28
+        let whoosh_env = (1.0 - t) * std.f64.exp(-2.8 * t)
+        let l = clamp_f32(body + lp_l * 0.48 * whoosh_env)
+        let r = clamp_f32(body + lp_r * 0.48 * whoosh_env)
+        stereo.push(l)
+        stereo.push(r)
+    }
+    game2d.audio.PcmClip.new(sr, move stereo)
+}
+
+/// Generates a shimmering 3-note crystalline chime arpeggio (C6 - E6 - G6).
+priv fn synth_crystal_clip(sr: u32) -> game2d.audio.PcmClip {
+    let duration_secs = 0.18
+    let frames = (duration_secs * sr.to_f64()).to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sr.to_f64()
+    for i in 0..frames {
+        let sec = i.to_f64() / rate_f
+        let t = i.to_f64() / frames.to_f64()
+        let note1 = std.f64.sin(std.f64.TAU * 1046.5 * sec) * std.f64.exp(-7.0 * t)
+        let t2 = if t > 0.22 { t - 0.22 } else { 0.0 }
+        let note2 = if t > 0.22 {
+            std.f64.sin(std.f64.TAU * 1318.5 * sec) * std.f64.exp(-7.5 * t2)
+        } else {
+            0.0
+        }
+        let t3 = if t > 0.45 { t - 0.45 } else { 0.0 }
+        let note3 = if t > 0.45 {
+            std.f64.sin(std.f64.TAU * 1568.0 * sec) * std.f64.exp(-6.5 * t3)
+        } else {
+            0.0
+        }
+        let l = clamp_f32((note1 * 0.35 + note2 * 0.32 + note3 * 0.38) * 0.72)
+        let r = clamp_f32((note1 * 0.30 + note2 * 0.38 + note3 * 0.34) * 0.72)
+        stereo.push(l)
+        stereo.push(r)
+    }
+    game2d.audio.PcmClip.new(sr, move stereo)
+}
+
+/// Generates a brittle stone-crumble rumble with deterministic rock crackles.
+priv fn synth_crumble_clip(sr: u32) -> game2d.audio.PcmClip {
+    let duration_secs = 0.18
+    let frames = (duration_secs * sr.to_f64()).to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sr.to_f64()
+    let phase = 0.0
+    let rng = 42424242u32
+    let lp: f64 = 0.0
+    for i in 0..frames {
+        let t = i.to_f64() / frames.to_f64()
+        let freq = 105.0 - 52.0 * t
+        phase = phase + std.f64.TAU * freq / rate_f
+        rng = lcg_next(rng)
+        let raw = noise_sample(rng)
+        lp = lp * 0.80 + raw * 0.20
+        let crackle = if std.f64.abs(raw) > 0.88 { raw * 0.45 } else { 0.0 }
+        let env = (1.0 - 0.85 * t) * std.f64.exp(-2.2 * t)
+        let rumble = std.f64.sin(phase) * 0.35 + lp * 0.45 + crackle * 0.35
+        let l = clamp_f32(rumble * env * 0.68)
+        let r = clamp_f32((rumble * 0.94 + crackle * 0.12) * env * 0.68)
+        stereo.push(l)
+        stereo.push(r)
+    }
+    game2d.audio.PcmClip.new(sr, move stereo)
+}
+
+/// Generates an eerie reverse-envelope time-rewind shimmer hum.
+priv fn synth_rewind_clip(sr: u32) -> game2d.audio.PcmClip {
+    let duration_secs = 0.30
+    let frames = (duration_secs * sr.to_f64()).to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sr.to_f64()
+    let phase_l = 0.0
+    let phase_r = 0.0
+    for i in 0..frames {
+        let sec = i.to_f64() / rate_f
+        let t = i.to_f64() / frames.to_f64()
+        let wobble = std.f64.sin(std.f64.TAU * 12.0 * sec) * 18.0
+        let f_l = 290.0 + 130.0 * t + wobble
+        let f_r = 435.0 + 195.0 * t - wobble
+        phase_l = phase_l + std.f64.TAU * f_l / rate_f
+        phase_r = phase_r + std.f64.TAU * f_r / rate_f
+        // Reverse swell envelope (smooth fade in, crisp tail fade out)
+        let env = std.f64.sin(std.f64.PI * t) * (0.4 + 0.6 * t)
+        let l = clamp_f32((std.f64.sin(phase_l) * 0.6 + std.f64.sin(phase_r) * 0.25) * env * 0.45)
+        let r = clamp_f32((std.f64.sin(phase_r) * 0.6 + std.f64.sin(phase_l) * 0.25) * env * 0.45)
+        stereo.push(l)
+        stereo.push(r)
+    }
+    game2d.audio.PcmClip.new(sr, move stereo)
+}
+
+/// Generates a sharp dissonant hazard-impact crunch.
+priv fn synth_hazard_clip(sr: u32) -> game2d.audio.PcmClip {
+    let duration_secs = 0.20
+    let frames = (duration_secs * sr.to_f64()).to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sr.to_f64()
+    let phase1 = 0.0
+    let phase2 = 0.0
+    let rng = 7777777u32
+    for i in 0..frames {
+        let t = i.to_f64() / frames.to_f64()
+        let f1 = 230.0 - 155.0 * t
+        let f2 = f1 * 1.41421356
+        phase1 = phase1 + std.f64.TAU * f1 / rate_f
+        phase2 = phase2 + std.f64.TAU * f2 / rate_f
+        rng = lcg_next(rng)
+        let n = noise_sample(rng) * 0.35
+        let env = std.f64.exp(-4.8 * t)
+        let raw = std.f64.sin(phase1) * 0.55 + std.f64.sin(phase2) * 0.35 + n
+        // Soft clip for gritty impact
+        let clipped = std.f64.clamp(raw * 1.6, -1.0, 1.0) * env * 0.58
+        let out = clamp_f32(clipped)
+        stereo.push(out)
+        stereo.push(out)
+    }
+    game2d.audio.PcmClip.new(sr, move stereo)
+}
+
+/// Generates an ascending 4-note portal/room-clear arpeggio (C5 - E5 - G5 - C6).
+priv fn synth_room_clear_clip(sr: u32) -> game2d.audio.PcmClip {
+    let duration_secs = 0.36
+    let frames = (duration_secs * sr.to_f64()).to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sr.to_f64()
+    let notes: [f64] = [523.25, 659.25, 783.99, 1046.5]
+    let step = frames / 4
+    for i in 0..frames {
+        let idx = i / step
+        let note_idx = if idx > 3 { 3u64 } else { idx }
+        let local_t = (i - note_idx * step).to_f64() / step.to_f64()
+        let sec = i.to_f64() / rate_f
+        let freq = notes[note_idx]
+        let attack = if local_t < 0.06 { local_t / 0.06 } else { 1.0 }
+        let env = attack * std.f64.exp(-3.4 * local_t)
+        let base = std.f64.sin(std.f64.TAU * freq * sec)
+        let over = std.f64.sin(std.f64.TAU * freq * 2.0 * sec) * 0.25
+        let pan = (note_idx.to_f64() / 3.0) * 0.3 - 0.15
+        let l = clamp_f32((base + over) * env * 0.45 * (1.0 - pan))
+        let r = clamp_f32((base + over) * env * 0.45 * (1.0 + pan))
+        stereo.push(l)
+        stereo.push(r)
+    }
+    game2d.audio.PcmClip.new(sr, move stereo)
+}
+
+/// Generates a warm celebratory summit fanfare chord.
+priv fn synth_victory_clip(sr: u32) -> game2d.audio.PcmClip {
+    let duration_secs = 0.55
+    let frames = (duration_secs * sr.to_f64()).to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sr.to_f64()
+    for i in 0..frames {
+        let sec = i.to_f64() / rate_f
+        let t = i.to_f64() / frames.to_f64()
+        let attack = if t < 0.08 { t / 0.08 } else { 1.0 }
+        let env = attack * std.f64.exp(-2.2 * t)
+        let c5 = std.f64.sin(std.f64.TAU * 523.25 * sec)
+        let e5 = std.f64.sin(std.f64.TAU * 659.25 * sec)
+        let g5 = std.f64.sin(std.f64.TAU * 783.99 * sec)
+        let c6 = std.f64.sin(std.f64.TAU * 1046.5 * sec)
+        let l = clamp_f32((c5 * 0.32 + e5 * 0.28 + g5 * 0.22 + c6 * 0.26) * env * 0.55)
+        let r = clamp_f32((c5 * 0.28 + e5 * 0.22 + g5 * 0.32 + c6 * 0.26) * env * 0.55)
+        stereo.push(l)
+        stereo.push(r)
+    }
+    game2d.audio.PcmClip.new(sr, move stereo)
+}
+
+/// Generates a seamless 1.0s loopable stereo cavern pad at 48 kHz.
+priv fn synth_cavern_bgm_clip(sr: u32) -> game2d.audio.PcmClip {
+    let frames = sr.to_u64()
+    let stereo: Vec<f32> = Vec.with_capacity(frames * 2)
+    let rate_f = sr.to_f64()
+    for i in 0..frames {
+        let sec = i.to_f64() / rate_f
+        // Integer Hz frequencies guarantee exact zero-click wrap at 1.0s
+        let f1 = std.f64.sin(std.f64.TAU * 110.0 * sec)
+        let f2 = std.f64.sin(std.f64.TAU * 165.0 * sec)
+        let f3 = std.f64.sin(std.f64.TAU * 220.0 * sec)
+        let lfo = 0.85 + 0.15 * std.f64.sin(std.f64.TAU * 1.0 * sec)
+        let l = clamp_f32((f1 * 0.45 + f2 * 0.30 + f3 * 0.20) * lfo * 0.14)
+        let r = clamp_f32((f1 * 0.45 + f2 * 0.25 + f3 * 0.25) * lfo * 0.14)
+        stereo.push(l)
+        stereo.push(r)
+    }
+    game2d.audio.PcmClip.new(sr, move stereo)
+}
+
+/// Builds the complete procedural 48 kHz stereo PCM sound bank for Chrono Dash.
+pub fn build_chrono_audio_clips() -> Map<str, game2d.audio.PcmClip> fails { game2d.types.GameError } {
+    let sr = game2d.types.AUDIO_SAMPLE_RATE.to_u32()
+    if sr < game2d.audio.MIN_SAMPLE_RATE || sr > game2d.audio.MAX_SAMPLE_RATE {
+        fail game2d.types.GameError.audio("invalid sample rate for Chrono Dash audio bank")
+    }
+    let clips: Map<str, game2d.audio.PcmClip> = Map.new()
+    clips.insert(SFX_JUMP.clone(), synth_sweep_clip(290.0, 650.0, 0.28, 0.09, sr, 0.42, 6.2))
+    clips.insert(SFX_WALL_JUMP.clone(), synth_sweep_clip(370.0, 810.0, 0.34, 0.085, sr, 0.44, 6.5))
+    clips.insert(SFX_DASH.clone(), synth_dash_clip(sr))
+    clips.insert(SFX_CRYSTAL.clone(), synth_crystal_clip(sr))
+    clips.insert(SFX_CRUMBLE.clone(), synth_crumble_clip(sr))
+    clips.insert(SFX_REWIND.clone(), synth_rewind_clip(sr))
+    clips.insert(SFX_HAZARD.clone(), synth_hazard_clip(sr))
+    clips.insert(SFX_ROOM_CLEAR.clone(), synth_room_clear_clip(sr))
+    clips.insert(SFX_VICTORY.clone(), synth_victory_clip(sr))
+    clips.insert(BGM_CAVERN.clone(), synth_cavern_bgm_clip(sr))
+    move clips
+}

@@ -1,0 +1,301 @@
+namespace game2d.tests
+
+priv fn ffi_collect_all_blood_files(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    for entry in entries {
+        let name = entry.name
+        let full = "$dir/$name"
+        if entry.kind == .Dir {
+            ffi_collect_all_blood_files(full, mut out)?
+        } else if ends_with(name, ".blood") {
+            out.push(move full)
+        }
+    }
+}
+
+priv fn ffi_f32_finite(x: f32) -> bool {
+    x == x && x < 1.0e30f32 && x > -1.0e30f32
+}
+
+test "ffi invariant: core packages remain 100% FFI-free and src/ffi avoids macOS-only UI deps" {
+    provide { std.sys.Host } {
+        let core_dirs: Vec<str> = [
+            "src/types",
+            "src/ecs",
+            "src/physics2d",
+            "src/document",
+            "src/audio",
+            "src/sim"
+        ]
+        let ffi_tokens: Vec<str> = [
+            "@export",
+            "extern service",
+            "allow_ffi",
+            "ffi:"
+        ]
+        for dir in core_dirs {
+            let files: Vec<str> = []
+            ffi_collect_all_blood_files(dir, mut files)?
+            assert files.len() > 0
+            for path in files {
+                let text = std.sys.Fs.read_text(path)?
+                let code_only = strip_line_comments_lower(text)?
+                for tok in ffi_tokens {
+                    assert !contains_substr(code_only, tok)
+                }
+            }
+        }
+
+        // src/ffi/package.blood must NOT pull macOS-only UI/Metal packages so iOS/iOSSim staticlibs archive cleanly
+        let ffi_pkg = std.sys.Fs.read_text("src/ffi/package.blood")?
+        let ffi_pkg_code = strip_line_comments_lower(ffi_pkg)?
+        assert !contains_substr(ffi_pkg_code, "\"ui\"")
+        assert !contains_substr(ffi_pkg_code, "\"ui.app\"")
+        assert !contains_substr(ffi_pkg_code, "\"game2d.render2d\"")
+        assert !contains_substr(ffi_pkg_code, "\"game2d.metal\"")
+    }
+}
+
+test "ffi invariant: procedural atlases are deterministic and contain non-empty RGBA textures" {
+    provide { game2d.ffi.EngineSlot } {
+        assert game2d.ffi.engine_init(202604u32, 1280u32, 720u32) == 0i32
+        defer game2d.ffi.engine_destroy()
+
+        let acount = game2d.ffi.engine_atlas_count()
+        assert acount >= 10u32
+
+        let snapshots: Vec<Vec<u8>> = []
+        for idx in 0u32..acount {
+            let w = game2d.ffi.engine_atlas_width(idx)
+            let h = game2d.ffi.engine_atlas_height(idx)
+            assert w > 0u32 && h > 0u32
+            let byte_len = w.to_u64() * h.to_u64() * 4u64
+            let rgba = Vec.filled<u8>(byte_len, 0u8)
+            let copied = game2d.ffi.engine_atlas_copy_rgba(idx, mut rgba.slice_mut(0u64, byte_len))
+            assert copied == byte_len.to_u32()
+
+            let has_alpha = false
+            let p: u64 = 3u64
+            while p < byte_len {
+                if rgba[p] > 0u8 {
+                    has_alpha = true
+                    break
+                }
+                p = p + 4u64
+            }
+            assert has_alpha
+            snapshots.push(move rgba)
+        }
+        assert game2d.ffi.engine_atlas_width(acount) == 0u32
+        assert game2d.ffi.engine_atlas_height(acount) == 0u32
+
+        // Re-initializing produces byte-identical atlas order and pixels
+        assert game2d.ffi.engine_init(202604u32, 1280u32, 720u32) == 0i32
+        assert game2d.ffi.engine_atlas_count() == acount
+        for idx in 0u32..acount {
+            let expected = snapshots[idx.to_u64()]
+            let actual = Vec.filled<u8>(expected.len(), 0u8)
+            let copied = game2d.ffi.engine_atlas_copy_rgba(idx, mut actual.slice_mut(0u64, expected.len()))
+            assert copied == expected.len().to_u32()
+            for b in 0u64..expected.len() {
+                assert actual[b] == expected[b]
+            }
+        }
+    }
+}
+
+test "ffi invariant: 60-tick step yields valid quads, lights, HUD telemetry, and 48 kHz stereo PCM" {
+    provide { game2d.ffi.EngineSlot } {
+        assert game2d.ffi.engine_init(202604u32, 1280u32, 720u32) == 0i32
+        defer game2d.ffi.engine_destroy()
+
+        let acount = game2d.ffi.engine_atlas_count()
+        let pcm = Vec.filled<f32>(game2d.ffi.AUDIO_PCM_FLOATS, 0.0f32)
+        let nonzero_pcm: u64 = 0u64
+
+        for t in 0u64..60u64 {
+            let fl: u32 = if t == 12u64 {
+                game2d.ffi.FLAG_JUMP
+            } else if t == 24u64 {
+                game2d.ffi.FLAG_DASH
+            } else {
+                0u32
+            }
+            assert game2d.ffi.engine_step(1.0f32, 0.0f32, fl, 0u32) == 0i32
+            let written = game2d.ffi.engine_copy_audio_pcm(mut pcm.slice_mut(0u64, game2d.ffi.AUDIO_PCM_FLOATS))
+            assert written == game2d.ffi.AUDIO_PCM_FLOATS.to_u32()
+            for i in 0u64..game2d.ffi.AUDIO_PCM_FLOATS {
+                let s = pcm[i]
+                assert ffi_f32_finite(s)
+                assert s >= -1.001f32 && s <= 1.001f32
+                if s > 0.00001f32 || s < -0.00001f32 {
+                    nonzero_pcm = nonzero_pcm + 1u64
+                }
+            }
+        }
+        assert nonzero_pcm > 1000u64
+
+        // Validate flat quad stride & geometry/UV/flag bounds
+        let qcount = game2d.ffi.engine_quad_count()
+        assert qcount > 5u32
+        let qlen = qcount.to_u64() * game2d.ffi.QUAD_STRIDE_F32
+        let qbuf = Vec.filled<f32>(qlen, 0.0f32)
+        assert game2d.ffi.engine_copy_quads(mut qbuf.slice_mut(0u64, qlen)) == qlen.to_u32()
+        let textured_count: u64 = 0u64
+        for qi in 0u64..qcount.to_u64() {
+            let base = qi * game2d.ffi.QUAD_STRIDE_F32
+            for f in 0u64..game2d.ffi.QUAD_STRIDE_F32 {
+                assert ffi_f32_finite(qbuf[base + f])
+            }
+            let u0 = qbuf[base + 16u64]
+            let v0 = qbuf[base + 17u64]
+            let u1 = qbuf[base + 18u64]
+            let v1 = qbuf[base + 19u64]
+            let alpha = qbuf[base + 23u64]
+            let aid = qbuf[base + 24u64]
+            let fl = qbuf[base + 25u64]
+            assert u0 >= 0.0f32 && u0 <= 1.0f32
+            assert u1 >= 0.0f32 && u1 <= 1.0f32
+            assert v0 >= 0.0f32 && v0 <= 1.0f32
+            assert v1 >= 0.0f32 && v1 <= 1.0f32
+            assert alpha >= 0.0f32 && alpha <= 1.001f32
+            assert aid == -1.0f32 || (aid >= 0.0f32 && aid < acount.to_f32())
+            if aid >= 0.0f32 { textured_count = textured_count + 1u64 }
+            assert fl == 0.0f32 || fl == 1.0f32 || fl == 2.0f32 || fl == 3.0f32
+            assert qbuf[base + 26u64] == 0.0f32 && qbuf[base + 27u64] == 0.0f32
+        }
+        assert textured_count > 0u64
+
+        // Validate ambient + clear color and point lights
+        let amb = Vec.filled<f32>(game2d.ffi.AMBIENT_FLOATS, 0.0f32)
+        assert game2d.ffi.engine_copy_ambient(mut amb.slice_mut(0u64, game2d.ffi.AMBIENT_FLOATS))
+            == game2d.ffi.AMBIENT_FLOATS.to_u32()
+        for i in 0u64..game2d.ffi.AMBIENT_FLOATS {
+            assert ffi_f32_finite(amb[i])
+        }
+        assert amb[6] == 1.0f32
+
+        let lcount = game2d.ffi.engine_light_count()
+        assert lcount > 0u32 && lcount <= game2d.types.MAX_LIGHTS_2D.to_u32()
+        let llen = lcount.to_u64() * game2d.ffi.LIGHT_STRIDE_F32
+        let lbuf = Vec.filled<f32>(llen, 0.0f32)
+        assert game2d.ffi.engine_copy_lights(mut lbuf.slice_mut(0u64, llen)) == llen.to_u32()
+        for li in 0u64..lcount.to_u64() {
+            let base = li * game2d.ffi.LIGHT_STRIDE_F32
+            for f in 0u64..game2d.ffi.LIGHT_STRIDE_F32 {
+                assert ffi_f32_finite(lbuf[base + f])
+            }
+            assert lbuf[base + 2u64] > 0.0f32 // radius
+            assert lbuf[base + 3u64] > 0.0f32 // falloff
+            assert lbuf[base + 7u64] >= 0.0f32 // intensity
+        }
+
+        // Validate HUD telemetry
+        let hud = Vec.filled<f32>(game2d.ffi.HUD_STATE_FLOATS, 0.0f32)
+        assert game2d.ffi.engine_copy_hud_state(mut hud.slice_mut(0u64, game2d.ffi.HUD_STATE_FLOATS))
+            == game2d.ffi.HUD_STATE_FLOATS.to_u32()
+        assert hud[0] == 1.0f32
+        assert hud[1] == 60.0f32
+        assert hud[3] > 0.0f32
+        assert hud[6] == 0.0f32
+        assert hud[7] > 0.1f32 && hud[7] <= 1.0f32
+        assert hud[8] == 1.0f32
+        assert hud[10] == 1280.0f32
+        assert hud[11] == 720.0f32
+    }
+}
+
+test "ffi invariant: rewind, room selection, ghost toggle, resize, truncation, and cross-run determinism" {
+    provide { game2d.ffi.EngineSlot } {
+        assert game2d.ffi.engine_init(202604u32, 960u32, 540u32) == 0i32
+        defer game2d.ffi.engine_destroy()
+
+        for _ in 0u64..25u64 {
+            assert game2d.ffi.engine_step(1.0f32, 0.0f32, 0u32, 0u32) == 0i32
+        }
+        let hud = Vec.filled<f32>(game2d.ffi.HUD_STATE_FLOATS, 0.0f32)
+        let _ = game2d.ffi.engine_copy_hud_state(mut hud.slice_mut(0u64, game2d.ffi.HUD_STATE_FLOATS))
+        let fuel_before = hud[7]
+        assert hud[1] == 25.0f32
+
+        // Rewind 15 ticks (25 -> 10) and confirm rewind PCM is non-zero
+        let pcm = Vec.filled<f32>(game2d.ffi.AUDIO_PCM_FLOATS, 0.0f32)
+        let rewind_pcm_nz: u64 = 0u64
+        for _ in 0u64..15u64 {
+            assert game2d.ffi.engine_step(0.0f32, 0.0f32, game2d.ffi.FLAG_REWIND, 0u32) == 0i32
+            let _ = game2d.ffi.engine_copy_audio_pcm(mut pcm.slice_mut(0u64, game2d.ffi.AUDIO_PCM_FLOATS))
+            for i in 0u64..game2d.ffi.AUDIO_PCM_FLOATS {
+                if pcm[i] != 0.0f32 { rewind_pcm_nz = rewind_pcm_nz + 1u64 }
+            }
+        }
+        assert rewind_pcm_nz > 100u64
+        let _ = game2d.ffi.engine_copy_hud_state(mut hud.slice_mut(0u64, game2d.ffi.HUD_STATE_FLOATS))
+        assert hud[1] == 10.0f32
+        assert hud[6] == 1.0f32
+        assert hud[7] < fuel_before
+
+        // Rewinding past tick 0 stops cleanly with rewinding=0 and tick=0
+        for _ in 0u64..20u64 {
+            assert game2d.ffi.engine_step(0.0f32, 0.0f32, game2d.ffi.FLAG_REWIND, 0u32) == 0i32
+        }
+        let _ = game2d.ffi.engine_copy_hud_state(mut hud.slice_mut(0u64, game2d.ffi.HUD_STATE_FLOATS))
+        assert hud[1] == 0.0f32
+        assert hud[6] == 0.0f32
+
+        // Ghost toggle, room select, restart, resize
+        assert game2d.ffi.engine_step(0.0f32, 0.0f32, game2d.ffi.FLAG_TOGGLE_GHOST, 0u32) == 0i32
+        let _ = game2d.ffi.engine_copy_hud_state(mut hud.slice_mut(0u64, game2d.ffi.HUD_STATE_FLOATS))
+        assert hud[8] == 0.0f32
+
+        assert game2d.ffi.engine_step(0.0f32, 0.0f32, 0u32, 2u32) == 0i32
+        let _ = game2d.ffi.engine_copy_hud_state(mut hud.slice_mut(0u64, game2d.ffi.HUD_STATE_FLOATS))
+        assert hud[0] == 2.0f32 && hud[1] == 0.0f32
+
+        assert game2d.ffi.engine_step(0.0f32, 0.0f32, 0u32, 3u32) == 0i32
+        let _ = game2d.ffi.engine_copy_hud_state(mut hud.slice_mut(0u64, game2d.ffi.HUD_STATE_FLOATS))
+        assert hud[0] == 3.0f32 && hud[1] == 0.0f32
+
+        assert game2d.ffi.engine_resize(1920u32, 1080u32) == 0i32
+        let _ = game2d.ffi.engine_copy_hud_state(mut hud.slice_mut(0u64, game2d.ffi.HUD_STATE_FLOATS))
+        assert hud[10] == 1920.0f32 && hud[11] == 1080.0f32
+
+        // Partial-stride copy writes whole instances only
+        let partial_q = Vec.filled<f32>(game2d.ffi.QUAD_STRIDE_F32 + 5u64, -7.0f32)
+        let q_written = game2d.ffi.engine_copy_quads(mut partial_q.slice_mut(0u64, game2d.ffi.QUAD_STRIDE_F32 + 5u64))
+        assert q_written == game2d.ffi.QUAD_STRIDE_F32.to_u32()
+        assert partial_q[game2d.ffi.QUAD_STRIDE_F32] == -7.0f32
+
+        let tiny_l = Vec.filled<f32>(3u64, -5.0f32)
+        assert game2d.ffi.engine_copy_lights(mut tiny_l.slice_mut(0u64, 3u64)) == 0u32
+        assert tiny_l[0] == -5.0f32
+
+        // Cross-run determinism: two identical 30-tick runs match bit-for-bit
+        assert game2d.ffi.engine_init(202604u32, 1280u32, 720u32) == 0i32
+        for t in 0u64..30u64 {
+            let fl = if t == 10u64 { game2d.ffi.FLAG_JUMP } else { 0u32 }
+            assert game2d.ffi.engine_step(1.0f32, 0.0f32, fl, 0u32) == 0i32
+        }
+        let qn1 = game2d.ffi.engine_quad_count().to_u64() * game2d.ffi.QUAD_STRIDE_F32
+        let qb1 = Vec.filled<f32>(qn1, 0.0f32)
+        assert game2d.ffi.engine_copy_quads(mut qb1.slice_mut(0u64, qn1)) == qn1.to_u32()
+        let pcm1 = Vec.filled<f32>(game2d.ffi.AUDIO_PCM_FLOATS, 0.0f32)
+        assert game2d.ffi.engine_copy_audio_pcm(mut pcm1.slice_mut(0u64, game2d.ffi.AUDIO_PCM_FLOATS))
+            == game2d.ffi.AUDIO_PCM_FLOATS.to_u32()
+
+        assert game2d.ffi.engine_init(202604u32, 1280u32, 720u32) == 0i32
+        for t in 0u64..30u64 {
+            let fl = if t == 10u64 { game2d.ffi.FLAG_JUMP } else { 0u32 }
+            assert game2d.ffi.engine_step(1.0f32, 0.0f32, fl, 0u32) == 0i32
+        }
+        let qn2 = game2d.ffi.engine_quad_count().to_u64() * game2d.ffi.QUAD_STRIDE_F32
+        assert qn1 == qn2
+        let qb2 = Vec.filled<f32>(qn2, 0.0f32)
+        assert game2d.ffi.engine_copy_quads(mut qb2.slice_mut(0u64, qn2)) == qn2.to_u32()
+        let pcm2 = Vec.filled<f32>(game2d.ffi.AUDIO_PCM_FLOATS, 0.0f32)
+        assert game2d.ffi.engine_copy_audio_pcm(mut pcm2.slice_mut(0u64, game2d.ffi.AUDIO_PCM_FLOATS))
+            == game2d.ffi.AUDIO_PCM_FLOATS.to_u32()
+
+        for i in 0u64..qn1 { assert qb1[i] == qb2[i] }
+        for i in 0u64..game2d.ffi.AUDIO_PCM_FLOATS { assert pcm1[i] == pcm2[i] }
+    }
+}

@@ -1,0 +1,892 @@
+namespace game2d.ffi.chrono
+
+// Pure-Blood procedural pixel-art sprites, animation sheets, tiles, and parallax
+// backdrops for Chrono Dash (zero external PNG files).
+
+pub const ASSET_HERO: str = "chrono_hero"
+pub const ASSET_CRYSTAL: str = "chrono_crystal"
+pub const ASSET_CRUMBLE: str = "chrono_crumble"
+pub const ASSET_SPIKE: str = "chrono_spike"
+pub const ASSET_PLATFORM: str = "chrono_platform"
+pub const ASSET_TILES: str = "chrono_tiles"
+pub const ASSET_PORTAL: str = "chrono_portal"
+pub const ASSET_TROPHY: str = "chrono_trophy"
+pub const ASSET_GHOST: str = "chrono_ghost_art"
+pub const ASSET_SPARKLE: str = "chrono_sparkle"
+pub const ASSET_BG_SKY: str = "chrono_bg_sky"
+pub const ASSET_BG_PEAKS: str = "chrono_bg_peaks"
+pub const ASSET_BG_MIST: str = "chrono_bg_mist"
+
+/// Declares logical in-memory procedural image assets on the Document2D (zero disk files).
+pub fn build_chrono_assets() -> Vec<game2d.types.Asset2D> {
+    [
+        game2d.types.Asset2D { id: ASSET_HERO, kind: .Image, path: "procedural/chrono_hero" }
+        game2d.types.Asset2D { id: ASSET_CRYSTAL, kind: .Image, path: "procedural/chrono_crystal" }
+        game2d.types.Asset2D { id: ASSET_CRUMBLE, kind: .Image, path: "procedural/chrono_crumble" }
+        game2d.types.Asset2D { id: ASSET_SPIKE, kind: .Image, path: "procedural/chrono_spike" }
+        game2d.types.Asset2D { id: ASSET_PLATFORM, kind: .Image, path: "procedural/chrono_platform" }
+        game2d.types.Asset2D { id: ASSET_TILES, kind: .Image, path: "procedural/chrono_tiles" }
+        game2d.types.Asset2D { id: ASSET_PORTAL, kind: .Image, path: "procedural/chrono_portal" }
+        game2d.types.Asset2D { id: ASSET_TROPHY, kind: .Image, path: "procedural/chrono_trophy" }
+        game2d.types.Asset2D { id: ASSET_GHOST, kind: .Image, path: "procedural/chrono_ghost_art" }
+        game2d.types.Asset2D { id: ASSET_SPARKLE, kind: .Image, path: "procedural/chrono_sparkle" }
+        game2d.types.Asset2D { id: ASSET_BG_SKY, kind: .Image, path: "procedural/chrono_bg_sky" }
+        game2d.types.Asset2D { id: ASSET_BG_PEAKS, kind: .Image, path: "procedural/chrono_bg_peaks" }
+        game2d.types.Asset2D { id: ASSET_BG_MIST, kind: .Image, path: "procedural/chrono_bg_mist" }
+    ]
+}
+
+priv fn hero_palette() -> game2d.ffi.render.Palette {
+    game2d.ffi.render.Palette.new()
+        .with('H', game2d.types.Color.rgb(0.32, 0.88, 0.92))
+        .with('h', game2d.types.Color.rgb(0.16, 0.34, 0.56))
+        .with('d', game2d.types.Color.rgb(0.09, 0.16, 0.30))
+        .with('F', game2d.types.Color.rgb(0.96, 0.81, 0.66))
+        .with('f', game2d.types.Color.rgb(0.80, 0.58, 0.44))
+        .with('E', game2d.types.Color.rgb(0.54, 1.0, 1.0))
+        .with('S', game2d.types.Color.rgb(0.95, 0.25, 0.34))
+        .with('s', game2d.types.Color.rgb(0.66, 0.12, 0.22))
+        .with('T', game2d.types.Color.rgb(0.22, 0.52, 0.68))
+        .with('t', game2d.types.Color.rgb(0.13, 0.31, 0.45))
+        .with('G', game2d.types.Color.rgb(0.97, 0.80, 0.30))
+        .with('B', game2d.types.Color.rgb(0.52, 0.36, 0.28))
+        .with('b', game2d.types.Color.rgb(0.28, 0.18, 0.15))
+        .with('W', game2d.types.Color.rgb(0.82, 1.0, 1.0))
+}
+
+priv fn finalize_hero_frame(rows: Vec<str>, pal: game2d.ffi.render.Palette) -> game2d.ffi.render.Canvas {
+    let raw = game2d.ffi.render.Canvas.from_pattern(rows, pal)
+    let rimmed = raw.with_rim_highlight(game2d.types.Color.rgb(0.66, 0.96, 1.0), 0.26)
+    rimmed.with_outline(game2d.types.Color.rgb(0.05, 0.06, 0.12))
+}
+
+priv fn build_hero_sheet() -> game2d.ffi.render.SpriteSheetBuilder {
+    let pal = hero_palette()
+    let sheet = game2d.ffi.render.SpriteSheetBuilder.new()
+
+    // Idle 0: poised stance with hood, bright eye, and flowing crimson scarf
+    let idle_0 = finalize_hero_frame([
+        "................"
+        ".....HHhh......."
+        "....Hhhhhh......"
+        "....hdddFFh....."
+        "....hdFFEfF....."
+        "...sSSfFFFh....."
+        "..sSSsSSSSs....."
+        "...ss.hTTTh....."
+        "......hTTTh....."
+        "......dGTTd....."
+        "......dtttd....."
+        "......dt.td....."
+        "......B...B....."
+        "......bB..bB...."
+        "......bb..bb...."
+        "................"
+    ], pal)
+
+    // Idle 1: gentle breathing bob with scarf billowing up
+    let idle_1 = finalize_hero_frame([
+        "................"
+        "................"
+        ".....HHhh......."
+        "....Hhhhhh......"
+        "..ss.dddFFh....."
+        ".sSShdFFEfF....."
+        "..sSSSfFFFh....."
+        "....ssSSSSs....."
+        "......hTTTh....."
+        "......dGTTd....."
+        "......dtttd....."
+        "......dt.td....."
+        "......B...B....."
+        "......bB..bB...."
+        "......bb..bb...."
+        "................"
+    ], pal)
+
+    // Run 0: forward stride A
+    let run_0 = finalize_hero_frame([
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        ".....hdddFFh...."
+        "..sS.hdFFEfF...."
+        ".sSSSsSfFFFh...."
+        "..sss.SSSSs....."
+        "......hTTTh....."
+        ".....hGTTTh....."
+        ".....dttttt....."
+        "....dt...td....."
+        "...BB.....B....."
+        "...bb.....bB...."
+        "...........bb..."
+        "................"
+        "................"
+    ], pal)
+
+    // Run 1: passing mid-stride
+    let run_1 = finalize_hero_frame([
+        "................"
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        "...s.hdddFFh...."
+        "..sSShdFFEfF...."
+        ".sSSssfFFFh....."
+        "......SSSSs....."
+        "......hTTTh....."
+        "......dGTTd....."
+        "......dtttd....."
+        "......dBtd......"
+        "......bBBb......"
+        ".......bb......."
+        "................"
+        "................"
+    ], pal)
+
+    // Run 2: forward stride B (opposite leg leading)
+    let run_2 = finalize_hero_frame([
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        ".sSS.hdddFFh...."
+        "..sSShdFFEfF...."
+        "...sssSfFFFh...."
+        "......SSSSs....."
+        ".....hTTTTh....."
+        ".....dTGTTd....."
+        ".....dtttd......"
+        ".....dt..td....."
+        "....B.....BB...."
+        "...bB.....bb...."
+        "...bb..........."
+        "................"
+        "................"
+    ], pal)
+
+    // Run 3: rebound passing stride
+    let run_3 = finalize_hero_frame([
+        "................"
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        "..sS.hdddFFh...."
+        ".sSSShdFFEfF...."
+        "..ss.sfFFFh....."
+        "......SSSSs....."
+        "......hTTTh....."
+        "......dGTTd....."
+        "......dtttd....."
+        ".....dt.td......"
+        ".....bB.bB......"
+        ".....bb.bb......"
+        "................"
+        "................"
+    ], pal)
+
+    // Jump 0: upward launch with scarf streaming downward
+    let jump_0 = finalize_hero_frame([
+        "................"
+        ".....HHhh......."
+        "....Hhhhhh......"
+        "....hdddFFh....."
+        "....hdFFEfF....."
+        "....sSfFFFh....."
+        "...sSSSSSSs....."
+        "..sSS.hTTTh....."
+        "..ss..dGTTd....."
+        ".....dtttd......"
+        "....dt..td......"
+        "....bB...bB....."
+        "....bb...bb....."
+        "................"
+        "................"
+        "................"
+    ], pal)
+
+    // Jump 1: airborne knee-tuck peak
+    let jump_1 = finalize_hero_frame([
+        "................"
+        "......HHhh......"
+        ".....Hhhhhh....."
+        ".....hdddFFh...."
+        "....shdFFEfF...."
+        "...sSSfFFFh....."
+        "..sSSsSSSSs....."
+        "...ss.hTTTh....."
+        "......dGTTd....."
+        ".....dtttd......"
+        ".....BB.BB......"
+        ".....bb.bb......"
+        "................"
+        "................"
+        "................"
+        "................"
+    ], pal)
+
+    // Fall 0: descending with scarf lifting above shoulders
+    let fall_0 = finalize_hero_frame([
+        "................"
+        "..sSS..........."
+        ".sSSs.HHhh......"
+        "...ssHhhhhh....."
+        ".....hdddFFh...."
+        ".....hdFFEfF...."
+        ".....sfFFFh....."
+        ".....hSSSSs....."
+        ".....hTTTh......"
+        ".....dGTTd......"
+        ".....dtttd......"
+        ".....dt.td......"
+        "....bB..bB......"
+        "....bb..bb......"
+        "................"
+        "................"
+    ], pal)
+
+    // Fall 1: scarf fluttering higher on descent
+    let fall_1 = finalize_hero_frame([
+        "................"
+        "...sS..........."
+        "..sSS.HHhh......"
+        "..sSsHhhhhh....."
+        "....shdddFFh...."
+        ".....hdFFEfF...."
+        ".....sfFFFh....."
+        ".....hSSSSs....."
+        ".....hTTTh......"
+        ".....dGTTd......"
+        ".....dtttd......"
+        "....dt..td......"
+        "....bB..bB......"
+        "....bb..bb......"
+        "................"
+        "................"
+    ], pal)
+
+    // Dash 0: high-velocity horizontal streak lunge
+    let dash_0 = finalize_hero_frame([
+        "................"
+        "................"
+        ".......HHhh....."
+        ".WW...Hhhhhh...."
+        "..sSSShdddFFh..."
+        ".sSSSShdFFEfF..."
+        ".WWsssSSSSSS...."
+        "...W.hTTTTh....."
+        "....dTGTTd......"
+        "..WWdtttd......."
+        "...BB..BB......."
+        "...bb..bb......."
+        "................"
+        "................"
+        "................"
+        "................"
+    ], pal)
+
+    // Dash 1: blazing cyan streak follow-through
+    let dash_1 = finalize_hero_frame([
+        "................"
+        "................"
+        "..W....HHhh....."
+        ".WWW..Hhhhhh...."
+        ".sSSSShdddFFh..."
+        "..sSSShdFFEfF..."
+        ".WWss.SSSSSS...."
+        "....WhTTTTh....."
+        "..WWdTGTTd......"
+        "....dtttd......."
+        "..W.BB..BB......"
+        "....bb..bb......"
+        "................"
+        "................"
+        "................"
+        "................"
+    ], pal)
+
+    let _ = sheet.add_frame("idle_0", idle_0)
+    let _ = sheet.add_frame("idle_1", idle_1)
+    let _ = sheet.add_frame("run_0", run_0)
+    let _ = sheet.add_frame("run_1", run_1)
+    let _ = sheet.add_frame("run_2", run_2)
+    let _ = sheet.add_frame("run_3", run_3)
+    let _ = sheet.add_frame("jump_0", jump_0)
+    let _ = sheet.add_frame("jump_1", jump_1)
+    let _ = sheet.add_frame("fall_0", fall_0)
+    let _ = sheet.add_frame("fall_1", fall_1)
+    let _ = sheet.add_frame("dash_0", dash_0)
+    let _ = sheet.add_frame("dash_1", dash_1)
+    move sheet
+}
+
+/// Returns the hero's `Animator2D` with `idle`, `run`, `jump`, `fall`, and `dash` clips.
+pub fn chrono_hero_animator() -> game2d.types.Animator2D {
+    let sheet = build_hero_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("idle", sheet.build_clip(["idle_0", "idle_1"], 18u64, true))
+    clips.insert("run", sheet.build_clip(["run_0", "run_1", "run_2", "run_3"], 6u64, true))
+    clips.insert("jump", sheet.build_clip(["jump_0", "jump_1"], 8u64, false))
+    clips.insert("fall", sheet.build_clip(["fall_0", "fall_1"], 8u64, true))
+    clips.insert("dash", sheet.build_clip(["dash_0", "dash_1"], 4u64, true))
+    sheet.build_animator("idle", clips)
+}
+
+priv fn build_crystal_frame(phase: u64) -> game2d.ffi.render.Canvas {
+    let c = game2d.ffi.render.Canvas.new(16, 16)
+    let glow_r = match phase {
+        0u64 => 6.0
+        1u64 => 7.0
+        2u64 => 7.6
+        _ => 6.6
+    }
+    let glow_a = match phase {
+        0u64 => 0.36
+        1u64 => 0.50
+        2u64 => 0.62
+        _ => 0.44
+    }
+    c.radial_glow(8.0, 8.0, glow_r, game2d.types.Color.rgba(0.18, 0.94, 1.0, glow_a), 1.6, .Alpha)
+
+    let pal = game2d.ffi.render.Palette.new()
+        .with('W', game2d.types.Color.rgb(0.95, 1.0, 1.0))
+        .with('C', game2d.types.Color.rgb(0.38, 0.97, 1.0))
+        .with('c', game2d.types.Color.rgb(0.14, 0.72, 0.92))
+        .with('d', game2d.types.Color.rgb(0.08, 0.40, 0.68))
+        .with('s', game2d.types.Color.rgb(0.75, 1.0, 1.0))
+
+    let rows: Vec<str> = match phase {
+        0u64 => [
+            "................"
+            ".......C........"
+            "......CWC......."
+            ".....CWWCc......"
+            "....CWCCWcc....."
+            "...CWWWWWccd...."
+            "...CWCWWCccd...."
+            "....CCWWccd....."
+            "....cCWWcd......"
+            ".....cCCd......."
+            "......ccd......."
+            ".......d........"
+            "................"
+            "................"
+            "................"
+            "................"
+        ]
+        1u64 => [
+            ".......s........"
+            "......CWC......."
+            ".....CWWCc......"
+            "....CWWCCcc....."
+            "...CWWWWWccd...."
+            "..sCWCWWCccds..."
+            "...CCWWWWccd...."
+            "....cCWWccd....."
+            "....cCCCcd......"
+            ".....cccd......."
+            "......dd........"
+            ".......s........"
+            "................"
+            "................"
+            "................"
+            "................"
+        ]
+        2u64 => [
+            ".......s........"
+            "..s...CWC...s..."
+            ".....CWWWC......"
+            "....CWWWWCc....."
+            "...CWWCWWccd...."
+            ".s.CWWWWCccd.s.."
+            "...CWCWWCccd...."
+            "....CCWWccd....."
+            "....cCCCcd......"
+            ".....cccd......."
+            "..s...dd....s..."
+            ".......s........"
+            "................"
+            "................"
+            "................"
+            "................"
+        ]
+        _ => [
+            "................"
+            "......CWC......."
+            "...s.CWWCc.s...."
+            "....CWWCCcc....."
+            "...CWWWWWccd...."
+            "...CWCWWCccd...."
+            "....CCWWccd....."
+            "....cCWWcd......"
+            "...s.cCCd..s...."
+            "......ccd......."
+            ".......d........"
+            "................"
+            "................"
+            "................"
+            "................"
+            "................"
+        ]
+    }
+    let gem = game2d.ffi.render.Canvas.from_pattern(rows, pal)
+        .with_outline(game2d.types.Color.rgb(0.04, 0.16, 0.30))
+    c.blit(gem, 0, 1)
+    move c
+}
+
+priv fn build_crystal_sheet() -> game2d.ffi.render.SpriteSheetBuilder {
+    let sheet = game2d.ffi.render.SpriteSheetBuilder.new()
+    let _ = sheet.add_frame("pulse_0", build_crystal_frame(0u64))
+    let _ = sheet.add_frame("pulse_1", build_crystal_frame(1u64))
+    let _ = sheet.add_frame("pulse_2", build_crystal_frame(2u64))
+    let _ = sheet.add_frame("pulse_3", build_crystal_frame(3u64))
+    move sheet
+}
+
+pub fn chrono_crystal_animator() -> game2d.types.Animator2D {
+    let sheet = build_crystal_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("pulse", sheet.build_clip(["pulse_0", "pulse_1", "pulse_2", "pulse_3"], 8u64, true))
+    sheet.build_animator("pulse", clips)
+}
+
+/// Cracked runic stone block with glowing amber seams and beveled edges.
+priv fn build_crumble_canvas() -> game2d.ffi.render.Canvas {
+    let base = game2d.ffi.render.gen_stone_tile(
+        24, 10,
+        game2d.types.Color.rgb(0.46, 0.34, 0.28),
+        game2d.types.Color.rgb(0.72, 0.56, 0.42),
+        game2d.types.Color.rgb(0.24, 0.16, 0.14),
+        701u64
+    )
+    let amber_core = game2d.types.Color.rgb(1.0, 0.84, 0.34)
+    let amber_glow = game2d.types.Color.rgb(0.98, 0.54, 0.16)
+    let dark_crack = game2d.types.Color.rgb(0.14, 0.08, 0.06)
+
+    // Glowing fracture seams cutting diagonally across the stone
+    base.draw_line(5, 1, 9, 8, dark_crack)
+    base.draw_line(6, 1, 10, 8, amber_glow)
+    base.set_pixel(8, 4, amber_core)
+    base.set_pixel(9, 5, amber_core)
+
+    base.draw_line(14, 1, 12, 5, dark_crack)
+    base.draw_line(15, 1, 13, 5, amber_glow)
+    base.draw_line(13, 5, 17, 8, amber_glow)
+    base.set_pixel(13, 5, amber_core)
+    base.set_pixel(15, 7, amber_core)
+
+    base.draw_line(19, 2, 21, 7, amber_glow)
+    base.set_pixel(20, 4, amber_core)
+
+    base.stroke_rect(0, 0, 24, 10, 1, game2d.types.Color.rgb(0.16, 0.11, 0.10))
+    move base
+}
+
+/// Metallic multi-tooth crystal-tipped spike cluster with white specular highlights.
+priv fn build_spike_canvas() -> game2d.ffi.render.Canvas {
+    let pal = game2d.ffi.render.Palette.new()
+        .with('W', game2d.types.Color.rgb(1.0, 0.94, 0.98))
+        .with('P', game2d.types.Color.rgb(1.0, 0.34, 0.48))
+        .with('R', game2d.types.Color.rgb(0.84, 0.14, 0.30))
+        .with('r', game2d.types.Color.rgb(0.50, 0.08, 0.22))
+        .with('M', game2d.types.Color.rgb(0.56, 0.62, 0.74))
+        .with('m', game2d.types.Color.rgb(0.28, 0.32, 0.44))
+        .with('d', game2d.types.Color.rgb(0.14, 0.16, 0.24))
+
+    let rows: Vec<str> = [
+        "........................"
+        "....W......W......W....."
+        "...WPR....WPR....WPR...."
+        "...WPR....WPR....WPR...."
+        "..WPRr...WPRr...WPRr...."
+        "..PPRr...PPRr...PPRr...."
+        ".MPPRr..MPPRr..MPPRr...."
+        ".MPMRr..MPMRr..MPMRr...."
+        ".MMmrr..MMmrr..MMmrr...."
+        ".MMMMm..MMMMm..MMMMm...."
+        ".dddddddddddddddddddd..."
+        "........................"
+    ]
+    game2d.ffi.render.Canvas.from_pattern(rows, pal)
+        .with_outline(game2d.types.Color.rgb(0.08, 0.06, 0.12))
+}
+
+/// Riveted iron & arcane rune hover-platform with glowing underside thrusters.
+priv fn build_moving_platform_canvas() -> game2d.ffi.render.Canvas {
+    let c = game2d.ffi.render.Canvas.new(24, 10)
+    // Top iron chassis
+    c.linear_gradient_v(
+        1, 1, 22, 6,
+        game2d.types.Color.rgb(0.58, 0.68, 0.84),
+        game2d.types.Color.rgb(0.22, 0.30, 0.46)
+    )
+    c.stroke_rect(0, 0, 24, 7, 1, game2d.types.Color.rgb(0.10, 0.14, 0.24))
+    // Top bevel highlight
+    c.draw_line(1, 1, 22, 1, game2d.types.Color.rgb(0.80, 0.90, 1.0))
+    // Brass rivets along the plate
+    let rivet = game2d.types.Color.rgb(0.95, 0.78, 0.36)
+    c.set_pixel(2, 3, rivet)
+    c.set_pixel(6, 3, rivet)
+    c.set_pixel(17, 3, rivet)
+    c.set_pixel(21, 3, rivet)
+    // Glowing cyan arcane rune core bar
+    c.fill_rect(8, 3, 8, 2, game2d.types.Color.rgb(0.22, 0.94, 1.0))
+    c.fill_rect(10, 3, 4, 1, game2d.types.Color.rgb(0.86, 1.0, 1.0))
+    // Twin glowing underside hover thrusters
+    c.fill_rect(3, 7, 4, 1, game2d.types.Color.rgb(0.32, 0.92, 1.0))
+    c.fill_rect(4, 8, 2, 2, game2d.types.Color.rgba(0.60, 0.98, 1.0, 0.85))
+    c.fill_rect(17, 7, 4, 1, game2d.types.Color.rgb(0.32, 0.92, 1.0))
+    c.fill_rect(18, 8, 2, 2, game2d.types.Color.rgba(0.60, 0.98, 1.0, 0.85))
+    move c
+}
+
+priv fn build_tiles_sheet() -> game2d.ffi.render.SpriteSheetBuilder {
+    let sheet = game2d.ffi.render.SpriteSheetBuilder.new()
+
+    // 1. Deep cavern dark brick
+    let stone_dark = game2d.ffi.render.gen_stone_tile(
+        16, 16,
+        game2d.types.Color.rgb(0.20, 0.24, 0.38),
+        game2d.types.Color.rgb(0.34, 0.42, 0.58),
+        game2d.types.Color.rgb(0.11, 0.13, 0.22),
+        101u64
+    )
+
+    // 2. Cavern top stone with crystalline frost highlight crust
+    let stone_top = game2d.ffi.render.gen_stone_tile(
+        16, 16,
+        game2d.types.Color.rgb(0.30, 0.36, 0.54),
+        game2d.types.Color.rgb(0.50, 0.60, 0.80),
+        game2d.types.Color.rgb(0.16, 0.20, 0.34),
+        202u64
+    )
+    stone_top.fill_rect(0, 0, 16, 2, game2d.types.Color.rgb(0.62, 0.86, 0.96))
+    stone_top.fill_rect(2, 2, 4, 1, game2d.types.Color.rgb(0.45, 0.72, 0.88))
+    stone_top.fill_rect(10, 2, 3, 1, game2d.types.Color.rgb(0.45, 0.72, 0.88))
+
+    // 3. One-way mossy crystal ledge
+    let ledge_moss = game2d.ffi.render.gen_stone_tile(
+        16, 16,
+        game2d.types.Color.rgb(0.22, 0.42, 0.48),
+        game2d.types.Color.rgb(0.38, 0.72, 0.72),
+        game2d.types.Color.rgb(0.12, 0.24, 0.30),
+        303u64
+    )
+    ledge_moss.fill_rect(0, 0, 16, 3, game2d.types.Color.rgb(0.28, 0.82, 0.68))
+    ledge_moss.fill_rect(1, 0, 14, 1, game2d.types.Color.rgb(0.66, 0.98, 0.86))
+    ledge_moss.set_pixel(3, 3, game2d.types.Color.rgb(0.28, 0.82, 0.68))
+    ledge_moss.set_pixel(11, 3, game2d.types.Color.rgb(0.28, 0.82, 0.68))
+
+    // 4. Wall-jump carved rune brick
+    let wall_brick = game2d.ffi.render.gen_stone_tile(
+        16, 16,
+        game2d.types.Color.rgb(0.36, 0.40, 0.60),
+        game2d.types.Color.rgb(0.58, 0.64, 0.86),
+        game2d.types.Color.rgb(0.20, 0.22, 0.38),
+        404u64
+    )
+    // Bright side grips for wall-jump readability
+    wall_brick.fill_rect(0, 2, 1, 12, game2d.types.Color.rgb(0.54, 0.88, 0.98))
+    wall_brick.fill_rect(15, 2, 1, 12, game2d.types.Color.rgb(0.54, 0.88, 0.98))
+
+    // 5. Summit crystal altar stone
+    let altar_stone = game2d.ffi.render.gen_crystal_tile(
+        16, 16,
+        game2d.types.Color.rgb(0.34, 0.48, 0.68),
+        game2d.types.Color.rgb(0.70, 0.92, 1.0),
+        game2d.types.Color.rgb(0.18, 0.26, 0.44),
+        505u64
+    )
+    altar_stone.fill_rect(0, 0, 16, 2, game2d.types.Color.rgb(0.95, 0.86, 0.48))
+
+    let _ = sheet.add_frame("stone_dark", stone_dark)
+    let _ = sheet.add_frame("stone_top", stone_top)
+    let _ = sheet.add_frame("ledge_moss", ledge_moss)
+    let _ = sheet.add_frame("wall_brick", wall_brick)
+    let _ = sheet.add_frame("altar_stone", altar_stone)
+    move sheet
+}
+
+pub fn chrono_tile_frame(name: str) -> game2d.types.SpriteFrame {
+    let sheet = build_tiles_sheet()
+    sheet.frame(name)
+}
+
+/// Animated emerald rune archway gate (18x24, 4 frames).
+priv fn build_portal_frame(phase: u64) -> game2d.ffi.render.Canvas {
+    let c = game2d.ffi.render.Canvas.new(18, 24)
+    let pulse = match phase {
+        0u64 => 0.55
+        1u64 => 0.72
+        2u64 => 0.86
+        _ => 0.68
+    }
+    c.radial_glow(9.0, 12.0, 8.5, game2d.types.Color.rgba(0.18, 0.96, 0.62, pulse), 1.4, .Alpha)
+
+    // Carved stone archway pillars & lintel
+    let stone = game2d.types.Color.rgb(0.28, 0.36, 0.46)
+    let stone_hi = game2d.types.Color.rgb(0.52, 0.66, 0.78)
+    let stone_lo = game2d.types.Color.rgb(0.14, 0.18, 0.26)
+    c.fill_rect(2, 4, 3, 19, stone)
+    c.fill_rect(13, 4, 3, 19, stone)
+    c.fill_rounded_rect(2, 1, 14, 5, 2.5, stone)
+    c.draw_line(3, 1, 14, 1, stone_hi)
+    c.draw_line(2, 5, 2, 22, stone_hi)
+    c.draw_line(15, 5, 15, 22, stone_lo)
+    c.fill_rect(1, 21, 16, 2, stone_lo)
+
+    // Swirling emerald vortex interior
+    c.fill_ellipse(9.0, 13.0, 4.2, 7.2, game2d.types.Color.rgb(0.10, 0.68, 0.46))
+    c.fill_ellipse(9.0, 13.0, 2.8, 5.4, game2d.types.Color.rgb(0.28, 0.96, 0.68))
+    let core_y = 12.0 + (phase.to_f64() - 1.5) * 0.6
+    c.fill_ellipse(9.0, core_y, 1.6, 3.0, game2d.types.Color.rgb(0.84, 1.0, 0.92))
+
+    // Animated glowing emerald runes on the pillars
+    let rune = game2d.types.Color.rgb(0.46, 1.0, 0.78)
+    let ry = (7u64 + phase * 3u64).to_i64()
+    c.set_pixel(3, ry, rune)
+    c.set_pixel(14, 24 - ry, rune)
+    c.set_pixel(9, 3, rune)
+    move c
+}
+
+priv fn build_portal_sheet() -> game2d.ffi.render.SpriteSheetBuilder {
+    let sheet = game2d.ffi.render.SpriteSheetBuilder.new()
+    let _ = sheet.add_frame("gate_0", build_portal_frame(0u64))
+    let _ = sheet.add_frame("gate_1", build_portal_frame(1u64))
+    let _ = sheet.add_frame("gate_2", build_portal_frame(2u64))
+    let _ = sheet.add_frame("gate_3", build_portal_frame(3u64))
+    move sheet
+}
+
+pub fn chrono_portal_animator() -> game2d.types.Animator2D {
+    let sheet = build_portal_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("gate", sheet.build_clip(["gate_0", "gate_1", "gate_2", "gate_3"], 7u64, true))
+    sheet.build_animator("gate", clips)
+}
+
+/// Radiant golden summit crown/chalice trophy (20x24, 4 frames).
+priv fn build_trophy_frame(phase: u64) -> game2d.ffi.render.Canvas {
+    let c = game2d.ffi.render.Canvas.new(20, 24)
+    let halo_r = 8.5 + (phase % 2u64).to_f64() * 1.2
+    c.radial_glow(10.0, 10.0, halo_r, game2d.types.Color.rgba(1.0, 0.86, 0.30, 0.58), 1.4, .Alpha)
+
+    let pal = game2d.ffi.render.Palette.new()
+        .with('W', game2d.types.Color.rgb(1.0, 0.99, 0.86))
+        .with('Y', game2d.types.Color.rgb(1.0, 0.86, 0.28))
+        .with('G', game2d.types.Color.rgb(0.90, 0.64, 0.14))
+        .with('g', game2d.types.Color.rgb(0.58, 0.36, 0.08))
+        .with('E', game2d.types.Color.rgb(0.24, 0.98, 0.78))
+        .with('R', game2d.types.Color.rgb(1.0, 0.30, 0.42))
+
+    let cup = game2d.ffi.render.Canvas.from_pattern([
+        "...................."
+        ".........W.........."
+        "....W...WYW...W....."
+        "....YY..YYY..YY....."
+        "....YWWYYYYWWYY....."
+        "....YYEYYRYEYYG....."
+        "...GYYYYYYYYYYYG...."
+        "...G.YYYYYYYYG.G...."
+        "...G..YYYYYYG..G...."
+        "....G..GGGGg..G....."
+        "........GYYg........"
+        "........GYYg........"
+        "........GYYg........"
+        ".......GYYYYg......."
+        "......GYYYYYYg......"
+        ".....GGGGGGGGgg....."
+        "...................."
+    ], pal).with_outline(game2d.types.Color.rgb(0.24, 0.14, 0.04))
+
+    let bob_y = if phase == 1u64 || phase == 2u64 { 3 } else { 4 }
+    c.blit(cup, 0, bob_y)
+
+    // Twinkling star glints around crown
+    let glint = game2d.types.Color.rgb(1.0, 1.0, 0.90)
+    if phase == 0u64 || phase == 2u64 {
+        c.set_pixel(3, 4, glint)
+        c.set_pixel(16, 6, glint)
+        c.set_pixel(10, 1, glint)
+    } else {
+        c.set_pixel(2, 9, glint)
+        c.set_pixel(17, 3, glint)
+        c.set_pixel(10, 2, glint)
+    }
+    move c
+}
+
+priv fn build_trophy_sheet() -> game2d.ffi.render.SpriteSheetBuilder {
+    let sheet = game2d.ffi.render.SpriteSheetBuilder.new()
+    let _ = sheet.add_frame("crown_0", build_trophy_frame(0u64))
+    let _ = sheet.add_frame("crown_1", build_trophy_frame(1u64))
+    let _ = sheet.add_frame("crown_2", build_trophy_frame(2u64))
+    let _ = sheet.add_frame("crown_3", build_trophy_frame(3u64))
+    move sheet
+}
+
+pub fn chrono_trophy_animator() -> game2d.types.Animator2D {
+    let sheet = build_trophy_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("crown", sheet.build_clip(["crown_0", "crown_1", "crown_2", "crown_3"], 8u64, true))
+    sheet.build_animator("crown", clips)
+}
+
+/// Holographic cyan hero silhouette sprite for deterministic ghost replay overlay.
+priv fn build_ghost_canvas() -> game2d.ffi.render.Canvas {
+    let pal = game2d.ffi.render.Palette.new()
+        .with('W', game2d.types.Color.rgba(0.84, 1.0, 1.0, 0.95))
+        .with('C', game2d.types.Color.rgba(0.32, 0.94, 1.0, 0.78))
+        .with('c', game2d.types.Color.rgba(0.14, 0.68, 0.92, 0.56))
+    let raw = game2d.ffi.render.Canvas.from_pattern([
+        "................"
+        ".....WWCC......."
+        "....WCCCCc......"
+        "....CcccWWC....."
+        "....CcCCWcC....."
+        "...cCCcCCCc....."
+        "..cCCcCCCCc....."
+        "...cc.CWCc......"
+        "......CCCc......"
+        "......cWCc......"
+        "......cccc......"
+        "......cc.cc....."
+        "......C...C....."
+        "......cC..cC...."
+        "......cc..cc...."
+        "................"
+    ], pal)
+    raw.with_outline(game2d.types.Color.rgba(0.55, 0.98, 1.0, 0.85))
+}
+
+priv fn build_sparkle_sheet() -> game2d.ffi.render.SpriteSheetBuilder {
+    let sheet = game2d.ffi.render.SpriteSheetBuilder.new()
+    let pal = game2d.ffi.render.Palette.new()
+        .with('W', game2d.types.Color.rgb(1.0, 1.0, 1.0))
+        .with('C', game2d.types.Color.rgb(0.58, 0.96, 1.0))
+        .with('c', game2d.types.Color.rgba(0.32, 0.84, 1.0, 0.75))
+
+    let s0 = game2d.ffi.render.Canvas.from_pattern([
+        "............"
+        ".....c......"
+        ".....C......"
+        "....CWC....."
+        "...CWWWC...."
+        ".cCWWWWWCc.."
+        "...CWWWC...."
+        "....CWC....."
+        ".....C......"
+        ".....c......"
+        "............"
+        "............"
+    ], pal)
+    let s1 = game2d.ffi.render.Canvas.from_pattern([
+        "............"
+        "............"
+        ".....C......"
+        "...c.W.c...."
+        "....CWC....."
+        "..CWWWWWc..."
+        "....CWC....."
+        "...c.W.c...."
+        ".....C......"
+        "............"
+        "............"
+        "............"
+    ], pal)
+    let s2 = game2d.ffi.render.Canvas.from_pattern([
+        "............"
+        "............"
+        "............"
+        ".....c......"
+        "....CWC....."
+        "...cCWCc...."
+        "....CWC....."
+        ".....c......"
+        "............"
+        "............"
+        "............"
+        "............"
+    ], pal)
+
+    let _ = sheet.add_frame("spark_0", s0)
+    let _ = sheet.add_frame("spark_1", s1)
+    let _ = sheet.add_frame("spark_2", s2)
+    move sheet
+}
+
+pub fn chrono_sparkle_animator() -> game2d.types.Animator2D {
+    let sheet = build_sparkle_sheet()
+    let clips: Map<str, game2d.types.AnimationClip2D> = Map.new()
+    clips.insert("spark", sheet.build_clip(["spark_0", "spark_1", "spark_2"], 4u64, true))
+    sheet.build_animator("spark", clips)
+}
+
+/// Procedural starlit cavern sky backdrop (96x54).
+priv fn build_bg_sky_canvas() -> game2d.ffi.render.Canvas {
+    let sky = game2d.ffi.render.gen_starfield(
+        96, 54,
+        game2d.types.Color.rgb(0.04, 0.05, 0.14),
+        game2d.types.Color.rgb(0.11, 0.16, 0.30),
+        34u64,
+        202604u64
+    )
+    // Layered quantized aurora/nebula clouds (greedy-mesh friendly for 60 FPS GPU windows)
+    sky.fill_ellipse(28.0, 16.0, 18.0, 9.0, game2d.types.Color.rgba(0.14, 0.44, 0.72, 0.14))
+    sky.fill_ellipse(28.0, 16.0, 11.0, 5.5, game2d.types.Color.rgba(0.20, 0.60, 0.86, 0.16))
+    sky.fill_ellipse(70.0, 22.0, 20.0, 10.0, game2d.types.Color.rgba(0.38, 0.20, 0.64, 0.14))
+    sky.fill_ellipse(70.0, 22.0, 12.0, 6.0, game2d.types.Color.rgba(0.50, 0.26, 0.78, 0.16))
+    move sky
+}
+
+/// Silhouetted crystal mountain peaks backdrop (96x48, horizontally seamless).
+priv fn build_bg_peaks_canvas() -> game2d.ffi.render.Canvas {
+    let peaks = game2d.ffi.render.gen_mountain_silhouette(
+        96, 48,
+        game2d.types.Color.rgb(0.12, 0.17, 0.32),
+        game2d.types.Color.rgb(0.32, 0.68, 0.88),
+        3031u64
+    )
+    // Distant glowing crystal veins along peak faces
+    let vein = game2d.types.Color.rgba(0.36, 0.88, 0.96, 0.65)
+    peaks.draw_line(18, 22, 22, 34, vein)
+    peaks.draw_line(52, 18, 56, 31, vein)
+    peaks.draw_line(80, 24, 83, 36, vein)
+    move peaks
+}
+
+/// Near-cavern crystal mist & glowing stalagmite ridge (64x28, horizontally seamless).
+priv fn build_bg_mist_canvas() -> game2d.ffi.render.Canvas {
+    let mist = game2d.ffi.render.gen_mountain_silhouette(
+        64, 28,
+        game2d.types.Color.rgba(0.16, 0.32, 0.46, 0.62),
+        game2d.types.Color.rgba(0.42, 0.88, 0.94, 0.72),
+        8842u64
+    )
+    move mist
+}
+
+/// Builds the complete code-defined `SpriteBank` for Chrono Dash (zero external files).
+pub fn build_chrono_sprite_bank() -> game2d.ffi.render.SpriteBank {
+    let bank = game2d.ffi.render.SpriteBank.new()
+    bank.register_sheet(ASSET_HERO, build_hero_sheet())
+    bank.register_sheet(ASSET_CRYSTAL, build_crystal_sheet())
+    bank.register_canvas(ASSET_CRUMBLE, build_crumble_canvas())
+    bank.register_canvas(ASSET_SPIKE, build_spike_canvas())
+    bank.register_canvas(ASSET_PLATFORM, build_moving_platform_canvas())
+    bank.register_sheet(ASSET_TILES, build_tiles_sheet())
+    bank.register_sheet(ASSET_PORTAL, build_portal_sheet())
+    bank.register_sheet(ASSET_TROPHY, build_trophy_sheet())
+    bank.register_canvas(ASSET_GHOST, build_ghost_canvas())
+    bank.register_sheet(ASSET_SPARKLE, build_sparkle_sheet())
+    bank.register_canvas(ASSET_BG_SKY, build_bg_sky_canvas())
+    bank.register_canvas(ASSET_BG_PEAKS, build_bg_peaks_canvas())
+    bank.register_canvas(ASSET_BG_MIST, build_bg_mist_canvas())
+    move bank
+}
+
+/// Builds the ready-to-render `Map<str, RgbaImage>` texture atlas map for Chrono Dash.
+pub fn build_chrono_textures() -> Map<str, game2d.ffi.render.RgbaImage> {
+    build_chrono_sprite_bank().into_map()
+}

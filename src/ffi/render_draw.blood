@@ -1,0 +1,770 @@
+namespace game2d.ffi.render
+
+/// Maximum quads emitted in a single 2D frame (matching Scene2D MaxQuads2D = 1_000_000 / 6).
+pub const MAX_QUADS_2D: u64 = 166666
+/// Maximum repeated tiles produced by a single parallax background layer.
+pub const MAX_BACKGROUND_REPEATS: u64 = 100000
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Viewport2D {
+    pub width: u64 = 640
+    pub height: u64 = 360
+}
+
+pub fn Viewport2D.new(width: u64, height: u64) -> Viewport2D {
+    Viewport2D { width, height }
+}
+
+/// Resolved camera frustum in world units and viewport pixels.
+@derive(Copy, Eq, Show, std.Json)
+pub struct ResolvedCamera2D {
+    pub cx: f64 = 0.0
+    pub cy: f64 = 0.0
+    pub world_width: f64 = 16.0
+    pub world_height: f64 = 9.0
+    pub viewport_width: f64 = 640.0
+    pub viewport_height: f64 = 360.0
+    pub zoom: f64 = 1.0
+}
+
+/// One compiled screen/world quad with 4 corners ordered TL (0), BL (1), BR (2), TR (3).
+@derive(Eq, Show, std.Json)
+pub struct DrawQuad {
+    pub asset_id: str = ""
+    pub layer: i64 = 0
+    pub is_background: bool = false
+    pub order: u64 = 0
+    pub entity_index: Option<u64> = .None
+    pub blend: game2d.types.BlendMode = .Alpha
+    pub unlit: bool = false
+    pub sampling: game2d.types.SamplingMode = .Nearest
+    pub tint: game2d.types.Color = game2d.types.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub opacity: f64 = 1.0
+    pub flip_x: bool = false
+    pub flip_y: bool = false
+    pub frame: Option<game2d.types.SpriteFrame> = .None
+    // Screen-space corners in pixels (Y-down, origin top-left): TL, BL, BR, TR.
+    pub sx0: f64 = 0.0
+    pub sy0: f64 = 0.0
+    pub sx1: f64 = 0.0
+    pub sy1: f64 = 0.0
+    pub sx2: f64 = 0.0
+    pub sy2: f64 = 0.0
+    pub sx3: f64 = 0.0
+    pub sy3: f64 = 0.0
+    // World-space corners (Y-up) for per-pixel or per-vertex 2D lighting.
+    pub wx0: f64 = 0.0
+    pub wy0: f64 = 0.0
+    pub wx1: f64 = 0.0
+    pub wy1: f64 = 0.0
+    pub wx2: f64 = 0.0
+    pub wy2: f64 = 0.0
+    pub wx3: f64 = 0.0
+    pub wy3: f64 = 0.0
+    // Normalized UV coordinates (0..1) per corner before atlas sub-rect mapping.
+    pub u0: f64 = 0.0
+    pub v0: f64 = 0.0
+    pub u1: f64 = 0.0
+    pub v1: f64 = 1.0
+    pub u2: f64 = 1.0
+    pub v2: f64 = 1.0
+    pub u3: f64 = 1.0
+    pub v3: f64 = 0.0
+}
+
+/// Contiguous run of compatible world quads sharing pipeline and texture state.
+@derive(Eq, Show, std.Json)
+pub struct DrawBatch {
+    pub first_quad: u64 = 0
+    pub quad_count: u64 = 0
+    pub asset_id: str = ""
+    pub sampling: game2d.types.SamplingMode = .Nearest
+    pub blend: game2d.types.BlendMode = .Alpha
+    pub unlit: bool = false
+    pub batchable: bool = true
+}
+
+/// Screen-space pixel rectangle for HUD elements.
+@derive(Copy, Eq, Show, std.Json)
+pub struct ScreenRect {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+/// Compiled HUD draw command in viewport pixel space.
+@derive(Eq, Show, std.Json)
+pub enum HudDrawCmd {
+    Panel {
+        id: str
+        rect: ScreenRect
+        color: game2d.types.Color
+        border_color: Option<game2d.types.Color>
+    }
+    Text {
+        id: str
+        rect: ScreenRect
+        text: str
+        color: game2d.types.Color
+    }
+    Bar {
+        id: str
+        rect: ScreenRect
+        fraction: f64
+        fill_color: game2d.types.Color
+        bg_color: game2d.types.Color
+    }
+    Button {
+        id: str
+        rect: ScreenRect
+        text: str
+        action: str
+    }
+}
+
+/// World-space 2D point light resolved from scene lights + entity light2d components.
+@derive(Copy, Eq, Show, std.Json)
+pub struct ResolvedLight2D {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub radius: f64 = 1.0
+    pub falloff: f64 = 1.0
+    pub r: f64 = 1.0
+    pub g: f64 = 1.0
+    pub b: f64 = 1.0
+    pub intensity: f64 = 0.0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ResolvedLighting2D {
+    pub ambient_r: f64 = 1.0
+    pub ambient_g: f64 = 1.0
+    pub ambient_b: f64 = 1.0
+    pub points: Vec<ResolvedLight2D> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RenderStats {
+    pub tick: u64 = 0
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub draw_calls: u64 = 0
+    pub quads: u64 = 0
+    pub vertices: u64 = 0
+    pub entities_rendered: u64 = 0
+    pub point_lights: u64 = 0
+    pub hud_commands: u64 = 0
+}
+
+/// Complete backend-agnostic draw list compiled deterministically from a Frame2D.
+@derive(Eq, Show, std.Json)
+pub struct DrawList {
+    pub tick: u64 = 0
+    pub viewport: Viewport2D = Viewport2D {}
+    pub camera: ResolvedCamera2D = ResolvedCamera2D {}
+    pub clear_color: game2d.types.Color = game2d.types.Color { r: 0.07058823529411765, g: 0.08627450980392157, b: 0.11764705882352941, a: 1.0 }
+    pub lighting: ResolvedLighting2D = ResolvedLighting2D {}
+    pub quads: Vec<DrawQuad> = []
+    pub batches: Vec<DrawBatch> = []
+    pub hud: Vec<HudDrawCmd> = []
+    pub stats: RenderStats = RenderStats {}
+}
+
+// --- Internal math helpers ---
+
+priv fn fmin(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+priv fn fmax(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+priv fn fclamp(x: f64, lo: f64, hi: f64) -> f64 { fmin(fmax(x, lo), hi) }
+
+priv fn cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+priv fn cmp_i64(a: i64, b: i64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+priv fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+/// Default Scene2D clear color: RGB(18, 22, 30) in linear 0..1.
+pub fn default_clear_color() -> game2d.types.Color {
+    game2d.types.Color.rgba(18.0 / 255.0, 22.0 / 255.0, 30.0 / 255.0, 1.0)
+}
+
+/// Resolves the camera viewport fitting the authored camera without stretching.
+pub fn resolve_camera(cam: game2d.types.Camera2D, viewport: Viewport2D) -> ResolvedCamera2D {
+    let vw = if viewport.width > 0 { viewport.width.to_f64() } else { 1.0 }
+    let vh = if viewport.height > 0 { viewport.height.to_f64() } else { 1.0 }
+    let zoom = if cam.zoom > 0.0 { cam.zoom } else { 1.0 }
+    let cam_w = if cam.width > 0.0 { cam.width } else { 16.0 }
+    let cam_h = if cam.height > 0.0 { cam.height } else { 9.0 }
+    let view_w = cam_w / zoom
+    let view_h = cam_h / zoom
+    let aspect = vw / vh
+    let world_width = fmax(view_w, view_h * aspect)
+    let world_height = fmax(view_h, view_w / aspect)
+    ResolvedCamera2D {
+        cx: cam.x
+        cy: cam.y
+        world_width
+        world_height
+        viewport_width: vw
+        viewport_height: vh
+        zoom
+    }
+}
+
+/// Projects a world-space point (Y-up) into screen-space pixel coordinates (Y-down).
+pub fn world_to_screen(cam: ResolvedCamera2D, wx: f64, wy: f64) -> game2d.types.Vec2 {
+    let ndc_x = (wx - cam.cx) * 2.0 / cam.world_width
+    let ndc_y = (wy - cam.cy) * 2.0 / cam.world_height
+    let sx = (ndc_x * 0.5 + 0.5) * cam.viewport_width
+    let sy = (0.5 - ndc_y * 0.5) * cam.viewport_height
+    game2d.types.Vec2.new(sx, sy)
+}
+
+/// Evaluates clamped RGB lighting at a world-space position (matching sprite.frag).
+pub fn eval_lighting(lighting: ResolvedLighting2D, wx: f64, wy: f64) -> (f64, f64, f64) {
+    let r = lighting.ambient_r
+    let g = lighting.ambient_g
+    let b = lighting.ambient_b
+    for p in lighting.points {
+        if p.radius <= 0.0 || p.intensity <= 0.0 { continue }
+        let dist = std.f64.hypot(wx - p.x, wy - p.y)
+        if dist >= p.radius { continue }
+        let linear_att = fmax(0.0, 1.0 - dist / p.radius)
+        let att = if p.falloff == 1.0 { linear_att } else { std.f64.pow(linear_att, p.falloff) }
+        let factor = p.intensity * att
+        r = r + p.r * factor
+        g = g + p.g * factor
+        b = b + p.b * factor
+    }
+    (fclamp(r, 0.0, 1.0), fclamp(g, 0.0, 1.0), fclamp(b, 0.0, 1.0))
+}
+
+priv fn format_metric(v: f64) -> str {
+    let rounded = std.f64.floor(v + 0.5)
+    if std.f64.abs(v - rounded) < 0.000001 {
+        let i = rounded.to_i64()
+        return "$i"
+    }
+    "$v"
+}
+
+/// Interpolates `{tick}`, `{score}`, and `{health}` placeholders in HUD text.
+pub fn format_hud_text(text: str, frame: game2d.types.Frame2D) -> str {
+    let tick_s = "${frame.tick}"
+    let score_s = format_metric(frame.score)
+    let health_s = format_metric(frame.health)
+    let s1 = text.replace("{tick}", tick_s)
+    let s2 = s1.replace("{score}", score_s)
+    s2.replace("{health}", health_s)
+}
+
+priv struct PendingQuad {
+    layer: i64
+    is_background: bool
+    order: u64
+    seq: u64
+    quad: DrawQuad
+}
+
+priv struct DistLight {
+    dist: f64
+    seq: u64
+    light: ResolvedLight2D
+}
+
+priv fn resolve_animator_frame(
+    entity: game2d.types.FrameEntity2D
+    frame_tick: u64
+) -> Option<game2d.types.SpriteFrame> {
+    let .Some(anim) = entity.animator else { return .None }
+    let start_tick = match entity.animation_tick {
+        .Some(t) => t
+        .None => 0u64
+    }
+    let elapsed = if frame_tick >= start_tick { frame_tick - start_tick } else { 0u64 }
+    if entity.animation is .Some(clip_name) {
+        if anim.clips.get_view(clip_name) is .Some(clip) {
+            if clip.frames.len() > 0 {
+                let tpf = if clip.ticks_per_frame > 0 { clip.ticks_per_frame } else { 1u64 }
+                let raw_idx = elapsed / tpf
+                let idx = if clip.loop_clip {
+                    raw_idx % clip.frames.len()
+                } else {
+                    if raw_idx >= clip.frames.len() { clip.frames.len() - 1 } else { raw_idx }
+                }
+                return .Some(clip.frames[idx])
+            }
+        }
+    }
+    if anim.frames.len() > 0 {
+        let tpf = if anim.ticks_per_frame > 0 { anim.ticks_per_frame } else { 1u64 }
+        let raw_idx = elapsed / tpf
+        let idx = if anim.loop_clip {
+            raw_idx % anim.frames.len()
+        } else {
+            if raw_idx >= anim.frames.len() { anim.frames.len() - 1 } else { raw_idx }
+        }
+        return .Some(anim.frames[idx])
+    }
+    .None
+}
+
+priv fn build_quad(
+    cam: ResolvedCamera2D
+    tx: f64
+    ty: f64
+    rotation: f64
+    sx: f64
+    sy: f64
+    asset_id: str
+    layer: i64
+    is_background: bool
+    order: u64
+    entity_index: Option<u64>
+    blend: game2d.types.BlendMode
+    unlit: bool
+    sampling: game2d.types.SamplingMode
+    tint: game2d.types.Color
+    opacity: f64
+    flip_x: bool
+    flip_y: bool
+    sprite_frame: Option<game2d.types.SpriteFrame>
+) -> Option<DrawQuad> {
+    let radius = std.f64.hypot(sx, sy) * 0.5
+    if std.f64.abs(tx - cam.cx) > cam.world_width * 0.5 + radius { return .None }
+    if std.f64.abs(ty - cam.cy) > cam.world_height * 0.5 + radius { return .None }
+
+    let (sa, ca) = std.f64.sin_cos(rotation)
+    let hx = 0.5 * sx
+    let hy = 0.5 * sy
+
+    // Corners: 0 = TL (-0.5, +0.5), 1 = BL (-0.5, -0.5), 2 = BR (+0.5, -0.5), 3 = TR (+0.5, +0.5)
+    let wx0 = tx + ca * (-hx) - sa * (hy)
+    let wy0 = ty + sa * (-hx) + ca * (hy)
+    let wx1 = tx + ca * (-hx) - sa * (-hy)
+    let wy1 = ty + sa * (-hx) + ca * (-hy)
+    let wx2 = tx + ca * (hx) - sa * (-hy)
+    let wy2 = ty + sa * (hx) + ca * (-hy)
+    let wx3 = tx + ca * (hx) - sa * (hy)
+    let wy3 = ty + sa * (hx) + ca * (hy)
+
+    let p0 = world_to_screen(cam, wx0, wy0)
+    let p1 = world_to_screen(cam, wx1, wy1)
+    let p2 = world_to_screen(cam, wx2, wy2)
+    let p3 = world_to_screen(cam, wx3, wy3)
+
+    let u_left = if flip_x { 1.0 } else { 0.0 }
+    let u_right = if flip_x { 0.0 } else { 1.0 }
+    let v_top = if flip_y { 1.0 } else { 0.0 }
+    let v_bot = if flip_y { 0.0 } else { 1.0 }
+
+    .Some(DrawQuad {
+        asset_id: asset_id.clone()
+        layer
+        is_background
+        order
+        entity_index
+        blend
+        unlit
+        sampling
+        tint
+        opacity: fclamp(opacity * tint.a, 0.0, 1.0)
+        flip_x
+        flip_y
+        frame: sprite_frame
+        sx0: p0.x, sy0: p0.y
+        sx1: p1.x, sy1: p1.y
+        sx2: p2.x, sy2: p2.y
+        sx3: p3.x, sy3: p3.y
+        wx0, wy0
+        wx1, wy1
+        wx2, wy2
+        wx3, wy3
+        u0: u_left, v0: v_top
+        u1: u_left, v1: v_bot
+        u2: u_right, v2: v_bot
+        u3: u_right, v3: v_top
+    })
+}
+
+priv fn resolve_lighting(
+    frame: game2d.types.Frame2D
+    cam: ResolvedCamera2D
+) -> ResolvedLighting2D fails { game2d.types.GameError } {
+    let amb = frame.lighting.ambient
+    let points: Vec<ResolvedLight2D> = []
+    for p in frame.lighting.points {
+        points.push(ResolvedLight2D {
+            x: p.x
+            y: p.y
+            radius: p.radius
+            falloff: if p.falloff > 0.0 { p.falloff } else { 1.0 }
+            r: p.color.r
+            g: p.color.g
+            b: p.color.b
+            intensity: p.intensity
+        })
+    }
+    if points.len() > game2d.types.MAX_LIGHTS_2D {
+        fail game2d.types.GameError.resource_limit("2D scene point light budget exceeded (>32)")
+    }
+    let entity_lights: Vec<DistLight> = []
+    let seq: u64 = 0
+    for e in frame.entities {
+        if e.light2d is .Some(l) {
+            let t = e.world_transform
+            let (sa, ca) = std.f64.sin_cos(t.rotation)
+            let ox = l.offset.x * t.scale_x
+            let oy = l.offset.y * t.scale_y
+            let px = t.x + ca * ox - sa * oy
+            let py = t.y + sa * ox + ca * oy
+            let dist = std.f64.hypot(px - cam.cx, py - cam.cy)
+            entity_lights.push(DistLight {
+                dist
+                seq
+                light: ResolvedLight2D {
+                    x: px
+                    y: py
+                    radius: l.radius
+                    falloff: if l.falloff > 0.0 { l.falloff } else { 1.0 }
+                    r: l.color.r
+                    g: l.color.g
+                    b: l.color.b
+                    intensity: l.intensity
+                }
+            })
+            seq = seq + 1
+        }
+    }
+    entity_lights.sort_by { a, b =>
+        let c = cmp_f64(a.dist, b.dist)
+        if c != .Equal { c } else { cmp_u64(a.seq, b.seq) }
+    }
+    for el in entity_lights {
+        if points.len() >= game2d.types.MAX_LIGHTS_2D { break }
+        points.push(el.light)
+    }
+    ResolvedLighting2D {
+        ambient_r: amb.color.r * amb.intensity
+        ambient_g: amb.color.g * amb.intensity
+        ambient_b: amb.color.b * amb.intensity
+        points: move points
+    }
+}
+
+priv fn compile_hud(frame: game2d.types.Frame2D, cam: ResolvedCamera2D) -> Vec<HudDrawCmd> {
+    let out: Vec<HudDrawCmd> = []
+    let vw = cam.viewport_width
+    let vh = cam.viewport_height
+    for widget in frame.hud {
+        match widget {
+            .Panel { id, bounds, color, border_color } => {
+                let rect = ScreenRect {
+                    x: bounds.x * vw
+                    y: bounds.y * vh
+                    width: bounds.width * vw
+                    height: bounds.height * vh
+                }
+                out.push(HudDrawCmd.Panel { id: id.clone(), rect, color, border_color })
+            }
+            .Text { id, bounds, text, color } => {
+                let rect = ScreenRect {
+                    x: bounds.x * vw
+                    y: bounds.y * vh
+                    width: bounds.width * vw
+                    height: bounds.height * vh
+                }
+                out.push(HudDrawCmd.Text {
+                    id: id.clone()
+                    rect
+                    text: format_hud_text(text, frame)
+                    color
+                })
+            }
+            .Bar { id, bounds, value, max, fill_color, bg_color } => {
+                let rect = ScreenRect {
+                    x: bounds.x * vw
+                    y: bounds.y * vh
+                    width: bounds.width * vw
+                    height: bounds.height * vh
+                }
+                let frac = if max > 0.0 { fclamp(value / max, 0.0, 1.0) } else { 0.0 }
+                out.push(HudDrawCmd.Bar { id: id.clone(), rect, fraction: frac, fill_color, bg_color })
+            }
+            .Button { id, bounds, text, action } => {
+                let rect = ScreenRect {
+                    x: bounds.x * vw
+                    y: bounds.y * vh
+                    width: bounds.width * vw
+                    height: bounds.height * vh
+                }
+                out.push(HudDrawCmd.Button {
+                    id: id.clone()
+                    rect
+                    text: format_hud_text(text, frame)
+                    action: action.clone()
+                })
+            }
+        }
+    }
+    move out
+}
+
+/// Stateless, deterministic Frame2D -> DrawList compiler.
+/// Performs camera/viewport projection, frustum culling, z-sorting (layer, background, order),
+/// tilemap & parallax expansion, 2D lighting resolution, batching, and HUD compilation.
+pub fn compile_frame(
+    frame: game2d.types.Frame2D
+    viewport: Viewport2D
+) -> DrawList fails { game2d.types.GameError } {
+    if viewport.width == 0 || viewport.height == 0 {
+        fail game2d.types.GameError.validation("viewport width and height must be positive", .Some("viewport"))
+    }
+    let cam = resolve_camera(frame.camera, viewport)
+    let lighting = resolve_lighting(frame, cam)?
+    let pending: Vec<PendingQuad> = []
+    let seq: u64 = 0
+
+    // 1. Parallax backgrounds (unlit, sorted before entities on the same layer).
+    let seconds = frame.tick.to_f64() * game2d.types.FIXED_DT
+    let bg_order: u64 = 0
+    for bg in frame.backgrounds {
+        if bg.width <= 0.0 || bg.height <= 0.0 {
+            bg_order = bg_order + 1
+            continue
+        }
+        let x = bg.origin.x + (1.0 - bg.parallax.x) * cam.cx + bg.scroll_rate.x * seconds
+        let y = bg.origin.y + (1.0 - bg.parallax.y) * cam.cy + bg.scroll_rate.y * seconds
+        let rx = bg.mode != .None
+        let ry = bg.mode == .Repeat || bg.mode == .Mirror
+        let mirror = bg.mode == .Mirror
+        let low_x = if rx { std.f64.floor((cam.cx - cam.world_width * 0.5 - x) / bg.width) } else { 0.0 }
+        let high_x = if rx { std.f64.ceil((cam.cx + cam.world_width * 0.5 - x) / bg.width) } else { 0.0 }
+        let low_y = if ry { std.f64.floor((cam.cy - cam.world_height * 0.5 - y) / bg.height) } else { 0.0 }
+        let high_y = if ry { std.f64.ceil((cam.cy + cam.world_height * 0.5 - y) / bg.height) } else { 0.0 }
+        let span_x = high_x - low_x + 1.0
+        let span_y = high_y - low_y + 1.0
+        if span_x < 0.0 || span_y < 0.0 || span_x * span_y > MAX_BACKGROUND_REPEATS.to_f64() {
+            fail game2d.types.GameError.resource_limit("2D background repeat budget exceeded")
+        }
+        let min_ix = low_x.to_i64()
+        let max_ix = high_x.to_i64()
+        let min_iy = low_y.to_i64()
+        let max_iy = high_y.to_i64()
+        let iy = min_iy
+        while iy <= max_iy {
+            let ix = min_ix
+            while ix <= max_ix {
+                let qx = x + ix.to_f64() * bg.width
+                let qy = y + iy.to_f64() * bg.height
+                let fx = mirror && (ix % 2 != 0)
+                let fy = mirror && (iy % 2 != 0)
+                if build_quad(
+                    cam, qx, qy, 0.0, bg.width, bg.height,
+                    bg.asset_id, bg.layer, true, bg_order, .None,
+                    .Alpha, true, bg.sampling, bg.tint, 1.0, fx, fy, bg.frame
+                ) is .Some(q) {
+                    if pending.len() >= MAX_QUADS_2D {
+                        fail game2d.types.GameError.resource_limit("2D visible quad budget exceeded")
+                    }
+                    pending.push(PendingQuad {
+                        layer: bg.layer
+                        is_background: true
+                        order: bg_order
+                        seq
+                        quad: move q
+                    })
+                    seq = seq + 1
+                }
+                ix = ix + 1
+            }
+            iy = iy + 1
+        }
+        bg_order = bg_order + 1
+    }
+
+    // 2. Entities: sprites + tilemaps.
+    let entity_count = frame.entities.len()
+    let rendered_flags = Vec.filled<bool>(entity_count, false)
+    for ei in 0..entity_count {
+        let e = frame.entities[ei]
+        let t = e.world_transform
+        let order = e.authored_order + 128
+
+        if e.sprite is .Some(sp) {
+            let rot = t.rotation
+            let scale_x = t.scale_x
+            let scale_y = t.scale_y
+            let tint = sp.tint
+            let opacity = sp.opacity
+            let flip_x = sp.flip_x
+            let flip_y = sp.flip_y
+            let sprite_frame = sp.frame
+
+            if e.visual_override is .Some(ov) {
+                if ov.frame is .Some(f) { sprite_frame = .Some(f) }
+                if ov.tint is .Some(c) { tint = c }
+                if ov.opacity is .Some(o) { opacity = o }
+                if ov.flip_x is .Some(fx) { flip_x = fx }
+                if ov.flip_y is .Some(fy) { flip_y = fy }
+                if ov.rotation is .Some(r) { rot = r }
+                if ov.scale_x is .Some(sx) { scale_x = sx }
+                if ov.scale_y is .Some(sy) { scale_y = sy }
+            }
+            if sprite_frame is .None {
+                sprite_frame = resolve_animator_frame(e, frame.tick)
+            }
+            let qw = if sp.width > 0.0 { sp.width } else { 1.0 }
+            let qh = if sp.height > 0.0 { sp.height } else { 1.0 }
+            if build_quad(
+                cam, t.x, t.y, rot, scale_x * qw, scale_y * qh,
+                sp.asset_id, sp.layer, false, order, .Some(ei),
+                sp.blend, sp.unlit, .Nearest, tint, opacity, flip_x, flip_y, sprite_frame
+            ) is .Some(q) {
+                if pending.len() >= MAX_QUADS_2D {
+                    fail game2d.types.GameError.resource_limit("2D visible quad budget exceeded")
+                }
+                rendered_flags[ei] = true
+                pending.push(PendingQuad {
+                    layer: sp.layer
+                    is_background: false
+                    order
+                    seq
+                    quad: move q
+                })
+                seq = seq + 1
+            }
+        }
+
+        if e.tilemap is .Some(tm) {
+            let (sa, ca) = std.f64.sin_cos(t.rotation)
+            for tile in tm.tiles {
+                let lx = tile.x * t.scale_x
+                let ly = tile.y * t.scale_y
+                let wx = t.x + ca * lx - sa * ly
+                let wy = t.y + sa * lx + ca * ly
+                let tile_tint = match tile.tint {
+                    .Some(c) => c
+                    .None => game2d.types.Color.white()
+                }
+                if build_quad(
+                    cam, wx, wy, t.rotation, tile.width * t.scale_x, tile.height * t.scale_y,
+                    tm.asset_id, tm.layer, false, order, .Some(ei),
+                    .Alpha, false, .Nearest, tile_tint, 1.0, false, false, tile.frame
+                ) is .Some(q) {
+                    if pending.len() >= MAX_QUADS_2D {
+                        fail game2d.types.GameError.resource_limit("2D visible quad budget exceeded")
+                    }
+                    rendered_flags[ei] = true
+                    pending.push(PendingQuad {
+                        layer: tm.layer
+                        is_background: false
+                        order
+                        seq
+                        quad: move q
+                    })
+                    seq = seq + 1
+                }
+            }
+        }
+    }
+
+    // 3. Deterministic Z-sort: layer asc, backgrounds before entities, authored_order asc, seq asc.
+    pending.sort_by { a, b =>
+        let cl = cmp_i64(a.layer, b.layer)
+        if cl != .Equal { return cl }
+        if a.is_background != b.is_background {
+            return if a.is_background { .Less } else { .Greater }
+        }
+        let co = cmp_u64(a.order, b.order)
+        if co != .Equal { return co }
+        cmp_u64(a.seq, b.seq)
+    }
+
+    // 4. Emit sorted quads and merge contiguous compatible non-background batches.
+    let quads: Vec<DrawQuad> = Vec.with_capacity(pending.len())
+    let batches: Vec<DrawBatch> = []
+    for item in move pending {
+        let q = move item.quad
+        let quad_index = quads.len()
+        let batchable = !q.is_background
+        let merged = false
+        if batchable && batches.len() > 0 {
+            let last_idx = batches.len() - 1
+            let prev = batches[last_idx]
+            if prev.batchable
+                && prev.asset_id == q.asset_id
+                && prev.sampling == q.sampling
+                && prev.blend == q.blend
+                && prev.unlit == q.unlit
+                && prev.first_quad + prev.quad_count == quad_index
+            {
+                batches[last_idx].quad_count = prev.quad_count + 1
+                merged = true
+            }
+        }
+        if !merged {
+            batches.push(DrawBatch {
+                first_quad: quad_index
+                quad_count: 1
+                asset_id: q.asset_id.clone()
+                sampling: q.sampling
+                blend: q.blend
+                unlit: q.unlit
+                batchable
+            })
+        }
+        quads.push(move q)
+    }
+
+    // 5. Compile HUD commands.
+    let hud = compile_hud(frame, cam)
+
+    let entities_rendered: u64 = 0
+    for f in rendered_flags {
+        if f { entities_rendered = entities_rendered + 1 }
+    }
+    let quad_count = quads.len()
+    let hud_count = hud.len()
+    let draw_calls = batches.len() + if hud_count > 0 { 1u64 } else { 0u64 }
+    let light_count = lighting.points.len()
+    let clear_color = match frame.clear_color {
+        .Some(c) => c
+        .None => default_clear_color()
+    }
+    let stats = RenderStats {
+        tick: frame.tick
+        width: viewport.width
+        height: viewport.height
+        draw_calls
+        quads: quad_count
+        vertices: quad_count * 6
+        entities_rendered
+        point_lights: light_count
+        hud_commands: hud_count
+    }
+
+    DrawList {
+        tick: frame.tick
+        viewport
+        camera: cam
+        clear_color
+        lighting: move lighting
+        quads: move quads
+        batches: move batches
+        hud: move hud
+        stats
+    }
+}

@@ -1,0 +1,176 @@
+namespace game2d.ffi
+
+test "FFI lifecycle, atlases, flat GPU buffers, and audio PCM across 60 ticks" {
+    // Reject invalid zero viewport cleanly
+    assert game2d_init(42u32, 0u32, 720u32) == ERR_INVALID_ARGS
+    assert game2d_init(42u32, 1280u32, 0u32) == ERR_INVALID_ARGS
+
+    assert game2d_init(202604u32, 1280u32, 720u32) == 0i32
+    defer game2d_destroy()
+
+    let acount = game2d_atlas_count()
+    assert acount == 13u32
+    for idx in 0u32..acount {
+        let w = game2d_atlas_width(idx)
+        let h = game2d_atlas_height(idx)
+        assert w > 0u32 && h > 0u32
+        let byte_len = w.to_u64() * h.to_u64() * 4u64
+        let rgba = Vec.filled<u8>(byte_len, 0u8)
+        let copied = game2d_atlas_copy_rgba(idx, mut rgba.slice_mut(0u64, byte_len))
+        assert copied == byte_len.to_u32()
+        // At least one non-zero alpha pixel per procedural texture
+        let has_alpha = false
+        let p: u64 = 3u64
+        while p < byte_len {
+            if rgba[p] > 0u8 {
+                has_alpha = true
+                break
+            }
+            p = p + 4u64
+        }
+        assert has_alpha
+    }
+    // Out-of-bounds atlas index returns 0 cleanly
+    assert game2d_atlas_width(999u32) == 0u32
+    assert game2d_atlas_height(999u32) == 0u32
+
+    // Step 60 ticks moving right + jumping + dashing
+    let non_zero_pcm: u64 = 0u64
+    let pcm = Vec.filled<f32>(AUDIO_PCM_FLOATS, 0.0f32)
+    for t in 0u64..60u64 {
+        let fl: u32 = if t == 15u64 {
+            FLAG_JUMP
+        } else if t == 25u64 {
+            FLAG_DASH
+        } else {
+            0u32
+        }
+        assert game2d_step(1.0f32, 0.0f32, fl, 0u32) == 0i32
+        let pcm_n = game2d_copy_audio_pcm(mut pcm.slice_mut(0u64, AUDIO_PCM_FLOATS))
+        assert pcm_n == AUDIO_PCM_FLOATS.to_u32()
+        for s in 0u64..AUDIO_PCM_FLOATS {
+            if pcm[s] != 0.0f32 {
+                non_zero_pcm = non_zero_pcm + 1u64
+            }
+        }
+    }
+    assert non_zero_pcm > 100u64
+
+    // Inspect quads
+    let qcount = game2d_quad_count()
+    assert qcount > 5u32
+    let qlen = qcount.to_u64() * QUAD_STRIDE_F32
+    let qbuf = Vec.filled<f32>(qlen, 0.0f32)
+    let qwritten = game2d_copy_quads(mut qbuf.slice_mut(0u64, qlen))
+    assert qwritten == qlen.to_u32()
+    // Verify every quad has valid atlas_id (-1 or 0..acount-1) and valid UV bounds in [0, 1]
+    for qi in 0u64..qcount.to_u64() {
+        let base = qi * QUAD_STRIDE_F32
+        let u0 = qbuf[base + 16u64]
+        let v0 = qbuf[base + 17u64]
+        let u1 = qbuf[base + 18u64]
+        let v1 = qbuf[base + 19u64]
+        let aid = qbuf[base + 24u64]
+        assert u0 >= 0.0f32 && u0 <= 1.0f32
+        assert u1 >= 0.0f32 && u1 <= 1.0f32
+        assert v0 >= 0.0f32 && v0 <= 1.0f32
+        assert v1 >= 0.0f32 && v1 <= 1.0f32
+        assert aid == -1.0f32 || (aid >= 0.0f32 && aid < acount.to_f32())
+    }
+
+    // Inspect ambient + lights
+    let amb = Vec.filled<f32>(AMBIENT_FLOATS, 0.0f32)
+    assert game2d_copy_ambient(mut amb.slice_mut(0u64, AMBIENT_FLOATS)) == AMBIENT_FLOATS.to_u32()
+    assert amb[0] > 0.0f32 && amb[6] == 1.0f32
+
+    let lcount = game2d_light_count()
+    assert lcount > 0u32 && lcount <= game2d.types.MAX_LIGHTS_2D.to_u32()
+    let llen = lcount.to_u64() * LIGHT_STRIDE_F32
+    let lbuf = Vec.filled<f32>(llen, 0.0f32)
+    assert game2d_copy_lights(mut lbuf.slice_mut(0u64, llen)) == llen.to_u32()
+
+    // Inspect HUD state
+    let hud = Vec.filled<f32>(HUD_STATE_FLOATS, 0.0f32)
+    assert game2d_copy_hud_state(mut hud.slice_mut(0u64, HUD_STATE_FLOATS)) == HUD_STATE_FLOATS.to_u32()
+    assert hud[0] == 1.0f32      // room 1
+    assert hud[1] == 60.0f32     // tick 60
+    assert hud[6] == 0.0f32      // not rewinding
+    assert hud[7] > 0.1f32       // rewind fuel > 0
+    assert hud[8] == 1.0f32      // ghost enabled by default
+    assert hud[10] == 1280.0f32  // playfield_w
+    assert hud[11] == 720.0f32   // playfield_h
+}
+
+test "FFI rewind, ghost toggle, room select, restart, and resize" {
+    assert game2d_init(202604u32, 800u32, 450u32) == 0i32
+    defer game2d_destroy()
+
+    for _ in 0u64..20u64 {
+        assert game2d_step(1.0f32, 0.0f32, 0u32, 0u32) == 0i32
+    }
+    let hud = Vec.filled<f32>(HUD_STATE_FLOATS, 0.0f32)
+    let _ = game2d_copy_hud_state(mut hud.slice_mut(0u64, HUD_STATE_FLOATS))
+    assert hud[1] == 20.0f32
+
+    // Rewind 10 ticks
+    for _ in 0u64..10u64 {
+        assert game2d_step(0.0f32, 0.0f32, FLAG_REWIND, 0u32) == 0i32
+    }
+    let _ = game2d_copy_hud_state(mut hud.slice_mut(0u64, HUD_STATE_FLOATS))
+    assert hud[1] == 10.0f32
+    assert hud[6] == 1.0f32 // rewinding flag set
+
+    // Toggle ghost off then back on
+    assert game2d_step(0.0f32, 0.0f32, FLAG_TOGGLE_GHOST, 0u32) == 0i32
+    let _ = game2d_copy_hud_state(mut hud.slice_mut(0u64, HUD_STATE_FLOATS))
+    assert hud[8] == 0.0f32
+
+    assert game2d_step(0.0f32, 0.0f32, FLAG_TOGGLE_GHOST, 0u32) == 0i32
+    let _ = game2d_copy_hud_state(mut hud.slice_mut(0u64, HUD_STATE_FLOATS))
+    assert hud[8] == 1.0f32
+
+    // Jump to room 2 and room 3
+    assert game2d_step(0.0f32, 0.0f32, 0u32, 2u32) == 0i32
+    let _ = game2d_copy_hud_state(mut hud.slice_mut(0u64, HUD_STATE_FLOATS))
+    assert hud[0] == 2.0f32 && hud[1] == 0.0f32
+
+    assert game2d_step(0.0f32, 0.0f32, 0u32, 3u32) == 0i32
+    let _ = game2d_copy_hud_state(mut hud.slice_mut(0u64, HUD_STATE_FLOATS))
+    assert hud[0] == 3.0f32 && hud[1] == 0.0f32
+
+    // Advance then restart current room (stays in room 3, resets tick to 0)
+    for _ in 0u64..5u64 {
+        assert game2d_step(1.0f32, 0.0f32, 0u32, 0u32) == 0i32
+    }
+    assert game2d_step(0.0f32, 0.0f32, FLAG_RESTART, 0u32) == 0i32
+    let _ = game2d_copy_hud_state(mut hud.slice_mut(0u64, HUD_STATE_FLOATS))
+    assert hud[0] == 3.0f32 && hud[1] == 0.0f32
+
+    // Resize updates playfield_w / playfield_h and rejects zero cleanly
+    assert game2d_resize(0u32, 1080u32) == ERR_INVALID_ARGS
+    assert game2d_resize(1920u32, 1080u32) == 0i32
+    let _ = game2d_copy_hud_state(mut hud.slice_mut(0u64, HUD_STATE_FLOATS))
+    assert hud[10] == 1920.0f32 && hud[11] == 1080.0f32
+}
+
+test "FFI small buffer truncation and post-destroy safety" {
+    assert game2d_init(202604u32, 640u32, 360u32) == 0i32
+    assert game2d_step(0.0f32, 0.0f32, 0u32, 0u32) == 0i32
+
+    // Tiny quad buffer (less than 1 stride) writes 0 floats without trapping
+    let tiny_q = Vec.filled<f32>(10u64, -99.0f32)
+    assert game2d_copy_quads(mut tiny_q.slice_mut(0u64, 10u64)) == 0u32
+
+    // Exact 1-quad buffer writes exactly QUAD_STRIDE_F32 floats
+    let one_q = Vec.filled<f32>(QUAD_STRIDE_F32, 0.0f32)
+    assert game2d_copy_quads(mut one_q.slice_mut(0u64, QUAD_STRIDE_F32)) == QUAD_STRIDE_F32.to_u32()
+
+    game2d_destroy()
+    // Double destroy is safe; queries after destroy return 0 / ERR_NOT_INITIALIZED
+    game2d_destroy()
+    assert game2d_atlas_count() == 0u32
+    assert game2d_quad_count() == 0u32
+    assert game2d_light_count() == 0u32
+    assert game2d_step(0.0f32, 0.0f32, 0u32, 0u32) == ERR_NOT_INITIALIZED
+    assert game2d_resize(640u32, 360u32) == ERR_NOT_INITIALIZED
+}

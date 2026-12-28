@@ -1,0 +1,215 @@
+namespace game2d.ffi.render
+
+@derive(Eq, Show)
+priv struct PackedFrameEntry {
+    name: str
+    frame: game2d.types.SpriteFrame
+    image: RgbaImage
+}
+
+/// Packs named `Canvas` / `RgbaImage` frames into a single RGBA8 sprite-sheet atlas
+/// with non-overlapping `SpriteFrame` rects and `AnimationClip2D` builders.
+@derive(Eq, Show)
+pub struct SpriteSheetBuilder {
+    pub padding: u64 = 1
+    priv entries: Vec<PackedFrameEntry> = []
+    priv frames: Map<str, game2d.types.SpriteFrame> = Map.new()
+    priv cursor_x: u64 = 0
+    priv max_height: u64 = 0
+}
+
+/// Creates a new sprite sheet builder with 1px padding between packed frames.
+pub fn SpriteSheetBuilder.new() -> SpriteSheetBuilder {
+    SpriteSheetBuilder { padding: 1 }
+}
+
+/// Creates a new sprite sheet builder with custom inter-frame pixel padding.
+pub fn SpriteSheetBuilder.with_padding(padding: u64) -> SpriteSheetBuilder {
+    SpriteSheetBuilder { padding }
+}
+
+/// Packs an `RgbaImage` frame under `name` and returns its assigned `SpriteFrame` rect.
+pub fn SpriteSheetBuilder.add_image(
+    mut b: SpriteSheetBuilder
+    name: str
+    image: RgbaImage
+) -> game2d.types.SpriteFrame {
+    let x = if b.entries.len() == 0 { 0u64 } else { b.cursor_x + b.padding }
+    let w = image.width
+    let h = image.height
+    let rect = game2d.types.SpriteFrame {
+        x: x.to_i64()
+        y: 0
+        width: w.to_i64()
+        height: h.to_i64()
+    }
+    b.cursor_x = x + w
+    if h > b.max_height {
+        b.max_height = h
+    }
+    b.frames.insert(name.clone(), rect)
+    b.entries.push(PackedFrameEntry {
+        name: name.clone()
+        frame: rect
+        image: image.clone()
+    })
+    rect
+}
+
+/// Packs a `Canvas` frame under `name` and returns its assigned `SpriteFrame` rect.
+pub fn SpriteSheetBuilder.add_frame(
+    mut b: SpriteSheetBuilder
+    name: str
+    canvas: Canvas
+) -> game2d.types.SpriteFrame {
+    SpriteSheetBuilder.add_image(mut b, name, Canvas.to_image(canvas))
+}
+
+/// Looks up the packed `SpriteFrame` rect for `name`, returning an empty rect if absent.
+pub fn SpriteSheetBuilder.frame(b: SpriteSheetBuilder, name: str) -> game2d.types.SpriteFrame {
+    match b.frames.get_cloned(name) {
+        .Some(fr) => fr
+        .None => game2d.types.SpriteFrame {}
+    }
+}
+
+/// Looks up the packed `SpriteFrame` rect for `name` as an `Option`.
+pub fn SpriteSheetBuilder.try_frame(
+    b: SpriteSheetBuilder
+    name: str
+) -> Option<game2d.types.SpriteFrame> {
+    b.frames.get_cloned(name)
+}
+
+/// Returns true if `name` was added to the sheet.
+pub fn SpriteSheetBuilder.has_frame(b: SpriteSheetBuilder, name: str) -> bool {
+    b.frames.contains(name)
+}
+
+/// Returns the number of frames packed into the sheet.
+pub fn SpriteSheetBuilder.frame_count(b: SpriteSheetBuilder) -> u64 {
+    b.entries.len()
+}
+
+/// Returns the final atlas `(width, height)` in pixels.
+pub fn SpriteSheetBuilder.dimensions(b: SpriteSheetBuilder) -> (u64, u64) {
+    (b.cursor_x, b.max_height)
+}
+
+/// Builds an `AnimationClip2D` referencing packed frame names in order.
+pub fn SpriteSheetBuilder.build_clip(
+    b: SpriteSheetBuilder
+    frame_names: Vec<str>
+    ticks_per_frame: u64
+    loop_clip: bool
+) -> game2d.types.AnimationClip2D {
+    let frames: Vec<game2d.types.SpriteFrame> = Vec.with_capacity(frame_names.len())
+    for name in frame_names {
+        if b.frames.get_cloned(name) is .Some(fr) {
+            frames.push(fr)
+        }
+    }
+    game2d.types.AnimationClip2D {
+        frames: move frames
+        ticks_per_frame: if ticks_per_frame > 0 { ticks_per_frame } else { 1u64 }
+        loop_clip
+    }
+}
+
+/// Builds an `Animator2D` from named clips, setting `default_clip` as the fallback sequence.
+pub fn SpriteSheetBuilder.build_animator(
+    _b: SpriteSheetBuilder
+    default_clip: str
+    clips: Map<str, game2d.types.AnimationClip2D>
+) -> game2d.types.Animator2D {
+    let default_frames: Vec<game2d.types.SpriteFrame> = []
+    let default_tpf: u64 = 6
+    let default_loop = true
+    if clips.get_cloned(default_clip) is .Some(dc) {
+        default_frames = move dc.frames
+        default_tpf = dc.ticks_per_frame
+        default_loop = dc.loop_clip
+    }
+    game2d.types.Animator2D {
+        frames: move default_frames
+        ticks_per_frame: default_tpf
+        loop_clip: default_loop
+        clips: clips.clone()
+    }
+}
+
+/// Blits all packed frames into a single RGBA8 sprite-sheet atlas image.
+pub fn SpriteSheetBuilder.build_image(b: SpriteSheetBuilder) -> RgbaImage {
+    let width = b.cursor_x
+    let height = b.max_height
+    if width == 0 || height == 0 {
+        return RgbaImage { width: 0, height: 0, pixels: [] }
+    }
+    let pixels = Vec.filled<u8>(width * height * 4, 0u8)
+    for entry in b.entries {
+        let fx = entry.frame.x.to_u64()
+        let fy = entry.frame.y.to_u64()
+        let img = entry.image
+        for sy in 0..img.height {
+            let dy = fy + sy
+            if dy >= height { continue }
+            for sx in 0..img.width {
+                let dx = fx + sx
+                if dx >= width { continue }
+                let src = (sy * img.width + sx) * 4
+                let dst = (dy * width + dx) * 4
+                pixels[dst] = img.pixels[src]
+                pixels[dst + 1] = img.pixels[src + 1]
+                pixels[dst + 2] = img.pixels[src + 2]
+                pixels[dst + 3] = img.pixels[src + 3]
+            }
+        }
+    }
+    RgbaImage { width, height, pixels: move pixels }
+}
+
+/// Ergonomic registry mapping string `asset_id` keys to procedural `RgbaImage` textures.
+@derive(Eq, Show)
+pub struct SpriteBank {
+    pub textures: Map<str, RgbaImage> = Map.new()
+}
+
+pub fn SpriteBank.new() -> SpriteBank {
+    SpriteBank { textures: Map.new() }
+}
+
+pub fn SpriteBank.register(mut bank: SpriteBank, asset_id: str, image: RgbaImage) {
+    bank.textures.insert(asset_id.clone(), image.clone())
+}
+
+pub fn SpriteBank.register_canvas(mut bank: SpriteBank, asset_id: str, canvas: Canvas) {
+    bank.textures.insert(asset_id.clone(), Canvas.to_image(canvas))
+}
+
+pub fn SpriteBank.register_sheet(
+    mut bank: SpriteBank
+    asset_id: str
+    sheet: SpriteSheetBuilder
+) {
+    bank.textures.insert(asset_id.clone(), SpriteSheetBuilder.build_image(sheet))
+}
+
+pub fn SpriteBank.get(bank: SpriteBank, asset_id: str) -> Option<RgbaImage> {
+    bank.textures.get_cloned(asset_id)
+}
+
+pub fn SpriteBank.contains(bank: SpriteBank, asset_id: str) -> bool {
+    bank.textures.contains(asset_id)
+}
+
+pub fn SpriteBank.len(bank: SpriteBank) -> u64 {
+    bank.textures.len()
+}
+
+pub fn SpriteBank.to_map(bank: SpriteBank) -> Map<str, RgbaImage> {
+    bank.textures.clone()
+}
+
+pub fn SpriteBank.into_map(move bank: SpriteBank) -> Map<str, RgbaImage> {
+    move bank.textures
+}
