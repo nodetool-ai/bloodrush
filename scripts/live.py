@@ -82,35 +82,94 @@ def reload_game(root, old):
     return {"tick": ready["tick"], "migration": report, "session": str(new)}
 
 
+RECORDING_FORMAT = 2
+DEFINITION_LIMIT = 50
+
+
 def comparable(snapshot):
-    # Generation increments on restore. Mixer generations, transient event queues
-    # and collision caches are not persistent gameplay state.
-    result = {k: snapshot[k] for k in ("scene_id", "score", "rng_state", "behavior_states")}
-    result["contacts"] = snapshot["contacts"]
-    result["gravity"] = snapshot["physics"]["gravity"]
-    result["entities"] = {}
+    """Split runtime state from authored definitions, which 'compare' reports once."""
+    gameplay = {k: snapshot[k] for k in ("scene_id", "score", "rng_state", "behavior_states")}
+    gameplay["entities"], visual = {}, {"entities": {}}
     for entity in snapshot["entities"]:
-        result["entities"][entity["authored"]["id"]] = entity
-    return result
+        authored = entity["authored"]
+        name = authored["id"]
+        gameplay["entities"][name] = {
+            "presence": "present",
+            "position": {k: authored["transform"][k] for k in ("x", "y")},
+            "velocity": entity["velocity"],
+            "touching": entity["touching"],
+            "health": (authored["gameplay"] or {}).get("health"),
+        }
+        visual["entities"][name] = {
+            k: entity[k] for k in ("animation", "animation_tick", "visual_override")}
+    contacts = {}
+    for contact in snapshot["contacts"]:
+        contacts.setdefault(contact["a"] + "|" + contact["b"], []).append(contact)
+    gameplay["contacts"] = contacts
+    return {"gameplay": gameplay, "visual": visual}
 
 
-def difference(a, b, path=()):
+def by_id(value):
+    """Key lists of identified records by ID so an insertion is one difference."""
+    if isinstance(value, dict):
+        return {k: by_id(v) for k, v in value.items()}
+    if isinstance(value, list):
+        items = [by_id(v) for v in value]
+        ids = [v.get("id") if isinstance(v, dict) else None for v in items]
+        if items and all(isinstance(i, str) for i in ids) and len(set(ids)) == len(ids):
+            return dict(zip(ids, items))
+        return items
+    return value
+
+
+def differences(a, b, path=()):
+    """Yield (path, before, after) for every differing leaf, entities first."""
     if isinstance(a, dict) and isinstance(b, dict):
-        for key in sorted(a.keys() | b.keys()):
-            if key not in a or key not in b:
-                return path + (key,), a.get(key), b.get(key)
-            diff = difference(a[key], b[key], path + (key,))
-            if diff:
-                return diff
-    elif isinstance(a, list) and isinstance(b, list):
-        if len(a) != len(b):
-            return path + ("length",), len(a), len(b)
+        for key in sorted(a.keys() | b.keys(), key=lambda k: (k != "entities", k)):
+            if key in a and key in b:
+                yield from differences(a[key], b[key], path + (key,))
+            elif path == ("entities",):
+                yield (path + (key, "presence"), "present" if key in a else "absent",
+                       "present" if key in b else "absent")
+            else:
+                yield path + (key,), a.get(key), b.get(key)
+    elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
         for i, (x, y) in enumerate(zip(a, b)):
-            diff = difference(x, y, path + (str(i),))
-            if diff:
-                return diff
+            yield from differences(x, y, path + (str(i),))
     elif type(a) != type(b) or a != b:
-        return path, a, b
+        yield path, a, b
+
+
+def describe(diff):
+    path, before, after = diff
+    entity = None
+    if path[0] == "entities":
+        entity, path = path[1], path[2:]
+    elif path[0] == "behavior_states":
+        entity = path[1].split("/")[0]
+    return {"entity": entity, "field": ".".join(path), "before": before, "after": after}
+
+
+def compare_recordings(old_document, new_document, reference, frames):
+    if len(reference) != len(frames):
+        raise RuntimeError("Incomplete recording")
+    definitions = [{"field": ".".join(path), "before": before, "after": after}
+                   for path, before, after in differences(by_id(old_document), by_id(new_document))]
+    current = [comparable(frame) for frame in frames]
+    result = {"definitions": definitions[:DEFINITION_LIMIT], "definition_count": len(definitions),
+              "migration": []}
+    for kind in ("gameplay", "visual"):
+        start = list(differences(reference[0][kind], current[0][kind]))
+        result["migration"].extend(describe(diff) for diff in start)
+        # A difference that merely persists from the start tick is not a new effect.
+        result[kind] = next(
+            ({"tick": frames[i]["tick"], **describe(diff)}
+             for i in range(1, len(frames))
+             for diff in differences(reference[i][kind], current[i][kind])
+             if diff not in start), None)
+        if kind == "gameplay":
+            equal = not start and result[kind] is None
+    return {"equal": equal, "from": frames[0]["tick"], "to": frames[-1]["tick"], **result}
 
 
 def watch(root):
@@ -161,27 +220,18 @@ def workflow():
         trace = request(active, "export", str(count))
         publish(incoming, json.dumps(trace))
         original = request(active, "baseline")
-        publish(path, json.dumps({"trace": trace, "reference": [comparable(s) for s in original]}))
+        publish(path, json.dumps({"format": RECORDING_FORMAT, "trace": trace, "reference": [comparable(s) for s in original]}))
         return {"path": str(path), "from": trace["base"]["tick"], "to": original[-1]["tick"]}
     data = json.loads(path.read_text())
+    if data.get("format") != RECORDING_FORMAT:
+        raise RuntimeError(f"Outdated checkpoint. Record {args.name} again.")
     publish(incoming, json.dumps(data["trace"]))
     frames = request(active, "simulate")
     if args.action == "replay":
         return frames[-1]
-    if len(data["reference"]) != len(frames):
-        raise RuntimeError("Incomplete recording")
-    for previous, current in zip(data["reference"], frames):
-        diff = difference(previous, comparable(current))
-        if diff:
-            keys, before, after = diff
-            entity = None
-            if keys[0] == "entities":
-                entity, keys = keys[1], keys[2:]
-            elif keys[0] == "behavior_states":
-                entity = keys[1].split("/")[0]
-            return {"equal": False, "tick": current["tick"], "entity": entity,
-                    "field": ".".join(keys) or "presence", "before": before, "after": after}
-    return {"equal": True, "from": frames[0]["tick"], "to": frames[-1]["tick"]}
+    document = request(active, "export", "0")["document"]
+    return compare_recordings(json.loads(data["trace"]["document"]), json.loads(document),
+                              data["reference"], frames)
 
 
 if __name__ == "__main__":

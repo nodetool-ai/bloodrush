@@ -149,9 +149,14 @@ build/cli live build/jump quit
   Use `quit` to stop it. Its logs and captures live in the session directory
   printed by reload and recorded in `current`. Rewind history starts at handoff.
 - `replay NAME` returns the last snapshot from a separate session using current
-  code. `compare NAME` reports the first different tick, entity when applicable,
-  field, and both values. It compares entity and behavior state, contacts, scene,
-  gravity, score and RNG. It excludes timing, generation counters and audio.
+  code. `compare NAME` separates an edit from its effects. `definitions` lists up to
+  50 changed document fields and `definition_count` gives the total. `migration`
+  lists state that already differs at the start tick. `gameplay` is the first later
+  difference in presence, position, velocity, contacts, health, behavior state,
+  scene, score or RNG. `visual` is the first later difference in animation or visual
+  overrides. `equal` is true when gameplay matches from the start tick, so an
+  art-only edit reports `equal: true` with its changed definitions. Compare excludes
+  timing, generation counters, audio and edits to sprite pixels.
   Both commands leave the live simulation alone. Identical documents use exact
   restoration for replay. Changed documents use migration.
 - `python3 scripts/live.py build/jump watch` optionally rebuilds when Blood files
@@ -161,15 +166,17 @@ build/cli live build/jump quit
 
 `game2d.live` provides the command loop, history and checkpoint logic. Ember Leap
 supplies the host and spawn factory. `Session.migrate` matches IDs against the new
-scene, keeps compatible positions, velocities, health, timers and behavior state,
-and rebuilds physics with fresh gravity and colliders. Changed parent or body type
+scene, keeps compatible positions, velocities, health, timers, behavior
+state and visual overrides, and rebuilds physics with fresh gravity and colliders. Changed parent or body type
 resets the entity. Unmatched live IDs including runtime-only spawns are dropped.
 Previously despawned IDs stay absent. The report lists kept, added, dropped and
-reset IDs. Changing a behavior's state schema requires a new behavior or binding ID.
+reset IDs. An override frame is dropped, and its entity listed as reset, when the
+sprite or animator changes. `contacts_cleared` is true when changed physics bodies
+invalidate held contacts. Changing a behavior's state schema requires a new behavior or binding ID.
 Rewind continues to use `Session.restore`.
 
-Run `python3 tests/reload.py` to exercise a failed build, a changed jump speed
-and a watcher-triggered rebuild in a scratch copy.
+Run `python3 tests/reload.py` to exercise a failed build, a changed jump speed,
+light-only and gravity edits, and a watcher-triggered rebuild in a scratch copy.
 
 ### Metal effects and custom shaders (macOS)
 

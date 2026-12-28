@@ -804,3 +804,26 @@ test "migration reports changed IDs and preserves compatible health and timers" 
     let after = changed.snapshot()?
     assert !after.behavior_states.contains("player/run")
 }
+
+test "migration carries visual overrides and drops frames from a changed art layout" {
+    let doc = make_basic_doc()
+    let original = Session.new(doc, 42u32)?
+    let saved = original.snapshot()?
+    let visual = game2d.types.VisualOverride2D {
+        frame: .Some(game2d.types.SpriteFrame { width: 8, height: 8 })
+        flip_x: .Some(true)
+    }
+    saved.entities[0].visual_override = .Some(visual.clone())
+    let same = Session.new(doc, 9u32)?
+    let kept = same.migrate(saved)?
+    assert kept.kept == ["player"] && !kept.contacts_cleared
+    assert same.snapshot()?.entities[0].visual_override == .Some(visual.clone())
+    doc.scenes[0].entities[0].animator = .Some(game2d.types.Animator2D {
+        frames: [game2d.types.SpriteFrame { x: 16, width: 12, height: 12 }]
+    })
+    let changed = Session.new(doc, 9u32)?
+    let report = changed.migrate(saved)?
+    assert report.reset == ["player"]
+    visual.frame = .None
+    assert changed.snapshot()?.entities[0].visual_override == .Some(visual)
+}

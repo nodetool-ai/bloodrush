@@ -47,7 +47,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert call("inspect", "hero")["tick"] == 69
         diff = call("compare", "jump")
         print(diff)
-        assert diff["tick"] == 61 and diff["entity"] == "hero", diff
+        effect = diff["gameplay"]
+        assert effect["tick"] == 61 and effect["entity"] == "hero", diff
+        assert not diff["equal"] and not diff["definitions"] and not diff["migration"], diff
         assert call("replay", "jump")["tick"] == 69
         call("step", "2")
         assert call("rewind", "2")["tick"] == 69
@@ -69,5 +71,24 @@ with tempfile.TemporaryDirectory() as tmp:
         finally:
             watcher.terminate()
             watcher.wait(timeout=5)
+
+        def edit(before, after):
+            assert before in original
+            source.write_text(original.replace(before, after))
+            call("reload")
+            return call("compare", "jump")
+
+        # Art-only edits must prove that gameplay did not change.
+        light = edit("radius: 3.5\n", "radius: 3.25\n")
+        assert light["equal"] and light["gameplay"] is None and light["visual"] is None, light
+        assert not light["migration"], light
+        assert light["definitions"] and all(
+            d["field"].endswith("light2d.radius") for d in light["definitions"]), light
+        # A physics edit reports both the definition and its first later effect.
+        gravity = edit("Vec2.new(0.0, -22.0)", "Vec2.new(0.0, -30.0)")
+        assert not gravity["equal"] and not gravity["migration"], gravity
+        assert gravity["definitions"] and all(
+            "gravity" in d["field"] for d in gravity["definitions"]), gravity
+        assert gravity["gameplay"]["tick"] > 60 and gravity["gameplay"]["entity"] == "hero", gravity
     finally:
         call("quit")

@@ -6,6 +6,8 @@ pub struct MigrationReport {
     pub added: Vec<str> = []
     pub dropped: Vec<str> = []
     pub reset: Vec<str> = []
+    /// Held contacts were discarded because the physical world changed.
+    pub contacts_cleared: bool = false
 }
 
 priv fn compatible_body(a: game2d.types.Entity2D, b: game2d.types.Entity2D) -> bool {
@@ -69,6 +71,16 @@ pub fn Session.migrate(mut s: Session, saved: SessionSnapshot) -> MigrationRepor
                 rt.authored.gameplay = .Some(move merged)
             }
             let reset = false
+            if old.visual_override is .Some(vo) {
+                let visual = vo.clone()
+                // A frame is a texture rectangle, valid only for the same art layout.
+                if visual.frame is .Some(_) &&
+                    (def.sprite != old.authored.sprite || def.animator != old.authored.animator) {
+                    visual.frame = .None
+                    reset = true
+                }
+                rt.visual_override = .Some(move visual)
+            }
             if old.animation is .Some(clip) {
                 if def.animator is .Some(anim) && anim.clips.contains(clip) {
                     rt.animation = old.animation.clone()
@@ -110,6 +122,8 @@ pub fn Session.migrate(mut s: Session, saved: SessionSnapshot) -> MigrationRepor
                 next.entities[i].touching = saved.entities[idx].touching
             }
         }
+    } else {
+        report.contacts_cleared = !saved.contacts.is_empty()
     }
     s.restore(next)?
     move report
