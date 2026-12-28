@@ -1,16 +1,29 @@
-namespace game2d.demo
+namespace game2d.live
 
-@derive(Eq, Show)
-priv struct LiveTick {
-    input: game2d.types.TickInput
+pub service SpawnFactory {
+    fn create(id: str, x: f64, y: f64) -> game2d.types.Entity2D
+}
+
+pub struct State {
+    pub session: game2d.sim.Session
+    pub frame: game2d.types.Frame2D
+    pub textures: Map<str, game2d.render2d.RgbaImage>
+    pub viewport: game2d.render2d.Viewport2D
+}
+
+
+@derive(Eq, Show, std.Json)
+pub struct LiveTick {
+    pub input: game2d.types.TickInput
     edit: Option<game2d.types.Command> = .None
 }
 
-priv struct LiveControl {
-    paused: bool = true
-    quit: bool = false
+pub struct LiveControl {
+    pub paused: bool = true
+    pub quit: bool = false
     history: Vec<LiveTick> = []
     checkpoints: Vec<game2d.sim.SessionSnapshot> = []
+    origin: u64 = 0
     oldest: u64 = 0
 }
 
@@ -20,9 +33,9 @@ priv fn live_error(message: str) -> game2d.types.GameError {
 
 // Store 20 seconds of inputs and edits plus one snapshot per second.
 // The extra checkpoint covers the partial second at the oldest boundary.
-priv fn advance_live(mut s: DemoWindowState, mut ctl: LiveControl, tick: LiveTick)
+pub fn advance_live(mut s: State, mut ctl: LiveControl, tick: LiveTick)
     needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets } fails { game2d.types.GameError } {
-    let n = s.session.tick()
+    let n = s.session.tick() - ctl.origin
     if n % 60 == 0 {
         let slot = (n / 60) % 21
         let snap = s.session.snapshot()?
@@ -33,7 +46,7 @@ priv fn advance_live(mut s: DemoWindowState, mut ctl: LiveControl, tick: LiveTic
     let idx = n % 1260
     if idx == ctl.history.len() { ctl.history.push(tick.clone()) }
     else { ctl.history[idx] = tick.clone() }
-    if n >= 1200 && n + 1 - 1200 > ctl.oldest { ctl.oldest = n + 1 - 1200 }
+    if n >= 1200 && ctl.origin + n + 1 - 1200 > ctl.oldest { ctl.oldest = ctl.origin + n + 1 - 1200 }
 }
 
 priv fn live_number(value: str) -> f64 fails { game2d.types.GameError } {
@@ -44,7 +57,7 @@ priv fn live_number(value: str) -> f64 fails { game2d.types.GameError } {
     n
 }
 
-priv fn live_edit(words: Vec<str>) -> game2d.types.Command fails { game2d.types.GameError } {
+priv fn live_edit(words: Vec<str>) -> game2d.types.Command needs { SpawnFactory } fails { game2d.types.GameError } {
     if words.len() < 2 || words[1].is_empty() { fail live_error("Expected an entity ID") }
     let id = words[1]
     let op = words[0]
@@ -57,15 +70,22 @@ priv fn live_edit(words: Vec<str>) -> game2d.types.Command fails { game2d.types.
         if op == "teleport" { return .SetPosition { entity_id: .Some(id.clone()), position: v } }
         if op == "velocity" { return .SetVelocity { entity_id: .Some(id.clone()), velocity: v } }
         if op == "impulse" { return .ApplyImpulse { entity_id: .Some(id.clone()), impulse: v } }
-        if op == "spawn" { return .Spawn { entity: make_ember(id, v.x, v.y) } }
+        if op == "spawn" { return .Spawn { entity: SpawnFactory.create(id, v.x, v.y) } }
     }
     fail live_error("Unknown command or invalid arguments")
 }
 
-priv fn live_command(mut s: DemoWindowState, mut ctl: LiveControl, dir: str, words: Vec<str>) -> str
-    needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets, std.sys.Fs, std.sys.Stdio } fails { game2d.types.GameError } {
+priv fn live_command(mut s: State, mut ctl: LiveControl, dir: str, words: Vec<str>) -> str
+    needs { SpawnFactory, game2d.sim.BehaviorHost, game2d.sim.GameAssets, std.sys.Fs } fails { game2d.types.GameError } {
     if words.is_empty() { fail live_error("Empty command") }
     let op = words[0]
+    if op == "export" && words.len() == 2 {
+        let count = try { std.num.parse_u64(words[1])? } catch { _ => { fail live_error("Expected tick count") } }
+        return std.json.encode(recording(s, ctl, count)?)
+    }
+    if (op == "migrate" || op == "simulate" || op == "baseline") && words.len() == 1 {
+        return import_recording(mut s, mut ctl, dir, op)?
+    }
     if op == "inspect" && words.len() <= 2 {
         let snap = s.session.snapshot()?
         if words.len() == 1 { return std.json.encode(snap) }
@@ -80,10 +100,11 @@ priv fn live_command(mut s: DemoWindowState, mut ctl: LiveControl, dir: str, wor
     if op == "capture" && words.len() == 1 {
         let result = game2d.render2d.render_frame(s.frame, s.viewport, s.textures)?
         let ppm = result.fb.to_ppm()
-        if !write_demo_file("$dir/frame.ppm", std.bytes.Bytes.into_vec(move ppm)) { fail live_error("Capture failed") }
+        try { std.sys.Fs.write("$dir/frame.ppm", std.bytes.Bytes.into_vec(move ppm))? } catch { _ => { fail live_error("Capture failed") } }
         return "{\"tick\":${s.frame.tick},\"digest\":\"${result.digest}\"}"
     }
-    if op == "pause" && words.len() == 1 { ctl.paused = true }
+    if op == "status" && words.len() == 1 { }
+    else if op == "pause" && words.len() == 1 { ctl.paused = true }
     else if op == "resume" && words.len() == 1 { ctl.paused = false }
     else if op == "quit" && words.len() == 1 { ctl.quit = true }
     else if ((op == "step" || op == "rewind") && words.len() == 2) ||
@@ -104,7 +125,7 @@ priv fn live_command(mut s: DemoWindowState, mut ctl: LiveControl, dir: str, wor
             }
         } else {
             if count > s.session.tick() - ctl.oldest { fail live_error("Outside rewind history") }
-            let target = s.session.tick() - count
+            let target = s.session.tick() - count - ctl.origin
             let base = target / 60
             s.session.restore(ctl.checkpoints[base % 21])?
             s.frame = s.session.frame()?
@@ -137,8 +158,8 @@ priv fn live_command(mut s: DemoWindowState, mut ctl: LiveControl, dir: str, wor
     "{\"tick\":${s.frame.tick},\"paused\":${ctl.paused},\"oldest\":${ctl.oldest}}"
 }
 
-priv fn live_poll(mut s: DemoWindowState, mut ctl: LiveControl, dir: str) -> bool
-    needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn live_poll(mut s: State, mut ctl: LiveControl, dir: str) -> bool
+    needs { SpawnFactory, game2d.sim.BehaviorHost, game2d.sim.GameAssets, std.sys.Fs } fails { std.sys.IoError } {
     for entry in std.sys.Fs.list(dir)? {
         let name = entry.name
         if !name.starts_with("request-") { continue }
@@ -165,37 +186,3 @@ priv fn live_poll(mut s: DemoWindowState, mut ctl: LiveControl, dir: str) -> boo
     false
 }
 
-priv fn run_live(mut s: DemoWindowState, dir: str, metal: bool, shader: str) -> u8
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, game2d.metal.Metal } {
-    let vp = s.viewport
-    if metal && game2d.metal.Metal.open(vp.width, vp.height, shader, "") != 0 { return 1u8 }
-    defer { if metal { game2d.metal.Metal.close() } }
-    let ctl = LiveControl {}
-    provide { DemoBehaviors, game2d.sim.GameAssets.Memory(s.clips.clone()) } {
-        try {
-            std.sys.Fs.create_dir_mode(dir, 448u32)?
-            while !ctl.quit {
-                let keys = if metal { game2d.metal.Metal.poll() } else { 0u32 }
-                if keys & 1u32 != 0u32 { break }
-                let _ = live_poll(mut s, mut ctl, dir)?
-                if !ctl.quit && !ctl.paused {
-                    let input = game2d.types.TickInput {
-                        move_vec: .Some(game2d.types.Vec2.new(demo_axis(keys), 0.0))
-                        jump: keys & 32u32 != 0u32
-                    }
-                    advance_live(mut s, mut ctl, LiveTick { input: move input })?
-                }
-                if metal {
-                    game2d.metal.Metal.title("Ember Leap • Live • Tick ${s.frame.tick} • Paused ${ctl.paused}")
-                    if !present_demo(s)? { return 1u8 }
-                } else {
-                    std.sys.Clock.sleep(std.time.Duration { ns: 16666667i64 })
-                }
-            }
-        } catch {
-            game2d.types.GameError { message, .. } => { std.sys.Stdio.eprintln(message); return 1u8 }
-            _ => { std.sys.Stdio.eprintln("Live session I/O failed. Use a new directory."); return 1u8 }
-        }
-    }
-    0u8
-}

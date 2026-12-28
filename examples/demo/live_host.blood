@@ -1,0 +1,46 @@
+namespace game2d.demo
+
+priv layer EmberFactory: game2d.live.SpawnFactory {
+    fn create(id: str, x: f64, y: f64) -> game2d.types.Entity2D { make_ember(id, x, y) }
+}
+
+priv fn run_live(move state: DemoWindowState, dir: str, metal: bool, shader: str) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, game2d.metal.Metal } {
+    let vp = state.viewport
+    let s = game2d.live.State {
+        session: move state.session, frame: move state.frame,
+        textures: move state.textures, viewport: vp
+    }
+    if metal && game2d.metal.Metal.open(vp.width, vp.height, shader, "") != 0 { return 1u8 }
+    defer { if metal { game2d.metal.Metal.close() } }
+    let ctl = game2d.live.LiveControl {}
+    provide { EmberFactory, DemoBehaviors, game2d.sim.GameAssets.Memory(state.clips.clone()) } {
+        try {
+            std.sys.Fs.create_dir_mode(dir, 448u32)?
+            let config: Vec<str> = ["$metal", shader.clone(), "${vp.width}", "${vp.height}"]
+            std.sys.Fs.write_atomic("$dir/host.json", std.json.encode(config))?
+            while !ctl.quit {
+                let keys = if metal { game2d.metal.Metal.poll() } else { 0u32 }
+                if keys & 1u32 != 0u32 { break }
+                let _ = game2d.live.live_poll(mut s, mut ctl, dir)?
+                if !ctl.quit && !ctl.paused {
+                    let input = game2d.types.TickInput {
+                        move_vec: .Some(game2d.types.Vec2.new(demo_axis(keys), 0.0))
+                        jump: keys & 32u32 != 0u32
+                    }
+                    game2d.live.advance_live(mut s, mut ctl, game2d.live.LiveTick { input: move input })?
+                }
+                if metal {
+                    game2d.metal.Metal.title("Ember Leap • Live • Tick ${s.frame.tick} • Paused ${ctl.paused}")
+                    if !present_demo(s.frame, vp, s.textures)? { return 1u8 }
+                } else {
+                    std.sys.Clock.sleep(std.time.Duration { ns: 16666667i64 })
+                }
+            }
+        } catch {
+            game2d.types.GameError { message, .. } => { std.sys.Stdio.eprintln(message); return 1u8 }
+            _ => { std.sys.Stdio.eprintln("Live session I/O failed. Use a new directory."); return 1u8 }
+        }
+    }
+    0u8
+}

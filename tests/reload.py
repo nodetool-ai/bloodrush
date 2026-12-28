@@ -1,0 +1,54 @@
+"""Exercise the CLI against two real builds without editing the user's source tree."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+root = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    for folder in ("examples", "src", "tests", "scripts"):
+        shutil.copytree(root / folder, work / folder)
+    shutil.copy(root / "workspace.blood", work)
+    shutil.copy(root / "package.lock", work)
+    game = subprocess.Popen([root / "build/demo", "--headless", "--live", "play"], cwd=work)
+
+    def call(*args, fail=False):
+        result = subprocess.run([root / "build/cli", "live", "play", *args], cwd=work,
+                                capture_output=True, text=True, timeout=120)
+        if fail:
+            assert result.returncode != 0, result
+            return
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    try:
+        for _ in range(500):
+            if (work / "play/host.json").exists():
+                break
+            time.sleep(0.01)
+        call("step", "60")
+        call("input", "8", "1", "jump")
+        call("health", "hero", "-1")
+        call("checkpoint", "jump", "9")
+        same = call("compare", "jump"); assert same["equal"], same
+        before = call("inspect", "hero")
+        source = work / "examples/demo/demo.blood"
+        original = source.read_text()
+        source.write_text(original + "\ninvalid source\n")
+        call("reload", fail=True)
+        assert call("inspect", "hero") == before
+        source.write_text(original.replace("HERO_JUMP_SPEED: f64 = 10.6", "HERO_JUMP_SPEED: f64 = 13.6"))
+        assert call("reload")["tick"] == 69
+        assert game.wait(timeout=5) == 0
+        assert call("inspect", "hero")["tick"] == 69
+        diff = call("compare", "jump")
+        print(diff)
+        assert diff["tick"] == 61 and diff["entity"] == "hero", diff
+        assert call("replay", "jump")["tick"] == 69
+        call("step", "2")
+        assert call("rewind", "2")["tick"] == 69
+    finally:
+        call("quit")

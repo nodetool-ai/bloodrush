@@ -27,7 +27,7 @@ priv fn run_metal(mut state: DemoWindowState, shader: str, capture: str) -> u8
                 let clock = game2d.gpu.format_clock_mmsscc(state.frame.tick)
                 game2d.metal.Metal.title("Ember Leap    •    Score $score    •    HP $hp    •    $clock")
             }
-            if !present_demo(state)? { return 1u8 }
+            if !present_demo(state.frame, state.viewport, state.textures)? { return 1u8 }
         } catch {
             err => { std.sys.Stdio.eprintln(err.message); return 1u8 }
         }
@@ -36,13 +36,13 @@ priv fn run_metal(mut state: DemoWindowState, shader: str, capture: str) -> u8
     0u8
 }
 
-priv fn present_demo(state: DemoWindowState) -> bool needs { game2d.metal.Metal } fails { game2d.types.GameError } {
+priv fn present_demo(frame: game2d.types.Frame2D, vp: game2d.render2d.Viewport2D, textures: Map<str, game2d.render2d.RgbaImage>) -> bool needs { game2d.metal.Metal } fails { game2d.types.GameError } {
     let fx = game2d.metal.Effects {
         bloom: 0.85f32, heat: 0.28f32, waterline: 0.89f32, shadows: 0.48f32,
         fog: 0.085f32, rays: 0.055f32, sparks: 0.65f32
     }
     let casters: Vec<str> = [DEMO_ASSET_TILES, DEMO_ASSET_LIFT, DEMO_ASSET_HERO]
     let heaters: Vec<str> = [DEMO_ASSET_EMBER]
-    let dl = game2d.render2d.compile_frame(state.frame, state.viewport)?
-    game2d.metal.present(dl, state.textures, fx, casters, heaters)
+    let dl = game2d.render2d.compile_frame(frame, vp)?
+    game2d.metal.present(dl, textures, fx, casters, heaters)
 }

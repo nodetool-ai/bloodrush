@@ -1,0 +1,75 @@
+namespace game2d.live
+
+@derive(Eq, Show, std.Json)
+priv struct Recording {
+    base: game2d.sim.SessionSnapshot
+    ticks: Vec<LiveTick>
+}
+
+priv fn prepare_audio(mut session: game2d.sim.Session, snap: game2d.sim.SessionSnapshot)
+    needs { game2d.sim.GameAssets } fails { game2d.types.GameError } {
+    let ids: Set<str> = Set.new()
+    for voice in snap.audio.voices {
+        let id = voice.asset_id
+        if ids.contains(id) { continue }
+        let _ = ids.insert(id.clone())
+        if game2d.sim.GameAssets.audio_clip(id) is .Some(clip) {
+            session.register_audio_clip(id, move clip)?
+        }
+    }
+}
+
+priv fn recording(s: State, ctl: LiveControl, count: u64) -> Recording
+    needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets } fails { game2d.types.GameError } {
+    let end = s.session.tick() - ctl.origin
+    if count > s.session.tick() - ctl.oldest { fail live_error("Outside rewind history") }
+    if count == 0 { return Recording { base: s.session.snapshot()?, ticks: [] } }
+    let start = end - count
+    let base = ctl.checkpoints[(start / 60) % 21]
+    let copy = game2d.sim.Session.new(s.session.document(), base.seed)?
+    prepare_audio(mut copy, base)?
+    copy.restore(base)?
+    for i in (start / 60 * 60)..start {
+        let t = ctl.history[i % 1260]
+        let _ = copy.step_edited(t.input, t.edit)?
+    }
+    let ticks: Vec<LiveTick> = []
+    for i in start..end { ticks.push(ctl.history[i % 1260].clone()) }
+    Recording { base: copy.snapshot()?, ticks: move ticks }
+}
+
+// Run offline in a separate session. The active game and its rewind history
+// are never overwritten by a comparison.
+priv fn simulate(s: State, trace: Recording, exact: bool) -> str
+    needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets } fails { game2d.types.GameError } {
+    if trace.ticks.len() > 1200 { fail live_error("Recording too long") }
+    let copy = game2d.sim.Session.new(s.session.document(), trace.base.seed)?
+    prepare_audio(mut copy, trace.base)?
+    if exact { copy.restore(trace.base)? }
+    else { let _ = copy.migrate(trace.base)? }
+    let output: str = "["
+    output.push(std.json.encode(copy.snapshot()?))
+    for t in trace.ticks {
+        let _ = copy.step_edited(t.input, t.edit)?
+        output.push(",")
+        output.push(std.json.encode(copy.snapshot()?))
+    }
+    output.push("]")
+    move output
+}
+
+priv fn import_recording(mut s: State, mut ctl: LiveControl, dir: str, op: str) -> str
+    needs { std.sys.Fs, game2d.sim.BehaviorHost, game2d.sim.GameAssets } fails { game2d.types.GameError } {
+    let trace = try {
+        std.json.decode<Recording>(std.sys.Fs.read_text("$dir/incoming.json")?)?
+    } catch { _ => { fail live_error("Unreadable or incompatible recording") } }
+    if op == "migrate" {
+        if s.session.tick() != 0 || !ctl.paused { fail live_error("Migration requires a fresh paused session") }
+        prepare_audio(mut s.session, trace.base)?
+        let report = s.session.migrate(trace.base)?
+        s.frame = s.session.frame()?
+        ctl = LiveControl { origin: s.session.tick(), oldest: s.session.tick() }
+        return std.json.encode(report)
+    }
+    simulate(s, trace, op == "baseline")?
+}

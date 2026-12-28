@@ -713,7 +713,7 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, s
     } catch {
         err => { std.sys.Stdio.eprintln("session init failed: ${err.message}"); return 1u8 }
     }
-    if !live.is_empty() { return run_live(mut state, live, metal, shader) }
+    if !live.is_empty() { return run_live(move state, live, metal, shader) }
     if metal { return run_metal(mut state, shader, capture) }
     game2d.gpu.run_native_window(
         "Ember Leap — Blood Game2D",

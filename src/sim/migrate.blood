@@ -59,12 +59,10 @@ pub fn Session.migrate(mut s: Session, saved: SessionSnapshot) -> MigrationRepor
             }
             rt.spawn_tick = old.spawn_tick
             rt.runtime_age = old.runtime_age
-            // Static geometry follows the new level layout.
-            if def.body2d is .Some(body) && body.body_type == .Kinematic {
-                rt.authored.transform.x = old.authored.transform.x
-                rt.authored.transform.y = old.authored.transform.y
-                rt.velocity = old.velocity
-            }
+            // Static bodies can also be moving platforms driven by behaviors.
+            rt.authored.transform.x = old.authored.transform.x
+            rt.authored.transform.y = old.authored.transform.y
+            rt.velocity = old.velocity
             if def.gameplay is .Some(gp) && old.authored.gameplay is .Some(prev) {
                 let merged = gp
                 merged.health = prev.health
@@ -101,6 +99,18 @@ pub fn Session.migrate(mut s: Session, saved: SessionSnapshot) -> MigrationRepor
     reg.sync_pool_order()
     let world = game2d.physics2d.World2D.from_registry(reg, scene_gravity(s.document, saved.scene_id), 60.0)?
     next.physics = world.snapshot()?
+    // A held contact (e.g. grounded on the first jump tick) remains valid
+    // only when the rebuilt physical world matches the old one.
+    if next.physics.entities == saved.physics.entities {
+        next.physics.prev_contacts = saved.physics.prev_contacts.clone()
+        next.physics.classified_contacts = saved.physics.classified_contacts.clone()
+        next.contacts = saved.contacts.clone()
+        for i in 0..next.entities.len() {
+            if prior.lookup(next.entities[i].authored.id) is .Some(idx) {
+                next.entities[i].touching = saved.entities[idx].touching
+            }
+        }
+    }
     s.restore(next)?
     move report
 }

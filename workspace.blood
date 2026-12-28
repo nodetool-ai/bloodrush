@@ -6,6 +6,7 @@ Workspace {
         "src/document"
         "src/audio"
         "src/sim"
+        "src/live"
         "src/render2d"
         "src/gpu"
         "examples/chrono_dash/core"

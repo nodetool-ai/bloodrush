@@ -2,12 +2,27 @@ namespace game2d.cli
 
 // One atomic request per client. Unique names prevent stale replies being
 // mistaken for acknowledgements of a different edit.
-priv fn live_client(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn live_client(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     if args.len() < 3 {
         std.sys.Stdio.eprintln("Usage: cli live DIR inspect [id] | pause | resume | step N | input N AXIS [jump] | rewind N | teleport/velocity/impulse ID X Y | health ID DELTA | spawn ID X Y | despawn ID | capture | quit")
         return 1u8
     }
-    let dir = args[1]
+    if args[2] == "reload" || args[2] == "compare" || args[2] == "checkpoint" || args[2] == "replay" {
+        let cmd = std.sys.command("python3")
+        cmd.args = ["scripts/live.py"]
+        for i in 1u64..args.len() { cmd.args.push(args[i].clone()) }
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        return try {
+            let _ = std.sys.Process.run(cmd)?
+            0u8
+        } catch { _ => { std.sys.Stdio.eprintln("Live workflow failed. Run from the workspace with Python 3."); 1u8 } }
+    }
+    let dir = args[1].clone()
+    let pointer = "$dir/current"
+    try {
+        if std.sys.Fs.exists(pointer)? { dir = std.sys.Fs.read_text(pointer)? }
+    } catch { _ => { std.sys.Stdio.eprintln("Cannot resolve live session"); return 1u8 } }
     let words: Vec<str> = []
     for i in 2u64..args.len() { words.push(args[i].clone()) }
     let (pid, nonce) = std.sys.Fs.temp_seed("live")
