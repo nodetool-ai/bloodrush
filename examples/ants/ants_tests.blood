@@ -1,0 +1,151 @@
+namespace game2d.ants
+
+fn health_of(snap: game2d.sim.SessionSnapshot, id: str) -> f64 {
+    for e in snap.entities { if e.authored.id == id { return entity_health(e) } }
+    -1.0
+}
+
+fn edited(mut s: game2d.sim.Session, cmd: game2d.types.Command) fails { game2d.types.GameError } {
+    provide { ColonyBehaviors, game2d.sim.GameAssets.Empty } {
+        let _ = s.step_edited(game2d.types.TickInput {}, .Some(cmd.clone()))?
+    }
+}
+
+fn run_for(mut s: game2d.sim.Session, ticks: u64, input: game2d.types.TickInput) fails { game2d.types.GameError } {
+    provide { ColonyBehaviors, game2d.sim.GameAssets.Empty } {
+        for _ in 0u64..ticks { let _ = s.step(input)? }
+    }
+}
+
+test "document is valid and textures cover every asset and frame" {
+    let doc = game2d.document.validate_document(build_document())?
+    let textures = build_textures()
+    for a in doc.assets { assert textures.contains(a.id) }
+    let .Some(ants) = textures.get_view("ant") else { assert false; return }
+    let last = ant_frame(true, true)
+    assert last.x + last.width == ants.width.to_i64() && last.height == ants.height.to_i64()
+    let .Some(spider) = textures.get_view("spider") else { assert false; return }
+    assert spider_frame(true).x + SPIDER_SIZE == spider.width.to_i64()
+}
+
+test "scent fields and colony state survive the codec" {
+    let field: Vec<i64> = []
+    for v in 0..=FIELD_MAX { field.push(v) }
+    let .Str(text) = pack_field(field) else { assert false; return }
+    assert unpack_field(text) == field
+    let c = Colony.fresh()
+    c.phase = .Won
+    c.hunger = 0.25
+    c.rally[70] = 900
+    assert Colony.decode(c.encode()) == c
+    assert Colony.decode(.Null) == Colony.fresh()
+}
+
+test "ants carry whole food units home and the same seed repeats exactly" {
+    let (a, _) = play(1500, 5u32, false)?
+    let (b, _) = play(1500, 5u32, false)?
+    assert a == b
+    assert a.delivered > 10 && a.ants > START_ANTS
+    assert a.food == std.f64.floor(a.food)
+    let (other, _) = play(1500, 6u32, false)?
+    assert other.frame_digest != a.frame_digest
+}
+
+test "snapshot restore continues the same game" {
+    let s = game2d.sim.Session.new(build_document(), 3u32)?
+    run_for(mut s, 400, game2d.types.TickInput {})?
+    let saved = s.snapshot()?
+    run_for(mut s, 200, game2d.types.TickInput {})?
+    let expected = s.snapshot()?.entities
+    s.restore(saved)?
+    run_for(mut s, 200, game2d.types.TickInput {})?
+    assert s.snapshot()?.entities == expected
+}
+
+// Put all twenty ants at the cursor, facing every direction. Count those that stay.
+fn gathered(paint: bool) -> (u64, f64) fails { game2d.types.GameError } {
+    let s = game2d.sim.Session.new(build_document(), 9u32)?
+    edited(mut s, .SetPosition { entity_id: .Some("cursor"), position: game2d.types.Vec2.new(-1.0, -6.0) })?
+    for i in 0u64..START_ANTS {
+        edited(mut s, .SetPosition { entity_id: .Some(ant_id(i)), position: game2d.types.Vec2.new(-1.0, -6.0) })?
+    }
+    run_for(mut s, 90, game2d.types.TickInput { jump: paint })?
+    let snap = s.snapshot()?
+    let n: u64 = 0
+    for e in snap.entities {
+        let t = e.authored.transform
+        if e.authored.id.starts_with("ant_") && dist_sq(t.x, t.y, -1.0, -6.0) < 2.6 { n = n + 1 }
+    }
+    (n, colony_of(snap).power)
+}
+
+test "rally scent costs power and holds ants at the cursor" {
+    let (idle, full) = gathered(false)?
+    let (rallied, spent) = gathered(true)?
+    assert full == POWER_MAX && spent == POWER_MAX - 90.0
+    assert idle <= 4 && rallied >= 12
+}
+
+test "a rallied swarm kills the spider and turns it into food" {
+    let s = game2d.sim.Session.new(build_document(), 4u32)?
+    run_for(mut s, 90, game2d.types.TickInput {})?
+    edited(mut s, .Health { entity_id: .Some("spider"), delta: 12.0 })?
+    edited(mut s, .SetPosition { entity_id: .Some("spider"), position: game2d.types.Vec2.new(4.0, 0.0) })?
+    edited(mut s, .SetPosition { entity_id: .Some("cursor"), position: game2d.types.Vec2.new(3.8, 0.0) })?
+    for i in 0u64..12u64 {
+        edited(mut s, .SetPosition { entity_id: .Some(ant_id(i)), position: game2d.types.Vec2.new(3.4, 0.0) })?
+    }
+    run_for(mut s, 90, game2d.types.TickInput { jump: true })?
+    let snap = s.snapshot()?
+    assert colony_of(snap).spiders_killed == 1
+    assert health_of(snap, "spider") == 0.0
+    assert health_of(snap, "food_2") > 0.0
+}
+
+test "an unfed colony starves, and winter ends the season" {
+    let doc = build_document()
+    for i in 0u64..doc.scenes[0].entities.len() {
+        if doc.scenes[0].entities[i].id.starts_with("food") { doc.scenes[0].entities[i].gameplay = .Some(game2d.types.Gameplay { health: 0.0 }) }
+        if doc.scenes[0].entities[i].id == "nest" { doc.scenes[0].entities[i].gameplay = .Some(game2d.types.Gameplay { health: 0.0 }) }
+    }
+    let s = game2d.sim.Session.new(doc, 1u32)?
+    run_for(mut s, 460, game2d.types.TickInput {})?
+    assert colony_of(s.snapshot()?).starved >= 4
+    let saved = s.snapshot()?
+    saved.tick = SEASON_TICKS
+    s.restore(saved)?
+    run_for(mut s, 2, game2d.types.TickInput {})?
+    assert colony_of(s.snapshot()?).phase == .Lost
+}
+
+test "migration to a new build keeps every ant, pile and scent" {
+    let s = game2d.sim.Session.new(build_document(), 8u32)?
+    run_for(mut s, 700, game2d.types.TickInput {})?
+    let saved = s.snapshot()?
+    let doc = build_document()
+    doc.scenes[0].entities[0].transform.x = 0.5
+    let next = game2d.sim.Session.new(doc, 1u32)?
+    let report = next.migrate(saved)?
+    assert report.dropped.is_empty() && report.reset.is_empty()
+    assert colony_of(next.snapshot()?) == colony_of(saved)
+    run_for(mut next, 60, game2d.types.TickInput {})?
+    assert !next.is_faulted()
+}
+
+test "window lays out cleanly and mouse points map to the world" {
+    let state = Window.new()?
+    for size in [(760.0f32, 520.0f32), (1120.0f32, 714.0f32), (1920.0f32, 1080.0f32)] {
+        let (w, h) = size
+        let scene: ui.Scene<Msg> = ui.Scene.open(512, w, h)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_outline_with(state, mut shell, ui.OutlineText {}, { st, mut v => draw_window(st, mut v) })
+        assert shell.presented >= 1
+        assert ui.lint_layout(scene, game2d.gpu.game_window_lint_config()).is_empty()
+        let field = scene.rect_of(ui.Id.root().child("root").child("stage").child("game2d_playfield")) ?? ui.Rect.zero()
+        let corner = to_world(field.x, field.y, w, h)
+        assert std.f64.abs(corner.x + 16.0) < 0.1 && std.f64.abs(corner.y - 9.0) < 0.1
+        let center = to_world(field.x + field.w * 0.5f32, field.y + field.h * 0.5f32, w, h)
+        assert std.f64.abs(center.x) < 0.1 && std.f64.abs(center.y) < 0.1
+        scene.close()
+    }
+}

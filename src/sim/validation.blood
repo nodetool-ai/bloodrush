@@ -16,6 +16,8 @@ pub const MAX_TIMER_TICKS: u64 = 1000000
 pub const MAX_LOGS_PER_CALL: u64 = 64
 /// Maximum log lines emitted per tick across all behaviors.
 pub const MAX_LOGS_PER_TICK: u64 = 256
+/// Maximum tiles in one runtime `SetTiles` command.
+pub const MAX_RUNTIME_TILES: u64 = 16384
 /// Maximum UTF-8 byte length per log line.
 pub const MAX_LOG_LINE_BYTES: u64 = 4096
 /// Maximum simulation events queued per tick.

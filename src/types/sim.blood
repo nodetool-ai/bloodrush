@@ -64,6 +64,8 @@ pub enum Command {
     Query { query_id: str, origin: Vec2, direction: Vec2, max_distance: f64, mask: u32 }
     PlayAnimation { entity_id: Option<str>, clip: str }
     SetVisual { entity_id: Option<str>, visual: VisualOverride2D }
+    /// Replace the tiles of a non-solid tilemap, for example to display a changing field.
+    SetTiles { entity_id: Option<str>, tiles: Vec<Tile2D> }
     PlayAudio {
         id: str
         entity_id: Option<str>

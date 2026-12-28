@@ -827,3 +827,57 @@ test "migration carries visual overrides and drops frames from a changed art lay
     visual.frame = .None
     assert changed.snapshot()?.entities[0].visual_override == .Some(visual)
 }
+
+layer TilePainter(solid: bool): BehaviorHost {
+    fn hooks(_behavior_id: str) -> BehaviorHooks {
+        let h = BehaviorHooks.none()
+        h.on_fixed_update = true
+        h
+    }
+    fn on_start(_ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput { BehaviorOutput.unchanged(state) }
+    fn on_scene_enter(_ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput { BehaviorOutput.unchanged(state) }
+    fn on_contact(_ctx: BehaviorContext, _c: game2d.types.ContactEvent, state: game2d.types.PropValue) -> BehaviorOutput { BehaviorOutput.unchanged(state) }
+    fn on_event(_ctx: BehaviorContext, _e: game2d.types.GameEvent, state: game2d.types.PropValue) -> BehaviorOutput { BehaviorOutput.unchanged(state) }
+    fn on_timer(_ctx: BehaviorContext, _n: str, state: game2d.types.PropValue) -> BehaviorOutput { BehaviorOutput.unchanged(state) }
+    fn on_fixed_update(ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput {
+        BehaviorOutput.with_commands(state.clone(), [game2d.types.Command.SetTiles {
+            entity_id: .Some("field")
+            tiles: [game2d.types.Tile2D { x: ctx.tick.to_f64(), solid: .Some(solid) }]
+        }])
+    }
+    fn on_late_update(_ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput { BehaviorOutput.unchanged(state) }
+    fn on_destroy(_ctx: BehaviorContext, state: game2d.types.PropValue) -> BehaviorOutput { BehaviorOutput.unchanged(state) }
+}
+
+fn tile_x(s: Session) -> f64 fails { game2d.types.GameError } {
+    let frame = s.frame()?
+    for e in frame.entities { if e.tilemap is .Some(tm) { return tm.tiles[0].x } }
+    -1.0
+}
+
+test "SetTiles updates display tilemaps, survives restore and refuses solid tiles" {
+    let doc = make_basic_doc()
+    doc.scenes[0].entities.push(game2d.types.Entity2D {
+        id: "field"
+        tilemap: .Some(game2d.types.Tilemap2D { solid: false })
+        behaviors: [game2d.types.BehaviorBinding { id: "b", behavior_id: "paint" }]
+    })
+    let s = Session.new(doc, 42u32)?
+    provide { TilePainter(false), GameAssets.Empty } {
+        for _ in 0u64..3u64 { let _ = s.step(game2d.types.TickInput.empty())? }
+    }
+    assert tile_x(s)? == 2.0
+    let copy = Session.new(doc, 42u32)?
+    copy.restore(s.snapshot()?)?
+    assert tile_x(copy)? == 2.0
+    provide { TilePainter(true), GameAssets.Empty } {
+        let refused = try { let _ = s.step(game2d.types.TickInput.empty())?; false } catch { game2d.types.GameError { .. } => true }
+        assert refused
+    }
+    doc.scenes[0].entities[doc.scenes[0].entities.len() - 1].tilemap = .Some(game2d.types.Tilemap2D {})
+    let solid = Session.new(doc, 42u32)?
+    provide { TilePainter(false), GameAssets.Empty } {
+        let refused = try { let _ = solid.step(game2d.types.TickInput.empty())?; false } catch { game2d.types.GameError { .. } => true }
+        assert refused
+    }
+}

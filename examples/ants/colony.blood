@@ -1,0 +1,706 @@
+namespace game2d.ants
+
+// The colony rules. One behavior on "nest" steers a fixed pool of ant entities.
+// Positions, food amounts, spider health and the food store live on entities, so
+// inspect, teleport and health edits act on the real game. The rest is below.
+
+pub const ANT_POOL: u64 = 100
+pub const START_ANTS: u64 = 20
+/// Winter arrives after four minutes.
+pub const SEASON_TICKS: u64 = 14400
+pub const POWER_MAX: f64 = 100.0
+
+const WORLD_W: f64 = 32.0
+const WORLD_H: f64 = 18.0
+const COLS: i64 = 64
+const ROWS: i64 = 36
+const CELL: f64 = 0.5
+const PI: f64 = 3.141592653589793
+
+const ANT_SPEED: f64 = 0.045
+const SENSE_AHEAD: f64 = 1.0
+const SENSE_ANGLE: f64 = 0.6
+const SMELL_RANGE: f64 = 1.8
+const NEST_RANGE: f64 = 0.9
+const FORAGE_TICKS: i64 = 1500
+const HATCH_COST: f64 = 7.0
+const HATCH_RESERVE: f64 = 6.0
+const HATCH_TICKS: i64 = 45
+const UPKEEP_PER_ANT: f64 = 0.018
+const FOOD_SLOTS: u64 = 6
+const FOOD_ACTIVE_MAX: u64 = 3
+const FOOD_TICKS: u64 = 480
+const SPIDER_FIRST_TICK: i64 = 1800
+const SPIDER_REST_TICKS: i64 = 2400
+const SPIDER_SPEED: f64 = 0.03
+const SPIDER_MEAL_TICKS: i64 = 70
+const SPIDER_FOOD: f64 = 70.0
+const FIELD_MAX: i64 = 4095
+
+// Ant modes. Resting ants wait in the pool until they hatch.
+const RESTING: i64 = 0
+const FORAGING: i64 = 1
+const CARRYING: i64 = 2
+const HOMING: i64 = 3
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    Playing
+    Won
+    Lost
+}
+
+@derive(Copy)
+struct Rock {
+    x: f64
+    y: f64
+    r: f64
+}
+
+fn rocks() -> Vec<Rock> {
+    [
+        Rock { x: -7.0, y: 3.6, r: 1.3 }
+        Rock { x: 6.2, y: -3.4, r: 1.5 }
+        Rock { x: 9.8, y: 4.4, r: 1.1 }
+        Rock { x: -10.6, y: -4.6, r: 1.2 }
+        Rock { x: 1.6, y: 6.2, r: 0.9 }
+    ]
+}
+
+/// Colony state that has no entity of its own. The scent fields hold 0..4095 per cell.
+@derive(Eq)
+pub struct Colony {
+    pub phase: Phase = .Playing
+    pub delivered: i64 = 0
+    pub eaten: i64 = 0
+    pub starved: i64 = 0
+    pub spiders_killed: i64 = 0
+    pub power: f64 = POWER_MAX
+    // Fraction of a food unit eaten so far. The store itself holds whole units.
+    hunger: f64 = 0.0
+    hatch_wait: i64 = 0
+    spider_wait: i64 = SPIDER_FIRST_TICK
+    spider_heading: f64 = 0.0
+    pub mode: Vec<i64> = []
+    heading: Vec<f64> = []
+    timer: Vec<i64> = []
+    trail: Vec<i64> = []
+    rally: Vec<i64> = []
+    alarm: Vec<i64> = []
+}
+
+fn Colony.fresh() -> Colony {
+    let cells = (COLS * ROWS).to_u64()
+    let c = Colony {
+        mode: Vec.filled<i64>(ANT_POOL, RESTING)
+        heading: Vec.filled<f64>(ANT_POOL, 0.0)
+        timer: Vec.filled<i64>(ANT_POOL, 0)
+        trail: Vec.filled<i64>(cells, 0)
+        rally: Vec.filled<i64>(cells, 0)
+        alarm: Vec.filled<i64>(cells, 0)
+    }
+    for i in 0u64..START_ANTS {
+        c.mode[i] = FORAGING
+        c.heading[i] = i.to_f64() * 2.0 * PI / START_ANTS.to_f64()
+    }
+    c
+}
+
+pub fn Colony.alive(c: Colony) -> u64 {
+    let n: u64 = 0
+    for m in c.mode { if m != RESTING { n = n + 1 } }
+    n
+}
+
+// --- State codec: named fields keep replay differences readable ---
+
+// Two printable characters per cell keep snapshots small. Byte 92 is a JSON escape.
+fn pack_field(field: Vec<i64>) -> game2d.types.PropValue {
+    let out = std.bytes.Bytes.new()
+    out.reserve(field.len() * 2)
+    for v in field {
+        for digit in [v / 64, v % 64] {
+            out.push_byte((if digit < 44 { 48 + digit } else { 49 + digit }).to_u8())
+        }
+    }
+    .Str(std.bytes.Bytes.into_str_lossy(move out))
+}
+
+fn unpack_field(text: str) -> Vec<i64> {
+    let bytes: [u8] = text
+    let out: Vec<i64> = Vec.with_capacity(bytes.len() / 2)
+    let i: u64 = 0
+    while i + 1 < bytes.len() {
+        let hi = bytes[i].to_i64()
+        let lo = bytes[i + 1].to_i64()
+        out.push((if hi > 92 { hi - 49 } else { hi - 48 }) * 64 + (if lo > 92 { lo - 49 } else { lo - 48 }))
+        i = i + 2
+    }
+    out
+}
+
+fn ints(values: Vec<i64>) -> game2d.types.PropValue {
+    let out: Vec<game2d.types.PropValue> = Vec.with_capacity(values.len())
+    for v in values { out.push(.Int(v)) }
+    .List(move out)
+}
+
+fn floats(values: Vec<f64>) -> game2d.types.PropValue {
+    let out: Vec<game2d.types.PropValue> = Vec.with_capacity(values.len())
+    for v in values { out.push(.Float(v)) }
+    .List(move out)
+}
+
+fn Colony.encode(c: Colony) -> game2d.types.PropValue {
+    let m: Map<str, game2d.types.PropValue> = Map.new()
+    m.insert("phase", .Int(match c.phase { .Playing => 0, .Won => 1, .Lost => 2 }))
+    m.insert("delivered", .Int(c.delivered))
+    m.insert("eaten", .Int(c.eaten))
+    m.insert("starved", .Int(c.starved))
+    m.insert("spiders_killed", .Int(c.spiders_killed))
+    m.insert("power", .Float(c.power))
+    m.insert("hunger", .Float(c.hunger))
+    m.insert("hatch_wait", .Int(c.hatch_wait))
+    m.insert("spider_wait", .Int(c.spider_wait))
+    m.insert("spider_heading", .Float(c.spider_heading))
+    m.insert("mode", ints(c.mode))
+    m.insert("heading", floats(c.heading))
+    m.insert("timer", ints(c.timer))
+    m.insert("trail", pack_field(c.trail))
+    m.insert("rally", pack_field(c.rally))
+    m.insert("alarm", pack_field(c.alarm))
+    .Map(move m)
+}
+
+fn int_of(m: Map<str, game2d.types.PropValue>, key: str) -> i64 {
+    if m.get_view(key) is .Some(v) { if v is .Int(n) { return n } }
+    0
+}
+
+fn float_of(m: Map<str, game2d.types.PropValue>, key: str) -> f64 {
+    if m.get_view(key) is .Some(v) { if v is .Float(n) { return n } }
+    0.0
+}
+
+fn ints_of(m: Map<str, game2d.types.PropValue>, key: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if m.get_view(key) is .Some(v) {
+        if v is .List(xs) { for x in xs { if x is .Int(n) { out.push(n) } } }
+    }
+    out
+}
+
+fn floats_of(m: Map<str, game2d.types.PropValue>, key: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if m.get_view(key) is .Some(v) {
+        if v is .List(xs) { for x in xs { if x is .Float(n) { out.push(n) } } }
+    }
+    out
+}
+
+fn field_of(m: Map<str, game2d.types.PropValue>, key: str) -> Vec<i64> {
+    if m.get_view(key) is .Some(v) { if v is .Str(s) { return unpack_field(s) } }
+    []
+}
+
+/// Read the colony from the nest behavior state. A state of another shape starts fresh.
+pub fn Colony.decode(state: game2d.types.PropValue) -> Colony {
+    if state is .Map(m) {
+        let c = Colony {
+            phase: match int_of(m, "phase") { 1 => .Won, 2 => .Lost, _ => .Playing }
+            delivered: int_of(m, "delivered")
+            eaten: int_of(m, "eaten")
+            starved: int_of(m, "starved")
+            spiders_killed: int_of(m, "spiders_killed")
+            power: float_of(m, "power")
+            hunger: float_of(m, "hunger")
+            hatch_wait: int_of(m, "hatch_wait")
+            spider_wait: int_of(m, "spider_wait")
+            spider_heading: float_of(m, "spider_heading")
+            mode: ints_of(m, "mode")
+            heading: floats_of(m, "heading")
+            timer: ints_of(m, "timer")
+            trail: field_of(m, "trail")
+            rally: field_of(m, "rally")
+            alarm: field_of(m, "alarm")
+        }
+        let cells = (COLS * ROWS).to_u64()
+        if c.mode.len() == ANT_POOL && c.heading.len() == ANT_POOL && c.timer.len() == ANT_POOL &&
+            c.trail.len() == cells && c.rally.len() == cells && c.alarm.len() == cells { return c }
+    }
+    Colony.fresh()
+}
+
+pub fn colony_of(snap: game2d.sim.SessionSnapshot) -> Colony {
+    if snap.behavior_states.get_view("nest/colony") is .Some(inst) { return Colony.decode(inst.state) }
+    Colony.fresh()
+}
+
+// --- Fields and steering ---
+
+fn cell_index(x: f64, y: f64) -> Option<u64> {
+    let cx = std.f64.floor((x + WORLD_W * 0.5) / CELL).to_i64()
+    let cy = std.f64.floor((y + WORLD_H * 0.5) / CELL).to_i64()
+    if cx < 0 || cy < 0 || cx >= COLS || cy >= ROWS { return .None }
+    .Some((cy * COLS + cx).to_u64())
+}
+
+fn deposit(mut field: Vec<i64>, x: f64, y: f64, amount: i64) {
+    if cell_index(x, y) is .Some(i) { field[i] = std.num.min(field[i] + amount, FIELD_MAX) }
+}
+
+fn deposit_disc(mut field: Vec<i64>, x: f64, y: f64, radius: f64, amount: i64) {
+    let steps = std.f64.ceil(radius / CELL).to_i64()
+    for iy in -steps..=steps {
+        for ix in -steps..=steps {
+            let dx = ix.to_f64() * CELL
+            let dy = iy.to_f64() * CELL
+            if dx * dx + dy * dy <= radius * radius { deposit(mut field, x + dx, y + dy, amount) }
+        }
+    }
+}
+
+fn fade(mut field: Vec<i64>, keep: i64) {
+    for i in 0u64..field.len() { if field[i] > 0 { field[i] = field[i] * keep / 1000 } }
+}
+
+fn wrap_angle(a: f64) -> f64 {
+    let r = a
+    while r > PI { r = r - 2.0 * PI }
+    while r < -PI { r = r + 2.0 * PI }
+    r
+}
+
+fn turn_toward(heading: f64, target: f64, limit: f64) -> f64 {
+    wrap_angle(heading + std.f64.clamp(wrap_angle(target - heading), -limit, limit))
+}
+
+fn dist_sq(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    (ax - bx) * (ax - bx) + (ay - by) * (ay - by)
+}
+
+// Trails count most when they lead away from the nest, so foragers follow them to the food.
+fn scent_at(c: Colony, x: f64, y: f64, angle: f64) -> f64 {
+    let (s, k) = std.f64.sin_cos(angle)
+    let px = x + k * SENSE_AHEAD
+    let py = y + s * SENSE_AHEAD
+    let .Some(i) = cell_index(px, py) else { return -4000.0 }
+    let from_nest = std.f64.sqrt(x * x + y * y) + 0.001
+    let outward = std.f64.max(0.0, (k * x + s * y) / from_nest)
+    c.trail[i].to_f64() * (0.25 + 0.75 * outward) + c.rally[i].to_f64() * 2.0 - c.alarm[i].to_f64() * 2.0
+}
+
+// --- One tick ---
+
+struct Pile {
+    id: str
+    x: f64
+    y: f64
+    amount: f64
+    before: f64
+}
+
+pub fn ant_id(i: u64) -> str { "ant_$i" }
+
+fn show(id: str, opacity: f64) -> game2d.types.Command {
+    .SetVisual { entity_id: .Some(id.clone()), visual: game2d.types.VisualOverride2D { opacity: .Some(opacity) } }
+}
+
+fn place(id: str, x: f64, y: f64) -> game2d.types.Command {
+    .SetPosition { entity_id: .Some(id.clone()), position: game2d.types.Vec2.new(x, y) }
+}
+
+fn heal(id: str, delta: f64) -> game2d.types.Command {
+    .Health { entity_id: .Some(id.clone()), delta }
+}
+
+fn entity_health(e: game2d.types.RuntimeEntity2D) -> f64 {
+    if e.authored.gameplay is .Some(gp) { gp.health } else { 0.0 }
+}
+
+fn free_spot(mut rng: game2d.sim.LcgRng) -> (f64, f64) {
+    for _ in 0u64..24u64 {
+        let x = rng.next_range_f64(-14.5, 14.5)
+        let y = rng.next_range_f64(-7.5, 7.5)
+        if x * x + y * y < 36.0 { continue }
+        let clear = for r in rocks() {
+            if dist_sq(x, y, r.x, r.y) < (r.r + 1.0) * (r.r + 1.0) { break false }
+        } else { true }
+        if clear { return (x, y) }
+    }
+    (13.0, 0.0)
+}
+
+fn bury(mut c: Colony, i: u64, mut cmds: Vec<game2d.types.Command>) {
+    c.mode[i] = RESTING
+    c.timer[i] = 0
+    cmds.push(show(ant_id(i), 0.0))
+    cmds.push(.Score { delta: -1.0 })
+}
+
+fn Colony.advance(
+    mut c: Colony
+    ctx: game2d.sim.BehaviorContext
+    mut rng: game2d.sim.LcgRng
+) -> Vec<game2d.types.Command> {
+    let cmds: Vec<game2d.types.Command> = []
+    if c.phase != .Playing { return cmds }
+    let world = ctx.world
+    let tick = ctx.tick
+    let stones = rocks()
+
+    let store_before = 0.0
+    let spider_hp = 0.0
+    let sx = 0.0
+    let sy = 0.0
+    let cursor_x = 0.0
+    let cursor_y = 0.0
+    let piles: Vec<Pile> = []
+    for e in world.entities {
+        let id = e.authored.id
+        let t = e.authored.transform
+        if id == "nest" { store_before = entity_health(e) }
+        else if id == "spider" { spider_hp = entity_health(e); sx = t.x; sy = t.y }
+        else if id == "cursor" { cursor_x = t.x; cursor_y = t.y }
+        else if id.starts_with("food") {
+            let amount = entity_health(e)
+            piles.push(Pile { id: id.clone(), x: t.x, y: t.y, amount, before: amount })
+        }
+    }
+    let store = store_before
+    let spider_before = spider_hp
+
+    // Player: move the cursor and spend scent power on a rally scent.
+    if ctx.input.move_vec is .Some(mv) {
+        if mv.x != 0.0 || mv.y != 0.0 {
+            cursor_x = std.f64.clamp(cursor_x + std.f64.clamp(mv.x, -1.0, 1.0) * 0.4, -WORLD_W * 0.5, WORLD_W * 0.5)
+            cursor_y = std.f64.clamp(cursor_y + std.f64.clamp(mv.y, -1.0, 1.0) * 0.4, -WORLD_H * 0.5, WORLD_H * 0.5)
+            cmds.push(place("cursor", cursor_x, cursor_y))
+        }
+    }
+    if ctx.input.jump && c.power >= 1.0 {
+        c.power = c.power - 1.0
+        deposit_disc(mut c.rally, cursor_x, cursor_y, 1.1, 260)
+    } else if !ctx.input.jump {
+        c.power = std.f64.min(POWER_MAX, c.power + 0.35)
+    }
+
+    if tick % 4 == 0 {
+        fade(mut c.trail, 992)
+        fade(mut c.rally, 990)
+        fade(mut c.alarm, 982)
+    }
+
+    let spider_alive = spider_hp > 0.0
+    for i in 0u64..ANT_POOL {
+        if c.mode[i] == RESTING { continue }
+        let id = ant_id(i)
+        let .Some(slot) = world.index_by_id.lookup(id) else { continue }
+        let x = world.entities[slot].authored.transform.x
+        let y = world.entities[slot].authored.transform.y
+        let h = c.heading[i]
+        let mode = c.mode[i]
+        c.timer[i] = c.timer[i] + 1
+        let speed = ANT_SPEED
+
+        if mode == FORAGING {
+            let here = cell_index(x, y)
+            let rallied = if here is .Some(k) { c.rally[k] > 120 } else { false }
+            let threat = if spider_alive { dist_sq(x, y, sx, sy) } else { 1000000.0 }
+            let target: Option<u64> = .None
+            let best = SMELL_RANGE * SMELL_RANGE
+            for p in 0u64..piles.len() {
+                if piles[p].amount < 1.0 { continue }
+                let d = dist_sq(x, y, piles[p].x, piles[p].y)
+                if d < best { best = d; target = .Some(p) }
+            }
+            if threat < 6.0 && rallied {
+                // A rallied ant attacks. Many small bites beat the spider.
+                h = turn_toward(h, std.f64.atan2(sy - y, sx - x), 0.5)
+                if threat < 0.8 { spider_hp = spider_hp - 0.12; speed = 0.0 }
+            } else if threat < 3.0 {
+                h = turn_toward(h, std.f64.atan2(y - sy, x - sx), 0.3)
+                speed = ANT_SPEED * 1.15
+            } else if target is .Some(p) {
+                h = turn_toward(h, std.f64.atan2(piles[p].y - y, piles[p].x - x), 0.35)
+                if best < 0.3 {
+                    piles[p].amount = piles[p].amount - 1.0
+                    c.mode[i] = CARRYING
+                    c.timer[i] = 0
+                    h = wrap_angle(h + PI)
+                }
+            } else {
+                let mid = scent_at(c, x, y, h)
+                let left = scent_at(c, x, y, h + SENSE_ANGLE)
+                let right = scent_at(c, x, y, h - SENSE_ANGLE)
+                let wander = rng.next_range_f64(-0.16, 0.16)
+                let held = if here is .Some(k) { c.rally[k].to_f64() * 2.0 } else { 0.0 }
+                if rallied && std.f64.max(mid, std.f64.max(left, right)) < held * 0.6 {
+                    // Feelers point forward. Turn back at the edge to stay with the rally.
+                    h = h + (if i % 2 == 0 { 0.5 } else { -0.5 })
+                } else if left > mid + 8.0 && left >= right { h = h + 0.22 + wander * 0.5 }
+                else if right > mid + 8.0 { h = h - 0.22 + wander * 0.5 }
+                else { h = h + wander }
+            }
+            if c.mode[i] == FORAGING && c.timer[i] > FORAGE_TICKS { c.mode[i] = HOMING; c.timer[i] = 0 }
+        } else {
+            h = turn_toward(h, std.f64.atan2(-y, -x), 0.12) + rng.next_range_f64(-0.08, 0.08)
+            if mode == CARRYING {
+                speed = ANT_SPEED * 0.85
+                // Fresh finds smell strongest, so short routes win.
+                deposit(mut c.trail, x, y, std.num.max(4, 70 - c.timer[i] / 12))
+            }
+            if x * x + y * y < NEST_RANGE * NEST_RANGE {
+                if mode == CARRYING { store = store + 1.0; c.delivered = c.delivered + 1 }
+                c.mode[i] = FORAGING
+                c.timer[i] = 0
+                h = wrap_angle(h + PI)
+            }
+        }
+
+        let (sn, cs) = std.f64.sin_cos(h)
+        let nx = x + cs * speed
+        let ny = y + sn * speed
+        for r in stones {
+            let d2 = dist_sq(nx, ny, r.x, r.y)
+            if d2 < r.r * r.r {
+                // Slide around the stone on the side the ant already faces.
+                let d = std.f64.sqrt(d2) + 0.0001
+                let ox = (nx - r.x) / d
+                let oy = (ny - r.y) / d
+                nx = r.x + ox * r.r
+                ny = r.y + oy * r.r
+                let side = if cs * -oy + sn * ox >= 0.0 { 1.0 } else { -1.0 }
+                h = std.f64.atan2(ox * side, -oy * side)
+                nx = nx + -oy * side * speed
+                ny = ny + ox * side * speed
+            }
+        }
+        let ex = WORLD_W * 0.5 - 0.3
+        let ey = WORLD_H * 0.5 - 0.3
+        if nx < -ex || nx > ex || ny < -ey || ny > ey {
+            nx = std.f64.clamp(nx, -ex, ex)
+            ny = std.f64.clamp(ny, -ey, ey)
+            h = wrap_angle(std.f64.atan2(-ny, -nx) + rng.next_range_f64(-0.9, 0.9))
+        }
+        c.heading[i] = wrap_angle(h)
+        cmds.push(place(id, nx, ny))
+        if (tick + i) % 4 == 0 || c.mode[i] != mode {
+            let step = (tick / 4 + i) % 2
+            cmds.push(.SetVisual { entity_id: .Some(id), visual: game2d.types.VisualOverride2D {
+                rotation: .Some(c.heading[i])
+                frame: .Some(ant_frame(c.mode[i] == CARRYING, step == 1))
+            } })
+        }
+    }
+
+    // Spider: hunt the nearest ant in sight, keep away from the nest, eat, rest.
+    c.spider_wait = std.num.max(0, c.spider_wait - 1)
+    if spider_alive && spider_hp <= 0.0 {
+        spider_hp = 0.0
+        c.spider_wait = SPIDER_REST_TICKS
+        c.spiders_killed = c.spiders_killed + 1
+        cmds.push(show("spider", 0.0))
+        for p in 0u64..piles.len() {
+            if piles[p].amount < 1.0 {
+                piles[p].x = sx
+                piles[p].y = sy
+                piles[p].amount = SPIDER_FOOD
+                cmds.push(place(piles[p].id, sx, sy))
+                break
+            }
+        }
+    } else if spider_alive {
+        let prey: Option<u64> = .None
+        let best = 30.0
+        for i in 0u64..ANT_POOL {
+            if c.mode[i] == RESTING { continue }
+            let .Some(slot) = world.index_by_id.lookup(ant_id(i)) else { continue }
+            let t = world.entities[slot].authored.transform
+            if t.x * t.x + t.y * t.y < 12.0 { continue }
+            let d = dist_sq(t.x, t.y, sx, sy)
+            if d < best { best = d; prey = .Some(i) }
+        }
+        let pace = SPIDER_SPEED
+        if prey is .Some(i) {
+            let .Some(slot) = world.index_by_id.lookup(ant_id(i)) else { return cmds }
+            let t = world.entities[slot].authored.transform
+            c.spider_heading = turn_toward(c.spider_heading, std.f64.atan2(t.y - sy, t.x - sx), 0.08)
+            if best < 0.4 {
+                pace = 0.0
+                if c.spider_wait == 0 {
+                    c.spider_wait = SPIDER_MEAL_TICKS
+                    c.eaten = c.eaten + 1
+                    deposit_disc(mut c.alarm, t.x, t.y, 1.5, 700)
+                    bury(mut c, i, mut cmds)
+                }
+            }
+        } else {
+            c.spider_heading = c.spider_heading + rng.next_range_f64(-0.12, 0.12)
+        }
+        let (sn, cs) = std.f64.sin_cos(c.spider_heading)
+        let nx = std.f64.clamp(sx + cs * pace, -15.0, 15.0)
+        let ny = std.f64.clamp(sy + sn * pace, -8.0, 8.0)
+        let from_nest = std.f64.sqrt(nx * nx + ny * ny)
+        if from_nest < 3.5 {
+            nx = nx * 3.5 / (from_nest + 0.001)
+            ny = ny * 3.5 / (from_nest + 0.001)
+        }
+        if (nx <= -15.0 || nx >= 15.0 || ny <= -8.0 || ny >= 8.0) && prey is .None {
+            c.spider_heading = std.f64.atan2(-ny, -nx)
+        }
+        cmds.push(place("spider", nx, ny))
+        if tick % 4 == 0 {
+            cmds.push(.SetVisual { entity_id: .Some("spider"), visual: game2d.types.VisualOverride2D {
+                rotation: .Some(c.spider_heading)
+                frame: .Some(spider_frame((tick / 8) % 2 == 1))
+            } })
+        }
+    } else if c.spider_wait == 0 {
+        let (nx, ny) = free_spot(mut rng)
+        spider_hp = 40.0 + 25.0 * c.spiders_killed.to_f64()
+        c.spider_heading = std.f64.atan2(-ny, -nx)
+        cmds.push(place("spider", nx, ny))
+        cmds.push(show("spider", 1.0))
+    }
+
+    // Food: grow a new pile in an empty slot.
+    if tick % FOOD_TICKS == 0 && tick > 0 {
+        let active: u64 = 0
+        let empty: Option<u64> = .None
+        for p in 0u64..piles.len() {
+            if piles[p].amount >= 1.0 { active = active + 1 }
+            else if empty is .None { empty = .Some(p) }
+        }
+        if active < FOOD_ACTIVE_MAX {
+            if empty is .Some(p) {
+                let (nx, ny) = free_spot(mut rng)
+                piles[p].amount = std.f64.floor(rng.next_range_f64(40.0, 75.0))
+                cmds.push(place(piles[p].id, nx, ny))
+            }
+        }
+    }
+    for pile in piles {
+        if pile.amount == pile.before { continue }
+        cmds.push(heal(pile.id, pile.amount - pile.before))
+        let size = 0.45 + std.f64.min(pile.amount, 80.0) / 100.0
+        cmds.push(.SetVisual { entity_id: .Some(pile.id.clone()), visual: game2d.types.VisualOverride2D {
+            opacity: .Some(if pile.amount >= 1.0 { 1.0 } else { 0.0 })
+            scale_x: .Some(size)
+            scale_y: .Some(size)
+        } })
+    }
+
+    // Nest: feed everyone, then hatch from the surplus.
+    let alive = c.alive()
+    if tick % 60 == 0 {
+        c.hunger = c.hunger + alive.to_f64() * UPKEEP_PER_ANT
+        let meal = std.f64.floor(c.hunger)
+        c.hunger = c.hunger - meal
+        store = std.f64.max(0.0, store - meal)
+    }
+    c.hatch_wait = std.num.max(0, c.hatch_wait - 1)
+    if c.hatch_wait == 0 && store <= 0.0 && alive > 0 {
+        let hungry = for i in 0u64..ANT_POOL { if c.mode[i] != RESTING { break i } } else { 0u64 }
+        bury(mut c, hungry, mut cmds)
+        c.starved = c.starved + 1
+        c.hatch_wait = HATCH_TICKS * 2
+    } else if c.hatch_wait == 0 && store >= HATCH_COST + HATCH_RESERVE && alive < ANT_POOL {
+        let egg = for i in 0u64..ANT_POOL { if c.mode[i] == RESTING { break i } } else { 0u64 }
+        store = store - HATCH_COST
+        c.hatch_wait = HATCH_TICKS
+        c.mode[egg] = FORAGING
+        c.timer[egg] = 0
+        c.heading[egg] = rng.next_range_f64(-PI, PI)
+        cmds.push(place(ant_id(egg), 0.0, 0.0))
+        cmds.push(show(ant_id(egg), 1.0))
+        cmds.push(.Score { delta: 1.0 })
+    }
+    if store != store_before { cmds.push(heal("nest", store - store_before)) }
+    if spider_hp != spider_before { cmds.push(heal("spider", spider_hp - spider_before)) }
+
+    if tick % 6 == 0 { cmds.push(.SetTiles { entity_id: .Some("scent"), tiles: c.scent_tiles() }) }
+
+    let now = c.alive()
+    if now >= ANT_POOL { c.phase = .Won }
+    else if now == 0 || tick >= SEASON_TICKS { c.phase = .Lost }
+    cmds
+}
+
+// Draw the strongest scent of each cell. Equal neighbors in a row share one tile.
+fn Colony.scent_tiles(c: Colony) -> Vec<game2d.types.Tile2D> {
+    let tiles: Vec<game2d.types.Tile2D> = []
+    for row in 0..ROWS {
+        let run: i64 = 0
+        let key: i64 = 0
+        for col in 0..=COLS {
+            let next: i64 = 0
+            if col < COLS {
+                let i = (row * COLS + col).to_u64()
+                let trail = c.trail[i]
+                let rally = c.rally[i]
+                let alarm = c.alarm[i]
+                let kind: i64 = if alarm > rally && alarm > trail { 3 } else if rally > trail { 2 } else { 1 }
+                let level = std.num.min(8, std.num.max(trail, std.num.max(rally, alarm)) / 60)
+                if level > 0 { next = kind * 16 + level }
+            }
+            if next == key { run = run + 1; continue }
+            if key > 0 {
+                let width = run.to_f64() * CELL
+                let color = match key / 16 {
+                    1 => game2d.types.Color.rgb(0.42, 0.92, 0.70)
+                    2 => game2d.types.Color.rgb(1.0, 0.80, 0.28)
+                    _ => game2d.types.Color.rgb(1.0, 0.28, 0.30)
+                }
+                color.a = (key % 16).to_f64() * 0.05
+                tiles.push(game2d.types.Tile2D {
+                    x: col.to_f64() * CELL - WORLD_W * 0.5 - width * 0.5
+                    y: (row.to_f64() + 0.5) * CELL - WORLD_H * 0.5
+                    width
+                    height: CELL
+                    tint: .Some(color)
+                })
+            }
+            key = next
+            run = 1
+        }
+    }
+    tiles
+}
+
+pub layer ColonyBehaviors: game2d.sim.BehaviorHost {
+    fn hooks(behavior_id: str) -> game2d.sim.BehaviorHooks {
+        let h = game2d.sim.BehaviorHooks.none()
+        if behavior_id == "colony" { h.on_start = true; h.on_fixed_update = true }
+        h
+    }
+    fn on_start(_ctx: game2d.sim.BehaviorContext, _state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        let cmds: Vec<game2d.types.Command> = [.Score { delta: START_ANTS.to_f64() }]
+        for i in 0u64..START_ANTS { cmds.push(show(ant_id(i), 1.0)) }
+        game2d.sim.BehaviorOutput.with_commands(Colony.fresh().encode(), move cmds)
+    }
+    fn on_fixed_update(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        let c = Colony.decode(state)
+        let rng = game2d.sim.LcgRng.new(ctx.rng)
+        let cmds = c.advance(ctx, mut rng)
+        game2d.sim.BehaviorOutput.with_rng(c.encode(), move cmds, rng.state)
+    }
+    fn on_scene_enter(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_contact(_ctx: game2d.sim.BehaviorContext, _contact: game2d.types.ContactEvent, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_event(_ctx: game2d.sim.BehaviorContext, _event: game2d.types.GameEvent, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_timer(_ctx: game2d.sim.BehaviorContext, _name: str, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_late_update(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_destroy(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+}

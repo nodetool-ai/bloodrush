@@ -1,0 +1,169 @@
+namespace game2d.ants
+
+// Code-defined art. Every sprite faces +X, so a heading is also a rotation.
+
+const ANT_W: i64 = 14
+const ANT_H: i64 = 8
+const SPIDER_SIZE: i64 = 24
+
+fn rgb(r: f64, g: f64, b: f64) -> game2d.types.Color { game2d.types.Color.rgb(r, g, b) }
+
+// Frames sit side by side with one pixel between them.
+fn sheet_frame(index: i64, width: i64, height: i64) -> game2d.types.SpriteFrame {
+    game2d.types.SpriteFrame { x: index * (width + 1), y: 0, width, height }
+}
+
+priv fn ant_frame(carrying: bool, step: bool) -> game2d.types.SpriteFrame {
+    sheet_frame((if carrying { 2 } else { 0 }) + (if step { 1 } else { 0 }), ANT_W, ANT_H)
+}
+
+fn spider_frame(step: bool) -> game2d.types.SpriteFrame {
+    sheet_frame(if step { 1 } else { 0 }, SPIDER_SIZE, SPIDER_SIZE)
+}
+
+priv fn ant_canvas(carrying: bool, step: bool) -> game2d.render2d.Canvas {
+    let pal = game2d.render2d.Palette.new()
+        .with('B', rgb(0.42, 0.13, 0.07))
+        .with('H', rgb(0.78, 0.36, 0.20))
+        .with('T', rgb(0.55, 0.19, 0.09))
+        .with('l', rgb(0.20, 0.07, 0.05))
+        .with('C', rgb(0.98, 0.84, 0.36))
+        .with('c', rgb(0.80, 0.56, 0.18))
+    let rows: Vec<str> = if step {
+        [
+            "....l..l..l..."
+            ".....l.l.l..l."
+            ".BBB..lll.Tl.."
+            "BHHBBTTTTTTT.."
+            "BBBBBTTTTTTT.."
+            ".BBB..lll.Tl.."
+            "....l..l.l..l."
+            "...l...l..l..."
+        ]
+    } else {
+        [
+            "...l...l.l...."
+            "....l..l.l..l."
+            ".BBB..lll.Tl.."
+            "BHHBBTTTTTTT.."
+            "BBBBBTTTTTTT.."
+            ".BBB..lll.Tl.."
+            ".....l.l.l..l."
+            "....l..l..l..."
+        ]
+    }
+    let c = game2d.render2d.Canvas.from_pattern(rows, pal)
+    if carrying { c.blit_pattern(11, 2, [".CC", "CCc", "CCc", ".cc"], pal) }
+    c
+}
+
+fn spider_canvas(step: bool) -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.new(24, 24)
+    let leg = rgb(0.13, 0.10, 0.17)
+    let shift: i64 = if step { 1 } else { -1 }
+    for i in 0i64..4i64 {
+        let base = 9 + i * 2
+        let knee = 5 + i * 4 + (if i % 2 == 0 { shift } else { -shift })
+        for side in [-1i64, 1i64] {
+            c.draw_line(base, 12 + side * 2, knee, 12 + side * 7, leg)
+            c.draw_line(knee, 12 + side * 7, knee + (if i < 2 { -2 } else { 2 }), 12 + side * 11, leg)
+        }
+    }
+    c.fill_ellipse(7.5, 12.0, 6.0, 5.0, rgb(0.20, 0.15, 0.27))
+    c.fill_ellipse(6.5, 11.0, 3.5, 2.5, rgb(0.34, 0.25, 0.44))
+    c.fill_circle(14.5, 12.0, 3.6, rgb(0.26, 0.19, 0.33))
+    c.fill_rect(17, 10, 1, 1, rgb(1.0, 0.35, 0.30))
+    c.fill_rect(17, 13, 1, 1, rgb(1.0, 0.35, 0.30))
+    c
+}
+
+fn nest_canvas() -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.new(40, 40)
+    c.fill_circle(20.0, 20.0, 19.0, rgb(0.34, 0.23, 0.15))
+    c.fill_circle(19.5, 19.0, 16.0, rgb(0.46, 0.32, 0.20))
+    c.fill_circle(19.0, 18.0, 12.0, rgb(0.58, 0.42, 0.27))
+    for i in 0i64..26i64 {
+        let (s, k) = std.f64.sin_cos(i.to_f64() * 2.4)
+        let r = 9.0 + (i % 5).to_f64() * 2.0
+        c.fill_rect((20.0 + k * r).to_i64(), (20.0 + s * r).to_i64(), 2, 1, rgb(0.70, 0.54, 0.36))
+    }
+    c.fill_circle(20.0, 20.0, 7.0, rgb(0.26, 0.17, 0.11))
+    c.fill_circle(20.0, 20.5, 5.0, rgb(0.10, 0.06, 0.05))
+    c
+}
+
+fn food_canvas() -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.new(22, 22)
+    c.fill_ellipse(11.0, 13.5, 10.0, 7.5, rgb(0.13, 0.12, 0.08))
+    let spots: Vec<(f64, f64)> = [(6.0, 12.0), (15.5, 12.0), (10.5, 15.0), (8.0, 8.0), (14.0, 7.5), (11.0, 11.0)]
+    for spot in spots {
+        let (x, y) = spot
+        c.fill_circle(x, y, 4.0, rgb(0.66, 0.16, 0.24))
+        c.fill_circle(x - 0.5, y - 0.5, 3.0, rgb(0.90, 0.29, 0.34))
+        c.fill_rect(x.to_i64() - 1, y.to_i64() - 2, 1, 1, rgb(1.0, 0.80, 0.74))
+    }
+    c.fill_ellipse(11.5, 3.5, 3.5, 1.5, rgb(0.38, 0.66, 0.30))
+    c
+}
+
+fn rock_canvas() -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.new(28, 28)
+    c.fill_circle(14.0, 14.0, 13.5, rgb(0.24, 0.26, 0.28))
+    c.fill_ellipse(13.5, 12.5, 12.0, 11.0, rgb(0.40, 0.43, 0.45))
+    c.fill_ellipse(12.0, 10.0, 8.5, 6.5, rgb(0.54, 0.57, 0.57))
+    c.fill_ellipse(10.5, 8.0, 4.0, 2.2, rgb(0.68, 0.71, 0.68))
+    c.draw_line(16, 15, 21, 20, rgb(0.28, 0.30, 0.32))
+    c.fill_ellipse(20.0, 9.0, 3.0, 2.0, rgb(0.37, 0.52, 0.29))
+    c
+}
+
+fn cursor_canvas() -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.new(16, 16)
+    c.fill_ring(8.0, 8.0, 8.0, 6.6, rgb(1.0, 0.86, 0.45))
+    c.fill_rect(7, 7, 2, 2, rgb(1.0, 0.95, 0.75))
+    c
+}
+
+fn ground_canvas() -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.filled(128, 72, rgb(0.215, 0.250, 0.150))
+    let rng = game2d.sim.LcgRng.new(77u32)
+    let tones: Vec<game2d.types.Color> = [rgb(0.235, 0.275, 0.160), rgb(0.200, 0.230, 0.140), rgb(0.265, 0.265, 0.165)]
+    for i in 0u64..42u64 {
+        let x = rng.next_range_f64(0.0, 128.0)
+        let y = rng.next_range_f64(0.0, 72.0)
+        c.fill_ellipse(x, y, rng.next_range_f64(5.0, 16.0), rng.next_range_f64(3.0, 9.0), tones[i % 3])
+    }
+    // Worn soil around the nest.
+    c.fill_ellipse(64.0, 36.0, 15.0, 13.0, rgb(0.290, 0.250, 0.165))
+    c.fill_ellipse(64.0, 36.0, 11.0, 9.5, rgb(0.340, 0.280, 0.185))
+    let blade = rgb(0.330, 0.430, 0.215)
+    for _ in 0u64..130u64 {
+        let x = rng.next_range_f64(0.0, 126.0).to_i64()
+        let y = rng.next_range_f64(2.0, 70.0).to_i64()
+        if (x - 64) * (x - 64) + (y - 36) * (y - 36) < 230 { continue }
+        c.fill_rect(x, y, 1, 2, blade)
+        c.fill_rect(x + 1, y - 1, 1, 2, blade)
+    }
+    for i in 0u64..26u64 {
+        let x = rng.next_range_f64(0.0, 126.0).to_i64()
+        let y = rng.next_range_f64(1.0, 70.0).to_i64()
+        c.fill_rect(x, y, 1, 1, if i % 2 == 0 { rgb(0.88, 0.82, 0.60) } else { rgb(0.62, 0.52, 0.78) })
+    }
+    c
+}
+
+pub fn build_textures() -> Map<str, game2d.render2d.RgbaImage> {
+    let bank = game2d.render2d.SpriteBank.new()
+    let ants = game2d.render2d.SpriteSheetBuilder.with_padding(1)
+    for i in 0u64..4u64 { let _ = ants.add_frame("ant_$i", ant_canvas(i >= 2, i % 2 == 1)) }
+    let spiders = game2d.render2d.SpriteSheetBuilder.with_padding(1)
+    for i in 0u64..2u64 { let _ = spiders.add_frame("spider_$i", spider_canvas(i == 1)) }
+    bank.register_sheet("ant", ants)
+    bank.register_sheet("spider", spiders)
+    bank.register_canvas("nest", nest_canvas())
+    bank.register_canvas("food", food_canvas())
+    bank.register_canvas("rock", rock_canvas())
+    bank.register_canvas("cursor", cursor_canvas())
+    bank.register_canvas("ground", ground_canvas())
+    game2d.render2d.SpriteBank.into_map(move bank)
+}

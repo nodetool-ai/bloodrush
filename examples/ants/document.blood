@@ -1,0 +1,84 @@
+namespace game2d.ants
+
+fn thing(id: str, asset: str, x: f64, y: f64, w: f64, h: f64, layer: i64) -> game2d.types.Entity2D {
+    game2d.types.Entity2D {
+        id: id.clone()
+        name: id.clone()
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        sprite: .Some(game2d.types.Sprite2D { asset_id: asset.clone(), width: w, height: h, layer })
+    }
+}
+
+fn with_health(move e: game2d.types.Entity2D, health: f64) -> game2d.types.Entity2D {
+    e.gameplay = .Some(game2d.types.Gameplay { health })
+    e
+}
+
+fn with_opacity(move e: game2d.types.Entity2D, opacity: f64) -> game2d.types.Entity2D {
+    if e.sprite is .Some(sp) {
+        let next = sp.clone()
+        next.opacity = opacity
+        e.sprite = .Some(move next)
+    }
+    e
+}
+
+/// A food pile. The colony treats every entity whose ID starts with "food" as food.
+fn make_food(id: str, x: f64, y: f64, amount: f64) -> game2d.types.Entity2D {
+    with_opacity(with_health(thing(id, "food", x, y, 1.9, 1.9, 2), amount), if amount > 0.0 { 1.0 } else { 0.0 })
+}
+
+/// All ants exist in the document. A live reload therefore keeps every one of them.
+pub fn build_document() -> game2d.document.Document2D {
+    let nest = with_health(thing("nest", "nest", 0.0, 0.0, 3.2, 3.2, 1), 20.0)
+    nest.behaviors = [game2d.types.BehaviorBinding { id: "colony", behavior_id: "colony", max_commands: 1024u32 }]
+    nest.light2d = .Some(game2d.types.EntityLight2D { radius: 6.0, falloff: 1.4, color: rgb(1.0, 0.80, 0.52), intensity: 0.40 })
+    let entities: Vec<game2d.types.Entity2D> = [
+        move nest
+        game2d.types.Entity2D { id: "scent", name: "scent", tilemap: .Some(game2d.types.Tilemap2D { layer: 0, solid: false }) }
+        make_food("food_0", 6.5, 3.0, 45.0)
+        make_food("food_1", -9.0, -1.5, 60.0)
+        make_food("food_2", -4.0, 7.0, 0.0)
+        make_food("food_3", 12.0, -6.0, 0.0)
+        make_food("food_4", 0.0, -7.0, 0.0)
+        make_food("food_5", 13.0, 0.0, 0.0)
+        with_opacity(with_health(thing("spider", "spider", 13.0, 6.0, 2.3, 2.3, 5), 0.0), 0.0)
+        thing("cursor", "cursor", 3.0, 0.0, 1.5, 1.5, 7)
+    ]
+    let ri: u64 = 0
+    for r in rocks() {
+        entities.push(thing("rock_$ri", "rock", r.x, r.y, r.r * 2.1, r.r * 2.1, 3))
+        ri = ri + 1
+    }
+    for i in 0u64..ANT_POOL {
+        let ant = with_opacity(thing(ant_id(i), "ant", 0.0, 0.0, 0.84, 0.48, 4), 0.0)
+        if ant.sprite is .Some(sp) {
+            let next = sp.clone()
+            next.frame = .Some(ant_frame(false, false))
+            ant.sprite = .Some(move next)
+        }
+        entities.push(move ant)
+    }
+    let assets: Vec<game2d.types.Asset2D> = []
+    for id in ["ant", "spider", "nest", "food", "rock", "cursor", "ground"] {
+        assets.push(game2d.types.Asset2D { id: id.clone(), kind: .Image, path: "procedural/$id" })
+    }
+    game2d.document.Document2D {
+        id: "formica"
+        title: "Formica"
+        initial_scene_id: "meadow"
+        gravity: game2d.types.Vec2.zero()
+        health_entity_id: .Some("nest")
+        assets: move assets
+        camera2d: .Some(game2d.types.Camera2D { width: WORLD_W, height: WORLD_H })
+        lighting: .Some(game2d.types.SceneLighting2D {
+            ambient: game2d.types.AmbientLight2D { color: rgb(0.94, 0.97, 1.0), intensity: 0.92 }
+        })
+        backgrounds: [game2d.types.Background2D { id: "ground", asset_id: "ground", width: WORLD_W, height: WORLD_H }]
+        hud: [
+            .Text { id: "ants", bounds: game2d.types.HudBounds { x: 0.02, y: 0.02, width: 0.3, height: 0.05 }, text: "ANTS {score}", color: rgb(1.0, 0.90, 0.62) }
+            .Text { id: "food", bounds: game2d.types.HudBounds { x: 0.02, y: 0.08, width: 0.3, height: 0.05 }, text: "FOOD {health}", color: rgb(1.0, 0.62, 0.60) }
+        ]
+        scenes: [game2d.document.Scene2D { id: "meadow", name: "Meadow", entities: move entities }]
+    }
+}

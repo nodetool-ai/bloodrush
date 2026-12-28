@@ -4,7 +4,7 @@ namespace game2d.cli
 // mistaken for acknowledgements of a different edit.
 priv fn live_client(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     if args.len() < 3 {
-        std.sys.Stdio.eprintln("Usage: cli live DIR status | checkpoint NAME [TICKS] | reload | replay NAME | compare NAME | inspect [id] | pause | resume | step N | input N AXIS [jump] | rewind N | teleport/velocity/impulse ID X Y | health ID DELTA | spawn ID X Y | despawn ID | capture | quit")
+        std.sys.Stdio.eprintln("Usage: cli live DIR status | checkpoint NAME [TICKS] | reload | replay NAME | compare NAME | inspect [id] | pause | resume | step N | input N X[,Y] [jump] | rewind N | teleport/velocity/impulse ID X Y | health ID DELTA | spawn ID X Y | despawn ID | capture | quit")
         return 1u8
     }
     if args[2] == "reload" || args[2] == "compare" || args[2] == "checkpoint" || args[2] == "replay" {

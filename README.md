@@ -22,6 +22,7 @@ Dependencies flow strictly downward across workspace packages (`workspace.blood`
 | `game2d.cli` | `src/cli/` | Standalone CLI (`check`, `replay`, `run`) |
 | `game2d.demo` | `examples/demo/` | Standalone playable 2D platformer demo (**Ember Leap**) authored with typed Blood behaviors and zero external assets |
 | `game2d.chrono_dash` | `examples/chrono_dash/` | 3-room precision 2D dash platformer (**Chrono Dash**) with 8-way air dash, crumbling stones, wall-jumps, real-time `RewindBuffer` time-rewind, deterministic `GhostPlayback`, and native GPU windowing |
+| `game2d.ants` | `examples/ants/` | Ant colony game (**Formica**) with scent trails, a rally scent, a spider and a four-minute season, built on `game2d.live` |
 | `game2d.tests` | `tests/` | Integration tests, coupling guards, `verify.property` tests, and `verify.Spec` model checks covering all 6 core engine invariants |
 
 ## Prerequisites & Commands
@@ -40,6 +41,7 @@ blood lint
 mkdir -p build
 blood build game2d.cli.main -o build/cli
 blood build game2d.demo.main -o build/demo
+blood build game2d.ants.main -o build/ants
 blood build game2d.chrono_dash.main -o build/chrono_dash
 ```
 
@@ -103,7 +105,7 @@ frame to `build/play/frame.ppm`, excluding Metal post-processing.
 |---|---|
 | `inspect` or `inspect ID` | Read a session snapshot or one runtime entity at the current tick |
 | `resume`, `pause` | Start or stop automatic ticks |
-| `step N`, `input N AXIS [jump]` | Advance with neutral input or horizontal input from -1 to 1, optionally jumping on the first tick |
+| `step N`, `input N X[,Y] [jump]` | Advance with neutral input or directional input from -1 to 1 per axis, optionally jumping on the first tick |
 | `teleport ID X Y`, `velocity ID X Y`, `impulse ID X Y` | Set position, set velocity or apply an impulse in world units |
 | `health ID DELTA` | Add a signed amount to health |
 | `spawn ID X Y`, `despawn ID` | Create an ember with a fresh ID or remove an entity |
@@ -141,7 +143,7 @@ build/cli live build/jump quit
   It includes the starting snapshot, recorded inputs and debug edits, and reference
   states from exact replay. Omitting N selects the retained history. Use short
   isolated scenarios to keep recordings small. A checkpoint overwrites the same name.
-- `reload` builds an Ember Leap executable in a fresh subdirectory, starts it paused,
+- `reload` builds the game named in `host.json` in a fresh subdirectory, starts it paused,
   pauses the original for transfer, migrates the current state and checks the tick.
   The CLI switches to the candidate before asking the original to quit. A failed
   build leaves the original running. A migration failure discards the candidate
@@ -160,12 +162,13 @@ build/cli live build/jump quit
   Both commands leave the live simulation alone. Identical documents use exact
   restoration for replay. Changed documents use migration.
 - `python3 scripts/live.py build/jump watch` optionally rebuilds when Blood files
-  under `src/` or `examples/demo/`, the workspace or lock file change. Stop with
+  under `src/` or the game folder, the workspace or lock file change. Stop with
   Ctrl-C. Serialize edits and CLI requests during handoff. Old builds stay under the
   session directory for debugging. Remove the directory after quitting if unneeded.
 
-`game2d.live` provides the command loop, history and checkpoint logic. Ember Leap
-supplies the host and spawn factory. `Session.migrate` matches IDs against the new
+`game2d.live` provides the command loop, history and checkpoint logic. Each game
+supplies its host and spawn factory. The last two `host.json` fields name the entry
+point and the source folder. `Session.migrate` matches IDs against the new
 scene, keeps compatible positions, velocities, health, timers, behavior
 state and visual overrides, and rebuilds physics with fresh gravity and colliders. Changed parent or body type
 resets the entity. Unmatched live IDs including runtime-only spawns are dropped.
@@ -204,6 +207,31 @@ float3 customShader(float3 color, float2 uv, float time, Image scene) {
 `color` includes the built-in effects. `uv` runs from (0,0) at top left to (1,1) at bottom right. `time` is the simulation tick divided by 60. `readScene` samples the original world texture with linear filtering and clamped edges. Output is RGB in the 0–1 range.
 
 To use the backend from another game, add a dependency on `game2d.metal` with `allow_ffi: true`, provide `game2d.metal.Metal` from your entry point, and open one renderer on the main thread. Call `present` with a matching viewport each frame and defer `Metal.close()`. The demo adapter illustrates the event loop. Run `sh tests/metal.sh` after building to exercise GPU capture and shader diagnostics on macOS.
+
+## Formica (`game2d.ants`)
+
+**Formica** is an ant colony game. Start with 20 ants and grow to 100 before winter
+arrives after four minutes. Ants search, carry food home and lay trails that others
+follow. Each hatch costs food, and every ant eats. A spider hunts ants away from the nest.
+
+```sh
+./build/ants                                     # Native window
+./build/ants --headless --guide --seed 3         # A simple bot plays one season
+./build/ants --headless --ticks 3000 --ppm build/ants.ppm
+./build/ants --headless --live build/colony      # Control with build/cli live build/colony
+```
+
+Move the mouse to aim and hold the button to paint a rally scent. The keys are WASD or
+the arrows to aim, `Space` to paint, `P` to pause, `R` to restart and `Esc` to quit.
+Rallied ants follow the scent and stay with it. They attack a spider near the scent, and
+a dead spider becomes food. Painting spends power, which recovers when you stop.
+
+The [colony behavior](examples/ants/colony.blood) steers a fixed pool of ant entities.
+Food amounts, spider health and the food store are entity health, so live `inspect`,
+`teleport` and `health` act on the real game, and a live `spawn` adds a food pile when its
+ID starts with `food`. Every ant is authored, so `reload` keeps all of them. Scents use
+`Command.SetTiles`, which replaces the tiles of a non-solid tilemap at runtime.
+Run `python3 tests/ants_live.py` after building `ants` and `cli`.
 
 ## Chrono Dash (`game2d.chrono_dash`)
 

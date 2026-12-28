@@ -10,6 +10,7 @@ priv enum StagedEntityMutation {
     PlayAnimation { entity: game2d.ecs.EntityId, clip: str, tick: u64 }
     SetVisual { entity: game2d.ecs.EntityId, patch: game2d.types.VisualOverride2D }
     Health { entity: game2d.ecs.EntityId, delta: f64 }
+    SetTiles { entity: game2d.ecs.EntityId, tiles: Vec<game2d.types.Tile2D> }
 }
 
 priv struct InternalCheckpoint {
@@ -229,6 +230,41 @@ priv fn sorted_bindings(bindings: [game2d.types.BehaviorBinding]) -> Vec<game2d.
     out
 }
 
+/// Resolve a `SetTiles` target. Solid tiles own physics obstacles, so only
+/// display tilemaps can change at runtime.
+priv fn check_set_tiles(
+    reg: game2d.ecs.SceneRegistry,
+    tid: str,
+    tiles: Vec<game2d.types.Tile2D>,
+) -> game2d.ecs.EntityId fails { game2d.types.GameError } {
+    let path = "command.set_tiles"
+    let .Some(target) = reg.find_by_id(tid) else {
+        fail game2d.types.GameError.command("Unknown tilemap entity: $tid", .Some(path))
+    }
+    let .Some(tm) = reg.tilemaps.get_view(target) else {
+        fail game2d.types.GameError.command("Entity has no tilemap: $tid", .Some(path))
+    }
+    if tm.solid { fail game2d.types.GameError.command("Solid tilemaps cannot change at runtime: $tid", .Some(path)) }
+    if tiles.len() > MAX_RUNTIME_TILES {
+        fail game2d.types.GameError.resource_limit("Runtime tile limit exceeded")
+    }
+    for t in tiles {
+        validate_vec2(game2d.types.Vec2.new(t.x, t.y), path)?
+        validate_vec2(game2d.types.Vec2.new(t.width, t.height), path)?
+        if t.width <= 0.0 || t.height <= 0.0 { fail game2d.types.GameError.command("Tile size must be positive", .Some(path)) }
+        if t.solid is .Some(solid) && solid { fail game2d.types.GameError.command("Runtime tiles cannot be solid", .Some(path)) }
+    }
+    target
+}
+
+priv fn replace_tiles(mut reg: game2d.ecs.SceneRegistry, entity: game2d.ecs.EntityId, tiles: Vec<game2d.types.Tile2D>) {
+    if reg.tilemaps.get_cloned(entity) is .Some(old) {
+        let next = old
+        next.tiles = tiles.clone()
+        reg.tilemaps.insert(entity, move next)
+    }
+}
+
 priv fn apply_health_delta(
     mut reg: game2d.ecs.SceneRegistry,
     entity: game2d.ecs.EntityId,
@@ -327,6 +363,12 @@ pub fn Session.inspect(s: Session) -> SessionInspection {
         irrecoverable: s.irrecoverable
         rng_state: s.rng
     }
+}
+
+/// Current state of one behavior, without the cost of a full snapshot.
+pub fn Session.behavior_state(s: Session, entity_id: str, binding_id: str) -> Option<game2d.types.PropValue> {
+    if s.behavior_states.get_view(behavior_key(entity_id, binding_id)) is .Some(inst) { return .Some(inst.state.clone()) }
+    .None
 }
 
 pub fn Session.register_audio_clip(
@@ -1048,6 +1090,10 @@ priv fn Session.apply_flush_command(
             let existing = s.registry.visual_overrides.get_cloned(target) ?? game2d.types.VisualOverride2D {}
             s.registry.visual_overrides.insert(target, merge_visual_override(existing, visual))
         }
+        .SetTiles { entity_id, tiles } => {
+            let target = check_set_tiles(s.registry, entity_id ?? src_id.clone(), tiles)?
+            replace_tiles(mut s.registry, target, tiles)
+        }
         .PlayAudio { id, entity_id: _, asset_id, bus, volume, loop_audio, music, position } => {
             if !std.f32.is_finite(volume) || volume < 0.0f32 {
                 fail game2d.types.GameError.command("Invalid audio volume", .Some("command.play_audio"))
@@ -1485,6 +1531,10 @@ priv fn Session.step_inner(
                 }
                 staged_entity_muts.push(StagedEntityMutation.SetVisual { entity: target, patch: visual.clone() })
             }
+            .SetTiles { entity_id, tiles } => {
+                let target = check_set_tiles(s.registry, entity_id ?? src_id.clone(), tiles)?
+                staged_entity_muts.push(StagedEntityMutation.SetTiles { entity: target, tiles: tiles.clone() })
+            }
             .Spawn { entity } => {
                 pending_spawns.push(entity.clone())
             }
@@ -1716,6 +1766,7 @@ priv fn Session.step_inner(
                 .Health { entity, delta } => {
                     apply_health_delta(mut s.registry, entity, delta)
                 }
+                .SetTiles { entity, tiles } => { replace_tiles(mut s.registry, entity, tiles) }
             }
         }
 

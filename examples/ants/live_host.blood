@@ -1,0 +1,34 @@
+namespace game2d.ants
+
+layer FoodFactory: game2d.live.SpawnFactory {
+    fn create(id: str, x: f64, y: f64) -> game2d.types.Entity2D { make_food(id, x, y, 50.0) }
+}
+
+fn run_live(dir: str, width: u64, height: u64) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    provide { FoodFactory, ColonyBehaviors, game2d.sim.GameAssets.Empty } {
+        try {
+            let session = game2d.sim.Session.new(build_document(), SEED)?
+            let frame = session.frame()?
+            let s = game2d.live.State {
+                session: move session, frame: move frame
+                textures: build_textures(), viewport: game2d.render2d.Viewport2D.new(width, height)
+            }
+            let ctl = game2d.live.LiveControl {}
+            std.sys.Fs.create_dir_mode(dir, 448u32)?
+            // The last two fields tell scripts/live.py what to rebuild and watch.
+            let config: Vec<str> = ["false", "", "$width", "$height", "", "game2d.ants.main", "examples/ants"]
+            std.sys.Fs.write_atomic("$dir/host.json", std.json.encode(config))?
+            while !ctl.quit {
+                let _ = game2d.live.live_poll(mut s, mut ctl, dir)?
+                if !ctl.quit && !ctl.paused {
+                    game2d.live.advance_live(mut s, mut ctl, game2d.live.LiveTick { input: game2d.types.TickInput {} })?
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: 16666667i64 })
+            }
+            0u8
+        } catch {
+            game2d.types.GameError { message, .. } => { std.sys.Stdio.eprintln(message); 1u8 }
+            _ => { std.sys.Stdio.eprintln("Live session I/O failed. Use a new directory."); 1u8 }
+        }
+    }
+}

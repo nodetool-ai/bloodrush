@@ -18,7 +18,8 @@ priv fn run_live(move state: DemoWindowState, dir: str, metal: bool, shader: str
     provide { EmberFactory, DemoBehaviors, game2d.sim.GameAssets.Memory(state.clips.clone()) } {
         try {
             std.sys.Fs.create_dir_mode(dir, 448u32)?
-            let config: Vec<str> = ["$metal", shader.clone(), "${vp.width}", "${vp.height}", effects.clone()]
+            let config: Vec<str> = ["$metal", shader.clone(), "${vp.width}", "${vp.height}", effects.clone(),
+                "game2d.demo.main", "examples/demo"]
             std.sys.Fs.write_atomic("$dir/host.json", std.json.encode(config))?
             while !ctl.quit {
                 let keys = if metal { game2d.metal.Metal.poll() } else { 0u32 }

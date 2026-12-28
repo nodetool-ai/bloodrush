@@ -1,0 +1,379 @@
+namespace game2d.ants
+
+const SEED: u32 = 2026u32
+const KEY_LEFT: u32 = 1u32
+const KEY_RIGHT: u32 = 2u32
+const KEY_UP: u32 = 4u32
+const KEY_DOWN: u32 = 8u32
+const KEY_SCENT: u32 = 16u32
+const TOP_BAR: f32 = 46.0f32
+const DOCK: f32 = 38.0f32
+
+@derive(Copy, Eq)
+enum Msg {
+    Tick
+    Press { bit: u32 }
+    Release { bit: u32 }
+    Point { x: f64, y: f64 }
+    Button { down: bool, x: f64, y: f64 }
+    Blur
+    Pause
+    Restart
+    Quit
+}
+
+struct Window {
+    session: game2d.sim.Session
+    initial: game2d.sim.SessionSnapshot
+    textures: Map<str, game2d.render2d.RgbaImage>
+    frame: game2d.types.Frame2D
+    colony: Colony
+    held: u32 = 0u32
+    mouse_down: bool = false
+    target: Option<game2d.types.Vec2> = .None
+    paused: bool = false
+    started: bool = false
+    error: str = ""
+}
+
+fn Window.new() -> Window fails { game2d.types.GameError } {
+    let session = game2d.sim.Session.new(build_document(), SEED)?
+    let initial = session.snapshot()?
+    let frame = session.frame()?
+    Window { session: move session, initial: move initial, frame: move frame, textures: build_textures(), colony: Colony.fresh() }
+}
+
+fn entity_at(frame: game2d.types.Frame2D, id: str) -> game2d.types.Vec2 {
+    for e in frame.entities {
+        if e.id == id { return game2d.types.Vec2.new(e.world_transform.x, e.world_transform.y) }
+    }
+    game2d.types.Vec2.zero()
+}
+
+// The cursor moves 0.4 units per tick, so a move of 1 covers that distance.
+fn steer(from: game2d.types.Vec2, to: game2d.types.Vec2) -> game2d.types.Vec2 {
+    game2d.types.Vec2.new(
+        std.f64.clamp((to.x - from.x) / 0.4, -1.0, 1.0),
+        std.f64.clamp((to.y - from.y) / 0.4, -1.0, 1.0)
+    )
+}
+
+fn axis(keys: u32, minus: u32, plus: u32) -> f64 {
+    let a = keys & minus != 0u32
+    let b = keys & plus != 0u32
+    if a == b { 0.0 } else if a { -1.0 } else { 1.0 }
+}
+
+fn window_input(s: Window) -> game2d.types.TickInput {
+    let mv = game2d.types.Vec2.new(axis(s.held, KEY_LEFT, KEY_RIGHT), axis(s.held, KEY_DOWN, KEY_UP))
+    if s.target is .Some(t) { mv = steer(entity_at(s.frame, "cursor"), t) }
+    game2d.types.TickInput { move_vec: .Some(mv), jump: s.mouse_down || s.held & KEY_SCENT != 0u32 }
+}
+
+// Window points to world units, through the centered 16:9 playfield.
+fn to_world(x: f32, y: f32, w: f32, h: f32) -> game2d.types.Vec2 {
+    let fit = game2d.gpu.fit_aspect_viewport(w, stage_height(h), WORLD_W / WORLD_H)
+    game2d.types.Vec2.new(
+        ((x - fit.offset_x).to_f64() / fit.width.to_f64() - 0.5) * WORLD_W,
+        (0.5 - (y - TOP_BAR - fit.offset_y).to_f64() / fit.height.to_f64()) * WORLD_H
+    )
+}
+
+fn stage_height(h: f32) -> f32 {
+    if h > TOP_BAR + DOCK + 16.0f32 { h - TOP_BAR - DOCK } else { 16.0f32 }
+}
+
+fn status_line(s: Window) -> str {
+    if !s.error.is_empty() { return "Error: ${s.error}" }
+    match s.colony.phase {
+        .Won => "The colony is ready for winter. You win!  Press R to play again."
+        .Lost => if s.colony.alive() == 0 { "The colony died.  Press R to try again." }
+            else { "Winter came too early.  Press R to try again." }
+        .Playing => if !s.started { "Move the mouse to start" } else if s.paused { "Paused" } else {
+            let left = if s.frame.tick < SEASON_TICKS { (SEASON_TICKS - s.frame.tick) / 60 } else { 0u64 }
+            let seconds = left % 60
+            let pad = if seconds < 10 { "0" } else { "" }
+            "Winter in ${left / 60}:$pad$seconds"
+        }
+    }
+}
+
+fn draw_window(s: Window, mut v: ui.View<Msg>) {
+    let none = ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }
+    v.key(.Left, none, .Press { bit: KEY_LEFT })
+    v.key(.Right, none, .Press { bit: KEY_RIGHT })
+    v.key(.Up, none, .Press { bit: KEY_UP })
+    v.key(.Down, none, .Press { bit: KEY_DOWN })
+    v.key(.Space, none, .Press { bit: KEY_SCENT })
+    v.key(.Char { ch: 97u32 }, none, .Press { bit: KEY_LEFT })
+    v.key(.Char { ch: 100u32 }, none, .Press { bit: KEY_RIGHT })
+    v.key(.Char { ch: 119u32 }, none, .Press { bit: KEY_UP })
+    v.key(.Char { ch: 115u32 }, none, .Press { bit: KEY_DOWN })
+    v.key(.Char { ch: 112u32 }, none, .Pause)
+    v.key(.Char { ch: 114u32 }, none, .Restart)
+    v.key(.Escape, none, .Quit)
+
+    let w = v.width()
+    let h = v.height()
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x10140Cu32, 1.0f32)), clip_children: true, ..ui.Style.plain() })
+    let bar = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x171C11u32, 1.0f32))
+        pad: ui.Insets.xy(16.0f32, 0.0f32)
+        clip_children: true
+        ..ui.Style.plain()
+    })
+    let strong = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0xF6E7B4u32, 1.0f32))
+        font: ui.Font.sized(13.0f32, ui.FACE_SEMIBOLD)
+        text_trim: .Cap
+        ..ui.Style.plain()
+    })
+    let plain = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0xC9D1B4u32, 1.0f32))
+        font: ui.Font.sized(12.0f32, ui.FACE_TABULAR_MONO)
+        text_trim: .Cap
+        ..ui.Style.plain()
+    })
+    let track = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2E3524u32, 1.0f32)), radius: 4.0f32, clip_children: true, ..ui.Style.plain() })
+    let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xFFC94Au32, 1.0f32)), radius: 4.0f32, ..ui.Style.plain() })
+    let power = (s.colony.power / POWER_MAX * 90.0).to_f32()
+    let ants = game2d.gpu.format_int_metric(s.frame.score)
+    let food = game2d.gpu.format_int_metric(s.frame.health)
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: TOP_BAR }, gap: 16.0f32, align: .Center, justify: .SpaceBetween, style: bar }) { mut v =>
+            v.row("counts", ui.Box { w: .Hug, h: .Hug, gap: 16.0f32, align: .Center }) { mut v =>
+                v.text("ants", "Ants $ants / $ANT_POOL", strong)
+                v.text("food", "Food $food", plain)
+            }
+            v.text("status", status_line(s), strong)
+            v.row("power", ui.Box { w: .Hug, h: .Hug, gap: 8.0f32, align: .Center }) { mut v =>
+                v.text("power_label", "Scent", plain)
+                v.row("power_track", ui.Box { w: .Fixed { pt: 90.0f32 }, h: .Fixed { pt: 8.0f32 }, style: track }) { mut v =>
+                    if power > 0.5f32 { v.rect("power_fill", ui.Box { w: .Fixed { pt: power }, h: .Fill, style: fill }) }
+                }
+            }
+        }
+        v.col("stage", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            try {
+                game2d.gpu.render_world_to_view_textured_framed(
+                    s.frame, w, stage_height(h), s.textures, ui.Color.from_rgb(0x2E3524u32, 1.0f32), mut v
+                )?
+            } catch {
+                err => { v.text("render_error", err.message, strong) }
+            }
+        }
+        game2d.gpu.draw_controls_dock("dock", [
+            game2d.gpu.KeycapHint { key: "Mouse", label: "Aim" }
+            game2d.gpu.KeycapHint { key: "Hold", label: "Rally scent" }
+            game2d.gpu.KeycapHint { key: "P", label: "Pause" }
+            game2d.gpu.KeycapHint { key: "R", label: "Restart" }
+            game2d.gpu.KeycapHint { key: "Esc", label: "Quit" }
+        ], DOCK, ui.Color.from_rgb(0x2E3524u32, 1.0f32), w < 760.0f32, mut v)
+    }
+    v.on_input({ move ev =>
+        let p = to_world(ev.x, ev.y, ev.rect.w, ev.rect.h)
+        match move ev.kind {
+            .Move => .Send(.Point { x: p.x, y: p.y })
+            .Down { .. } => .Send(.Button { down: true, x: p.x, y: p.y })
+            .Up { .. } => .Send(.Button { down: false, x: p.x, y: p.y })
+            .Cancel => .Send(.Blur)
+            .Blur => .Send(.Blur)
+            .KeyUp { key } => {
+                let bit = match key {
+                    .Left => KEY_LEFT
+                    .Right => KEY_RIGHT
+                    .Up => KEY_UP
+                    .Down => KEY_DOWN
+                    .Space => KEY_SCENT
+                    .Char { ch } => match ch {
+                        97u32 | 65u32 => KEY_LEFT
+                        100u32 | 68u32 => KEY_RIGHT
+                        119u32 | 87u32 => KEY_UP
+                        115u32 | 83u32 => KEY_DOWN
+                        _ => 0u32
+                    }
+                    _ => 0u32
+                }
+                if bit == 0u32 { .Pass } else { .Send(.Release { bit }) }
+            }
+            _ => .Pass
+        }
+    })
+}
+
+fn on_window(mut s: Window, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let frame_time = std.time.Duration { ns: 16666667i64 }
+    if !s.started {
+        s.started = true
+        cmds.focus(ui.key("root"))
+        cmds.after(frame_time, .Tick)
+    }
+    match move msg {
+        .Press { bit } => {
+            cmds.focus(ui.key("root"))
+            s.held = s.held | bit
+            // Arrow keys take over from the mouse until it moves again.
+            if bit != KEY_SCENT { s.target = .None }
+        }
+        .Release { bit } => { s.held = s.held & (bit ^ 4294967295u32) }
+        .Point { x, y } => { s.target = .Some(game2d.types.Vec2.new(x, y)) }
+        .Button { down, x, y } => { s.mouse_down = down; s.target = .Some(game2d.types.Vec2.new(x, y)) }
+        .Blur => { s.held = 0u32; s.mouse_down = false }
+        .Pause => { s.paused = !s.paused }
+        .Quit => { cmds.quit() }
+        .Restart => {
+            s.paused = false
+            try {
+                s.session.restore(s.initial)?
+                s.frame = s.session.frame()?
+                s.colony = Colony.fresh()
+                s.error = ""
+            } catch { err => { s.error = err.message.clone() } }
+        }
+        .Tick => {
+            if !s.paused && s.error.is_empty() && s.colony.phase == .Playing {
+                try {
+                    let input = window_input(s)
+                    provide { ColonyBehaviors, game2d.sim.GameAssets.Empty } { s.frame = s.session.step(input)? }
+                    if s.session.behavior_state("nest", "colony") is .Some(state) { s.colony = Colony.decode(state) }
+                } catch { err => { s.error = err.message.clone() } }
+            }
+            cmds.after(frame_time, .Tick)
+        }
+    }
+}
+
+// --- Headless play ---
+
+@derive(Eq, Show, std.Json)
+pub struct RunSummary {
+    pub phase: str = ""
+    pub ticks: u64 = 0
+    pub ants: u64 = 0
+    pub food: f64 = 0.0
+    pub delivered: i64 = 0
+    pub eaten: i64 = 0
+    pub starved: i64 = 0
+    pub spiders_killed: i64 = 0
+    pub frame_digest: str = ""
+}
+
+/// A simple player: swarm a nearby spider, else sweep scent from the nest to the closest pile.
+fn guide_input(snap: game2d.sim.SessionSnapshot, tick: u64) -> game2d.types.TickInput {
+    let cursor = game2d.types.Vec2.zero()
+    let goal: Option<game2d.types.Vec2> = .None
+    let best = 1000000.0
+    let spider = false
+    for e in snap.entities {
+        let t = e.authored.transform
+        let at = game2d.types.Vec2.new(t.x, t.y)
+        if e.authored.id == "cursor" { cursor = at }
+        if e.authored.id == "spider" && entity_health(e) > 0.0 && at.len_sq() < 49.0 { goal = .Some(at); spider = true }
+        if !spider && e.authored.id.starts_with("food") && entity_health(e) >= 8.0 && at.len_sq() < best {
+            best = at.len_sq()
+            goal = .Some(at)
+        }
+    }
+    let .Some(to) = goal else { return game2d.types.TickInput {} }
+    if spider { return game2d.types.TickInput { move_vec: .Some(steer(cursor, to)), jump: true } }
+    // Paint outward for two seconds, then wait for the scent to work.
+    let beat = tick % 420
+    let part = std.f64.min(1.0, beat.to_f64() / 100.0)
+    let spot = game2d.types.Vec2.scale(to, 0.15 + 0.85 * part)
+    game2d.types.TickInput { move_vec: .Some(steer(cursor, spot)), jump: beat > 12 && beat < 110 }
+}
+
+pub fn play(ticks: u64, seed: u32, guided: bool) -> (RunSummary, game2d.types.Frame2D) fails { game2d.types.GameError } {
+    let session = game2d.sim.Session.new(build_document(), seed)?
+    let frame = session.frame()?
+    let input = game2d.types.TickInput {}
+    provide { ColonyBehaviors, game2d.sim.GameAssets.Empty } {
+        for t in 0u64..ticks {
+            if guided && t % 3 == 0 { input = guide_input(session.snapshot()?, t) }
+            frame = session.step(input)?
+            if t % 600 == 599 && colony_of(session.snapshot()?).phase != .Playing { break }
+        }
+    }
+    let snap = session.snapshot()?
+    let c = colony_of(snap)
+    let summary = RunSummary {
+        phase: match c.phase { .Playing => "playing", .Won => "won", .Lost => "lost" }
+        ticks: snap.tick
+        ants: c.alive()
+        food: frame.health
+        delivered: c.delivered
+        eaten: c.eaten
+        starved: c.starved
+        spiders_killed: c.spiders_killed
+        frame_digest: game2d.sim.format_digest_hex(game2d.sim.digest_frame(frame))
+    }
+    (move summary, move frame)
+}
+
+fn usage() -> str {
+    "Formica — an ant colony game (Blood Game2D)\n\nUsage:\n  ants [--window] [--width W] [--height H]\n  ants --headless [--ticks N] [--seed S] [--guide] [--ppm out.ppm] [--width W] [--height H]\n  ants --headless --live NEW_DIR [--width W] [--height H]\n\nGrow the colony to 100 ants before winter. Ants search, carry food home and lay trails.\nHold the mouse button or Space to paint a rally scent. Rallied ants follow it and attack the spider.\n"
+}
+
+fn print_line(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$text\n")?; 0u8 } catch { err => { std.sys.Stdio.eprintln("Could not write output: $err"); 1u8 } }
+}
+
+fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let args = std.os.args()
+    let headless = false
+    let guided = false
+    let live: str = ""
+    let ppm: str = ""
+    let ticks = SEASON_TICKS + 1
+    let seed = SEED.to_u64()
+    let width: u64 = 1120
+    let height: u64 = 714
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i = i + 1
+        if arg == "--headless" { headless = true; continue }
+        if arg == "--window" { headless = false; continue }
+        if arg == "--guide" { guided = true; continue }
+        if arg == "--help" || arg == "-h" { return print_line(usage()) }
+        if i >= args.len() { std.sys.Stdio.eprintln("Unknown or incomplete option: $arg"); return 1u8 }
+        let value = args[i]
+        i = i + 1
+        if arg == "--live" { live = value.clone(); continue }
+        if arg == "--ppm" { ppm = value.clone(); continue }
+        let n = try { std.num.parse_u64(value)? } catch {
+            _ => { std.sys.Stdio.eprintln("Expected a number after $arg"); return 1u8 }
+        }
+        if arg == "--ticks" { ticks = n }
+        else if arg == "--seed" { seed = n }
+        else if arg == "--width" { width = n }
+        else if arg == "--height" { height = n }
+        else { std.sys.Stdio.eprintln("Unknown option: $arg"); return 1u8 }
+    }
+    if !live.is_empty() {
+        if !headless { std.sys.Stdio.eprintln("Use --live with --headless"); return 1u8 }
+        return run_live(live, width, height)
+    }
+    if headless {
+        return try {
+            let (summary, frame) = play(ticks, (seed % 4294967296).to_u32(), guided)?
+            if !ppm.is_empty() {
+                let image = game2d.render2d.render_frame(frame, game2d.render2d.Viewport2D.new(width, height), build_textures())?
+                std.sys.Fs.write(ppm, std.bytes.Bytes.into_vec(image.fb.to_ppm()))?
+            }
+            print_line(std.json.encode(summary))
+        } catch {
+            game2d.types.GameError { message, .. } => { std.sys.Stdio.eprintln(message); 1u8 }
+            _ => { std.sys.Stdio.eprintln("Could not write $ppm"); 1u8 }
+        }
+    }
+    let state = try { Window.new()? } catch {
+        err => { std.sys.Stdio.eprintln(err.message); return 1u8 }
+    }
+    game2d.gpu.run_native_window("Formica", width.to_f32(), height.to_f32(), move state, draw_window, on_window)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } { run() }
+}

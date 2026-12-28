@@ -36,12 +36,12 @@ def request(directory, *words):
 
 
 def reload_game(root, old):
-    metal, shader, width, height, effects = json.loads((old / "host.json").read_text())
+    metal, shader, width, height, effects, entry, _ = json.loads((old / "host.json").read_text())
     blood = os.environ.get("BLOOD_BIN") or shutil.which("blood") or Path.home() / ".blood/bin/blood"
     build = root / ("build-" + uuid.uuid4().hex)
     build.mkdir(mode=0o700)
-    exe = build / "demo"
-    subprocess.run([blood, "build", "game2d.demo.main", "-o", exe], check=True, stdout=sys.stderr)
+    exe = build / "game"
+    subprocess.run([blood, "build", entry, "-o", exe], check=True, stdout=sys.stderr)
     new = build / "session"
     args = [exe, "--metal" if metal == "true" else "--headless", "--live", new,
             "--width", width, "--height", height]
@@ -173,9 +173,11 @@ def compare_recordings(old_document, new_document, reference, frames):
 
 
 def watch(root):
+    game = json.loads((root / "host.json").read_text())[6]
+
     def sources():
         paths = [Path("workspace.blood"), Path("package.lock")]
-        for folder in ("examples/demo", "src"):
+        for folder in (game, "src"):
             paths.extend(Path(folder).rglob("*.blood"))
         return {p: p.stat().st_mtime_ns for p in paths if p.is_file()}
 
