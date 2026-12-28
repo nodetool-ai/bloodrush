@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/build/apple"
-BLOOD_BIN="${BLOOD_BIN:-/Users/mg/.blood/bin/blood}"
+BLOOD_BIN="${BLOOD_BIN:-$HOME/.blood/bin/blood}"
 if [[ ! -x "${BLOOD_BIN}" ]]; then
     BLOOD_BIN="$(command -v blood)"
 fi

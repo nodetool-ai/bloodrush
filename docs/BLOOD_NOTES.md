@@ -1,10 +1,10 @@
 # Blood v0.0.25 Toolchain & Language Cheatsheet (`blood-game2d`)
 
-Verified against `blood 0.0.25 (store vintage #e480e909)` installed at `/Users/mg/.blood/bin/blood` (`workspace.blood` pins `toolchain: "0.0.25"` so `~/.blood/bin/blood` auto-dispatches to `v0.0.25`).
+Verified against `blood 0.0.25 (store vintage #e480e909)` installed at `~/.blood/bin/blood` (`workspace.blood` pins `toolchain: "0.0.25"` so `~/.blood/bin/blood` auto-dispatches to `v0.0.25`).
 
 ## 1. CLI Commands
 
-Run from `/Users/mg/workspace/blood-game2d` (with `PATH="$HOME/.blood/bin:$PATH"` or `/Users/mg/.blood/bin/blood`):
+Run from `the workspace root` (with `PATH="$HOME/.blood/bin:$PATH"` or `~/.blood/bin/blood`):
 
 ```sh
 blood check                                  # Typecheck & ownership check whole workspace
