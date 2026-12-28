@@ -1,0 +1,8 @@
+Package {
+    name: "game2d.physics2d"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "game2d.types" }
+        Dep { name: "game2d.ecs" }
+    ]
+}

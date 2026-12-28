@@ -1,0 +1,159 @@
+namespace game2d.types
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum SaveScope {
+    Progress
+    Settings
+}
+
+@derive(Eq, Show, std.Json)
+pub struct LoadedSaveEntry {
+    pub scope: SaveScope = .Progress
+    pub slot: str = ""
+    pub data: Option<str> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub enum SaveRequest {
+    Save {
+        scope: SaveScope
+        slot: str
+        data: str
+        generation: u64
+        tick: u64
+        sequence: u64
+    }
+    Load {
+        scope: SaveScope
+        slot: str
+        generation: u64
+        tick: u64
+        sequence: u64
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ActionInput {
+    pub id: str
+    pub pressed: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TickInput {
+    pub move_vec: Option<Vec2> = .None
+    pub jump: bool = false
+    pub actions: Vec<ActionInput> = []
+    pub loaded: Vec<LoadedSaveEntry> = []
+}
+
+pub fn TickInput.empty() -> TickInput { TickInput {} }
+
+/// Pure command sum type returned by typed Blood behaviors (no mid-iteration ECS mutation).
+@derive(Eq, Show, std.Json)
+pub enum Command {
+    Move { entity_id: Option<str>, delta: Vec2, jump: bool }
+    SetPosition { entity_id: Option<str>, position: Vec2 }
+    SetVelocity { entity_id: Option<str>, velocity: Vec2 }
+    ApplyImpulse { entity_id: Option<str>, impulse: Vec2 }
+    Spawn { entity: Entity2D }
+    Despawn { entity_id: Option<str> }
+    Score { delta: f64 }
+    Health { entity_id: Option<str>, delta: f64 }
+    Emit { name: str, data: PropValue, entity_id: Option<str> }
+    Transition { scene_id: str }
+    Query { query_id: str, origin: Vec2, direction: Vec2, max_distance: f64, mask: u32 }
+    PlayAnimation { entity_id: Option<str>, clip: str }
+    SetVisual { entity_id: Option<str>, visual: VisualOverride2D }
+    PlayAudio {
+        id: str
+        entity_id: Option<str>
+        asset_id: str
+        bus: str
+        volume: f32
+        loop_audio: bool
+        music: bool
+        position: Option<Vec2>
+    }
+    StopAudio { voice_id: str }
+    Save { scope: SaveScope, slot: str, data: str }
+    Load { scope: SaveScope, slot: str }
+    SetTimer { name: str, ticks: u64, repeat: bool }
+    CancelTimer { name: str }
+    Log { message: str }
+}
+
+@derive(Eq, Show, std.Json)
+pub enum GameEvent {
+    Contact { event: ContactEvent }
+    Emit { name: str, data: PropValue, entity_id: Option<str> }
+    Collected { entity_id: str }
+    SceneEnter { scene_id: str }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TimerEntry {
+    pub name: str
+    pub at: u64
+    pub every: Option<u64> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct LogEntry {
+    pub entity_id: str
+    pub behavior_id: str
+    pub tick: u64
+    pub message: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RuntimeEntity2D {
+    pub authored: Entity2D
+    pub spawn_tick: u64 = 0
+    pub runtime_age: u64 = 0
+    pub velocity: Option<Vec2> = .None
+    pub touching: Option<Touching2D> = .None
+    pub visual_override: Option<VisualOverride2D> = .None
+    pub animation: Option<str> = .None
+    pub animation_tick: Option<u64> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FrameEntity2D {
+    pub id: str
+    pub parent_id: Option<str> = .None
+    pub authored_order: u64 = 0
+    pub transform: Transform2D = Transform2D {}
+    pub world_transform: Transform2D = Transform2D {}
+    pub sprite: Option<Sprite2D> = .None
+    pub animator: Option<Animator2D> = .None
+    pub tilemap: Option<Tilemap2D> = .None
+    pub light2d: Option<EntityLight2D> = .None
+    pub visual_override: Option<VisualOverride2D> = .None
+    pub animation: Option<str> = .None
+    pub animation_tick: Option<u64> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Frame2D {
+    pub tick: u64 = 0
+    pub generation: u64 = 0
+    pub scene_id: str = ""
+    pub score: f64 = 0.0
+    pub health: f64 = 100.0
+    pub camera: Camera2D = Camera2D {}
+    pub lighting: SceneLighting2D = SceneLighting2D {}
+    pub backgrounds: Vec<Background2D> = []
+    pub entities: Vec<FrameEntity2D> = []
+    pub hud: Vec<HudWidget> = []
+    pub events: Vec<GameEvent> = []
+    pub audio_events: Vec<AudioEvent> = []
+    pub music: Vec<VoiceState> = []
+    pub host_requests: Vec<SaveRequest> = []
+    pub query_results: Vec<SpatialQueryResult> = []
+    pub logs: Vec<LogEntry> = []
+    pub clear_color: Option<Color> = .None
+}
+
+pub fn Frame2D.empty(scene_id: str) -> Frame2D {
+    Frame2D { scene_id: scene_id.clone() }
+}

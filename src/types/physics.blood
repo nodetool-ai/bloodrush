@@ -1,0 +1,79 @@
+namespace game2d.types
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Touching2D {
+    pub up: bool = false
+    pub down: bool = false
+    pub left: bool = false
+    pub right: bool = false
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ContactPhase {
+    Enter
+    Stay
+    Exit
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ContactEvent {
+    pub a: str
+    pub b: str
+    pub sensor: bool = false
+    pub phase: ContactPhase = .Enter
+    pub normal: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct MovementIntent {
+    pub move_vec: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+    pub jump: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub enum PhysicsCommand {
+    SetPosition { entity_id: str, position: Vec2 }
+    SetVelocity { entity_id: str, velocity: Vec2 }
+    ApplyImpulse { entity_id: str, impulse: Vec2 }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SpatialEntityState2D {
+    pub id: str
+    pub transform: Transform2D = Transform2D {}
+    pub velocity: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+    pub touching: Touching2D = Touching2D {}
+    pub grounded: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SpatialQuery {
+    pub query_id: str
+    pub owner_id: str
+    pub origin: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+    pub direction: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+    pub max_distance: f64 = 100.0
+    pub mask: u32 = 4294967295u32
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SpatialQueryResult {
+    pub query_id: str
+    pub owner_id: str
+    pub hit: bool = false
+    pub entity_id: Option<str> = .None
+    pub fraction: Option<f64> = .None
+    pub position: Option<Vec2> = .None
+}
+
+/// Compact input DTO for initializing or reconciling a 2D physics world.
+@derive(Eq, Show, std.Json)
+pub struct PhysicsEntity2D {
+    pub id: str
+    pub parent_id: Option<str> = .None
+    pub transform: Transform2D = Transform2D {}
+    pub body2d: Option<Body2D> = .None
+    pub collider2d: Option<Collider2D> = .None
+    pub tilemap: Option<Tilemap2D> = .None
+    pub velocity: Option<Vec2> = .None
+}

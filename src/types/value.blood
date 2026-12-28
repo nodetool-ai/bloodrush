@@ -1,0 +1,13 @@
+namespace game2d.types
+
+/// Typed value tree for entity props and behavior event payloads (keeps internals JSON-free).
+@derive(Eq, Show, std.Json)
+pub enum PropValue {
+    Null
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Str(str)
+    List(Vec<PropValue>)
+    Map(Map<str, PropValue>)
+}

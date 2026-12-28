@@ -1,0 +1,289 @@
+namespace game2d.types
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BodyType2D {
+    Static
+    Kinematic
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Body2D {
+    pub body_type: BodyType2D = .Static
+    pub velocity: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+    pub gravity_scale: f64 = 1.0
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Collider2D {
+    pub width: f64 = 1.0
+    pub height: f64 = 1.0
+    pub sensor: bool = false
+    pub one_way: bool = false
+    pub category: u32 = 1u32
+    pub mask: u32 = 4294967295u32
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BlendMode {
+    Alpha
+    Additive
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum SamplingMode {
+    Nearest
+    Linear
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FaceMotion {
+    Left
+    Right
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BackgroundMode {
+    None
+    RepeatX
+    Repeat
+    Mirror
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Sprite2D {
+    pub asset_id: str = ""
+    pub width: f64 = 1.0
+    pub height: f64 = 1.0
+    pub layer: i64 = 0
+    pub frame: Option<SpriteFrame> = .None
+    pub tint: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub opacity: f64 = 1.0
+    pub blend: BlendMode = .Alpha
+    pub unlit: bool = false
+    pub flip_x: bool = false
+    pub flip_y: bool = false
+    pub face_motion: Option<FaceMotion> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct AnimationClip2D {
+    pub frames: Vec<SpriteFrame> = []
+    pub ticks_per_frame: u64 = 6
+    pub loop_clip: bool = true
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Animator2D {
+    pub frames: Vec<SpriteFrame> = []
+    pub ticks_per_frame: u64 = 6
+    pub loop_clip: bool = true
+    pub clips: Map<str, AnimationClip2D> = Map.new()
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Tile2D {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 1.0
+    pub height: f64 = 1.0
+    pub frame: Option<SpriteFrame> = .None
+    pub tint: Option<Color> = .None
+    pub solid: Option<bool> = .None
+    pub one_way: Option<bool> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Tilemap2D {
+    pub asset_id: str = ""
+    pub tiles: Vec<Tile2D> = []
+    pub layer: i64 = 0
+    pub solid: bool = true
+    pub category: u32 = 1u32
+    pub mask: u32 = 4294967295u32
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Camera2D {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 16.0
+    pub height: f64 = 9.0
+    pub zoom: f64 = 1.0
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct AmbientLight2D {
+    pub color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub intensity: f64 = 1.0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PointLight2D {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub radius: f64 = 4.0
+    pub falloff: f64 = 1.0
+    pub color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub intensity: f64 = 1.0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct EntityLight2D {
+    pub offset: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+    pub radius: f64 = 4.0
+    pub falloff: f64 = 1.0
+    pub color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub intensity: f64 = 1.0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SceneLighting2D {
+    pub required: bool = false
+    pub ambient: AmbientLight2D = AmbientLight2D {}
+    pub points: Vec<PointLight2D> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Background2D {
+    pub id: str = ""
+    pub asset_id: str = ""
+    pub width: f64 = 16.0
+    pub height: f64 = 9.0
+    pub layer: i64 = -10
+    pub origin: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+    pub parallax: Vec2 = Vec2 { x: 1.0, y: 1.0 }
+    pub scroll_rate: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+    pub mode: BackgroundMode = .None
+    pub frame: Option<SpriteFrame> = .None
+    pub tint: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub sampling: SamplingMode = .Nearest
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Gameplay {
+    pub health: f64 = 100.0
+    pub score_value: f64 = 0.0
+    pub collectible: bool = false
+    pub lifetime_ticks: Option<u64> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct VisualOverride2D {
+    pub frame: Option<SpriteFrame> = .None
+    pub tint: Option<Color> = .None
+    pub opacity: Option<f64> = .None
+    pub flip_x: Option<bool> = .None
+    pub flip_y: Option<bool> = .None
+    pub rotation: Option<f64> = .None
+    pub scale_x: Option<f64> = .None
+    pub scale_y: Option<f64> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BehaviorBinding {
+    pub id: str
+    pub behavior_id: str
+    pub props: Map<str, PropValue> = Map.new()
+    pub max_commands: u32 = 256u32
+    pub max_timers: u32 = 32u32
+}
+
+@derive(Eq, Show, std.Json)
+pub enum HudWidget {
+    Panel {
+        id: str
+        bounds: HudBounds
+        color: Color
+        border_color: Option<Color>
+    }
+    Text {
+        id: str
+        bounds: HudBounds
+        text: str
+        color: Color
+    }
+    Bar {
+        id: str
+        bounds: HudBounds
+        value: f64
+        max: f64
+        fill_color: Color
+        bg_color: Color
+    }
+    Button {
+        id: str
+        bounds: HudBounds
+        text: str
+        action: str
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AssetKind2D {
+    Image
+    Audio
+    Font
+    Buffer
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct AssetTrim {
+    pub source_width: u64 = 0
+    pub source_height: u64 = 0
+    pub x: u64 = 0
+    pub y: u64 = 0
+}
+
+/// Pure standalone 2D asset reference (relative paths only; no external URI schemes).
+@derive(Eq, Show, std.Json)
+pub struct Asset2D {
+    pub id: str
+    pub kind: AssetKind2D = .Image
+    pub digest: str = ""
+    pub path: str = ""
+    pub size: u64 = 0
+    pub sampling: SamplingMode = .Nearest
+    pub pivot: Option<Vec2> = .None
+    pub trim: Option<AssetTrim> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct InputAction {
+    pub id: str
+    pub bindings: Vec<str> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PrefabOverride2D {
+    pub entity_id: str
+    pub name: Option<str> = .None
+    pub transform: Option<Transform2D> = .None
+    pub props: Option<Map<str, PropValue>> = .None
+    pub behaviors: Option<Vec<BehaviorBinding>> = .None
+    pub asset_ids: Option<Vec<str>> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Entity2D {
+    pub id: str
+    pub name: str = ""
+    pub parent_id: Option<str> = .None
+    pub prefab_id: Option<str> = .None
+    pub prefab_overrides: Vec<PrefabOverride2D> = []
+    pub transform: Transform2D = Transform2D {}
+    pub body2d: Option<Body2D> = .None
+    pub collider2d: Option<Collider2D> = .None
+    pub sprite: Option<Sprite2D> = .None
+    pub animator: Option<Animator2D> = .None
+    pub tilemap: Option<Tilemap2D> = .None
+    pub camera2d: Option<Camera2D> = .None
+    pub light2d: Option<EntityLight2D> = .None
+    pub gameplay: Option<Gameplay> = .None
+    pub props: Map<str, PropValue> = Map.new()
+    pub asset_ids: Vec<str> = []
+    pub behaviors: Vec<BehaviorBinding> = []
+}
+
+pub fn Entity2D.new(id: str) -> Entity2D {
+    Entity2D { id: id.clone() }
+}

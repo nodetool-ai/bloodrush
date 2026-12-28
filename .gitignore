@@ -1,0 +1,9 @@
+.blood/
+build/
+target/
+*.o
+*.a
+*.dylib
+*.so
+*.wasm
+.DS_Store

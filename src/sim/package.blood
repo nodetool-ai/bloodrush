@@ -1,0 +1,11 @@
+Package {
+    name: "game2d.sim"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "game2d.types" }
+        Dep { name: "game2d.ecs" }
+        Dep { name: "game2d.physics2d" }
+        Dep { name: "game2d.document" }
+        Dep { name: "game2d.audio" }
+    ]
+}

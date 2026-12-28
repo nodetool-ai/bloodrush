@@ -1,0 +1,15 @@
+Workspace {
+    members: [
+        "src/types"
+        "src/ecs"
+        "src/physics2d"
+        "src/document"
+        "src/audio"
+        "src/sim"
+        "src/render2d"
+        "src/cli"
+        "examples/demo"
+        "tests"
+    ]
+    toolchain: "0.0.25"
+}

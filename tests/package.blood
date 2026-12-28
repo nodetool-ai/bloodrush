@@ -1,0 +1,18 @@
+Package {
+    name: "game2d.tests"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "game2d.types" }
+        Dep { name: "game2d.ecs" }
+        Dep { name: "game2d.physics2d" }
+        Dep { name: "game2d.document" }
+        Dep { name: "game2d.audio" }
+        Dep { name: "game2d.sim" }
+        Dep { name: "game2d.render2d", allow_ffi: true }
+        Dep { name: "game2d.cli", allow_ffi: true }
+        Dep { name: "game2d.demo", allow_ffi: true }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

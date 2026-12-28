@@ -1,0 +1,56 @@
+namespace game2d.types
+
+test "vec2 and transform2d basics" {
+    let a = Vec2.new(3.0, 4.0)
+    let b = Vec2.new(1.0, -2.0)
+    let sum = Vec2.add(a, b)
+    assert sum == Vec2 { x: 4.0, y: 2.0 }
+    assert Vec2.len_sq(a) == 25.0
+    let t = Transform2D.identity()
+    assert t.scale_x == 1.0 && t.scale_y == 1.0
+    assert Transform2D.position(t) == Vec2.zero()
+}
+
+test "color hex parsing" {
+    let c = Color.from_hex("#ff8000")?
+    assert c.r == 1.0
+    assert c.b == 0.0
+    assert c.a == 1.0
+    let bad = try { let _ = Color.from_hex("xyz")?; true } catch { GameError { code, .. } => code == .ValidationError }
+    assert bad
+}
+
+test "types json roundtrip" {
+    let props: Map<str, PropValue> = Map.new()
+    props.insert("hp", PropValue.Int(10))
+    props.insert("tag", PropValue.Str("hero"))
+    let e = Entity2D {
+        id: "player"
+        name: "Player"
+        transform: Transform2D.from_pos(2.0, 3.0)
+        body2d: .Some(Body2D { body_type: .Kinematic, velocity: Vec2.zero(), gravity_scale: 1.0 })
+        collider2d: .Some(Collider2D { width: 1.0, height: 2.0 })
+        sprite: .Some(Sprite2D { width: 1.0, height: 2.0, tint: Color.white() })
+        gameplay: .Some(Gameplay { health: 100.0, score_value: 0.0, collectible: false, lifetime_ticks: .None })
+        props: move props
+    }
+    let cmd = Command.Spawn { entity: e.clone() }
+    let encoded_cmd = std.json.encode(cmd)
+    let decoded_cmd: Command = std.json.decode(encoded_cmd)?
+    assert cmd == decoded_cmd
+
+    let frame = Frame2D {
+        tick: 42
+        generation: 1
+        scene_id: "main"
+        score: 120.0
+        health: 95.0
+        entities: [FrameEntity2D { id: "player", transform: e.transform, world_transform: e.transform }]
+        hud: [HudWidget.Text { id: "hud_score", bounds: HudBounds {}, text: "Score: {score}", color: Color.white() }]
+        events: [GameEvent.SceneEnter { scene_id: "main" }]
+        audio_events: [AudioEvent { generation: 1, tick: 42, id: "sfx_1", kind: .Play, asset_id: "jump" }]
+    }
+    let encoded_frame = std.json.encode(frame)
+    let decoded_frame: Frame2D = std.json.decode(encoded_frame)?
+    assert frame == decoded_frame
+}

@@ -1,0 +1,59 @@
+namespace game2d.types
+
+/// Canonical structured error categories across all 2D engine modules.
+@derive(Copy, Eq, Show, std.Json)
+pub enum GameErrorCode {
+    ValidationError
+    CommandError
+    Conflict
+    ResourceLimit
+    SnapshotError
+    SessionFaulted
+    BehaviorError
+    DocumentError
+    AudioError
+}
+
+/// Structured error value used in `fails { game2d.types.GameError }` across engine layers.
+@derive(Eq, Show, std.Json)
+pub struct GameError {
+    pub code: GameErrorCode
+    pub message: str
+    pub path: Option<str> = .None
+}
+
+pub fn GameError.validation(message: str, path: Option<str>) -> GameError {
+    GameError { code: .ValidationError, message: message.clone(), path: path.clone() }
+}
+
+pub fn GameError.command(message: str, path: Option<str>) -> GameError {
+    GameError { code: .CommandError, message: message.clone(), path: path.clone() }
+}
+
+pub fn GameError.conflict(message: str, path: Option<str>) -> GameError {
+    GameError { code: .Conflict, message: message.clone(), path: path.clone() }
+}
+
+pub fn GameError.resource_limit(message: str) -> GameError {
+    GameError { code: .ResourceLimit, message: message.clone(), path: .None }
+}
+
+pub fn GameError.snapshot(message: str) -> GameError {
+    GameError { code: .SnapshotError, message: message.clone(), path: .None }
+}
+
+pub fn GameError.session_faulted(message: str) -> GameError {
+    GameError { code: .SessionFaulted, message: message.clone(), path: .None }
+}
+
+pub fn GameError.behavior(message: str, path: Option<str>) -> GameError {
+    GameError { code: .BehaviorError, message: message.clone(), path: path.clone() }
+}
+
+pub fn GameError.document(message: str, path: Option<str>) -> GameError {
+    GameError { code: .DocumentError, message: message.clone(), path: path.clone() }
+}
+
+pub fn GameError.audio(message: str) -> GameError {
+    GameError { code: .AudioError, message: message.clone(), path: .None }
+}

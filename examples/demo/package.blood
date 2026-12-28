@@ -1,0 +1,12 @@
+Package {
+    name: "game2d.demo"
+    version: "0.1.0"
+    entry: "game2d.demo.main"
+    deps: [
+        Dep { name: "game2d.types" }
+        Dep { name: "game2d.document" }
+        Dep { name: "game2d.audio" }
+        Dep { name: "game2d.sim" }
+        Dep { name: "game2d.render2d", allow_ffi: true }
+    ]
+}

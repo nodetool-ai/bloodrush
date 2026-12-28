@@ -1,0 +1,37 @@
+namespace game2d.types
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AudioEventKind {
+    Play
+    Stop
+}
+
+@derive(Eq, Show, std.Json)
+pub struct AudioEvent {
+    pub generation: u64 = 0
+    pub tick: u64 = 0
+    pub id: str = ""
+    pub kind: AudioEventKind = .Play
+    pub asset_id: str = ""
+    pub voice_id: str = ""
+    pub bus: str = "sfx"
+    pub volume: f32 = 1.0f32
+    pub loop_audio: bool = false
+    pub music: bool = false
+    pub position: Option<Vec2> = .None
+    pub start_tick: Option<u64> = .None
+}
+
+/// Deterministic voice state used for both music tracking and full audio snapshot/restore.
+@derive(Eq, Show, std.Json)
+pub struct VoiceState {
+    pub id: str = ""
+    pub asset_id: str = ""
+    pub bus: str = "sfx"
+    pub volume: f32 = 1.0f32
+    pub loop_audio: bool = false
+    pub music: bool = false
+    pub start_tick: u64 = 0
+    pub frame: f64 = 0.0
+    pub position: Option<Vec2> = .None
+}
