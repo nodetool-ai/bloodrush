@@ -39,10 +39,10 @@ priv fn draw_demo_top_bar(
     ultra_compact: bool
     mut v: ui.View<DemoMsg>
 ) {
-    let score_str = game2d.render2d.format_int_metric(s.frame.score)
-    let hp_str = game2d.render2d.format_int_metric(s.frame.health)
+    let score_str = game2d.gpu.format_int_metric(s.frame.score)
+    let hp_str = game2d.gpu.format_int_metric(s.frame.health)
     let hp_frac = std.f64.clamp(s.frame.health / 100.0, 0.0, 1.0).to_f32()
-    let clock_str = game2d.render2d.format_clock_mmsscc(s.frame.tick)
+    let clock_str = game2d.gpu.format_clock_mmsscc(s.frame.tick)
 
     let outer_px: f32 = if ultra_compact { 8.0f32 } else if compact { 12.0f32 } else { 18.0f32 }
     let pill_px: f32 = if ultra_compact { 6.0f32 } else if compact { 8.0f32 } else { 10.0f32 }
@@ -262,20 +262,20 @@ priv fn draw_demo_window(s: DemoWindowState, mut v: ui.View<DemoMsg>) {
         ..ui.Style.plain()
     })
 
-    let hints: Vec<game2d.render2d.KeycapHint> = if ultra_compact {
+    let hints: Vec<game2d.gpu.KeycapHint> = if ultra_compact {
         [
-            game2d.render2d.KeycapHint { key: "A/D", label: "Move" }
-            game2d.render2d.KeycapHint { key: "Space", label: "Jump" }
-            game2d.render2d.KeycapHint { key: "R", label: "Reset" }
-            game2d.render2d.KeycapHint { key: "Esc", label: "Quit" }
+            game2d.gpu.KeycapHint { key: "A/D", label: "Move" }
+            game2d.gpu.KeycapHint { key: "Space", label: "Jump" }
+            game2d.gpu.KeycapHint { key: "R", label: "Reset" }
+            game2d.gpu.KeycapHint { key: "Esc", label: "Quit" }
         ]
     } else {
         [
-            game2d.render2d.KeycapHint { key: "A/D", label: "Move" }
-            game2d.render2d.KeycapHint { key: "S", label: "Stop" }
-            game2d.render2d.KeycapHint { key: "Space/W", label: "Jump" }
-            game2d.render2d.KeycapHint { key: "R", label: "Reset" }
-            game2d.render2d.KeycapHint { key: "Esc", label: "Quit" }
+            game2d.gpu.KeycapHint { key: "A/D", label: "Move" }
+            game2d.gpu.KeycapHint { key: "S", label: "Stop" }
+            game2d.gpu.KeycapHint { key: "Space/W", label: "Jump" }
+            game2d.gpu.KeycapHint { key: "R", label: "Reset" }
+            game2d.gpu.KeycapHint { key: "Esc", label: "Quit" }
         ]
     }
 
@@ -293,7 +293,7 @@ priv fn draw_demo_window(s: DemoWindowState, mut v: ui.View<DemoMsg>) {
             justify: .Center
         }) { mut v =>
             try {
-                game2d.render2d.render_world_to_view_textured_framed(
+                game2d.gpu.render_world_to_view_textured_framed(
                     s.frame,
                     avail_w,
                     avail_h,
@@ -313,7 +313,7 @@ priv fn draw_demo_window(s: DemoWindowState, mut v: ui.View<DemoMsg>) {
             }
         }
 
-        game2d.render2d.draw_controls_dock(
+        game2d.gpu.draw_controls_dock(
             "demo_bottom_dock",
             hints,
             bot_h,
@@ -350,7 +350,7 @@ priv fn draw_demo_window(s: DemoWindowState, mut v: ui.View<DemoMsg>) {
 pub fn verify_demo_gpu_at_size(
     width: u64
     height: u64
-) -> game2d.render2d.GpuLayoutReport fails { game2d.types.GameError } {
+) -> game2d.gpu.GpuLayoutReport fails { game2d.types.GameError } {
     let doc = build_demo_document()
     let clips = build_demo_audio_clips()?
     let textures = build_demo_textures()
@@ -385,26 +385,26 @@ priv fn collect_demo_layout_report(
     state: DemoWindowState
     vw: f32
     vh: f32
-) -> game2d.render2d.GpuLayoutReport fails { game2d.types.GameError } {
+) -> game2d.gpu.GpuLayoutReport fails { game2d.types.GameError } {
     let (top_h, bot_h, _, _) = demo_chrome_heights(vw, vh)
     let avail_w = if vw >= 64.0f32 { vw } else { 64.0f32 }
     let avail_h = if vh > top_h + bot_h + 16.0f32 { vh - top_h - bot_h } else { 16.0f32 }
-    let fit = game2d.render2d.fit_aspect_viewport(
-        avail_w, avail_h, game2d.render2d.camera_aspect(state.frame.camera)
+    let fit = game2d.gpu.fit_aspect_viewport(
+        avail_w, avail_h, game2d.gpu.camera_aspect(state.frame.camera)
     )
     let dl = game2d.render2d.compile_frame(
         state.frame, game2d.render2d.Viewport2D.new(fit.width, fit.height)
     )?
-    let tri_count = game2d.render2d.draw_list_to_tris_textured(dl, state.textures).len()
+    let tri_count = game2d.gpu.draw_list_to_tris_textured(dl, state.textures).len()
 
     let root_id = ui.Id.root().child("demo_root")
     let top_id = root_id.child("demo_top_bar")
     let stage_id = root_id.child("demo_stage")
     let playfield_id = stage_id.child("game2d_playfield")
     let dock_id = root_id.child("demo_bottom_dock")
-    let findings = ui.lint_layout(scene, game2d.render2d.game_window_lint_config())
+    let findings = ui.lint_layout(scene, game2d.gpu.game_window_lint_config())
 
-    game2d.render2d.GpuLayoutReport {
+    game2d.gpu.GpuLayoutReport {
         window_w: vw
         window_h: vh
         presented: shell.presented
@@ -427,7 +427,7 @@ pub fn verify_demo_gpu_resize(
     from_h: u64
     to_w: u64
     to_h: u64
-) -> game2d.render2d.GpuLayoutReport fails { game2d.types.GameError } {
+) -> game2d.gpu.GpuLayoutReport fails { game2d.types.GameError } {
     if from_w == to_w && from_h == to_h {
         return verify_demo_gpu_at_size(to_w, to_h)?
     }
@@ -704,7 +704,7 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
         err => { std.sys.Stdio.eprintln("session init failed: ${err.message}"); return 1u8 }
     }
     if metal { return run_metal(mut state, shader, capture) }
-    game2d.render2d.run_native_window(
+    game2d.gpu.run_native_window(
         "Ember Leap — Blood Game2D",
         width.to_f32(),
         height.to_f32(),

@@ -1,4 +1,4 @@
-namespace game2d.ffi.chrono
+namespace game2d.chrono
 
 // Handcrafted 3-room Chrono Dash Document2D (zero external assets).
 // Rooms:

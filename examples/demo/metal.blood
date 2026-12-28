@@ -28,9 +28,9 @@ priv fn run_metal(mut state: DemoWindowState, shader: str, capture: str) -> u8
                 }
             }
             if capture.is_empty() {
-                let score = game2d.render2d.format_int_metric(state.frame.score)
-                let hp = game2d.render2d.format_int_metric(state.frame.health)
-                let clock = game2d.render2d.format_clock_mmsscc(state.frame.tick)
+                let score = game2d.gpu.format_int_metric(state.frame.score)
+                let hp = game2d.gpu.format_int_metric(state.frame.health)
+                let clock = game2d.gpu.format_clock_mmsscc(state.frame.tick)
                 game2d.metal.Metal.title("Ember Leap    •    Score $score    •    HP $hp    •    $clock")
             }
             let dl = game2d.render2d.compile_frame(state.frame, vp)?

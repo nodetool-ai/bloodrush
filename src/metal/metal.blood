@@ -72,7 +72,7 @@ pub fn uniforms(dl: game2d.render2d.DrawList, fx: Effects, casters: Vec<str>, he
 
 pub fn present(dl: game2d.render2d.DrawList, textures: Map<str, game2d.render2d.RgbaImage>,
     fx: Effects, casters: Vec<str>, heaters: Vec<str>) -> bool needs { Metal } {
-    let tris = game2d.render2d.draw_list_to_tris_textured(dl, textures)
+    let tris = game2d.gpu.draw_list_to_tris_textured(dl, textures)
     let params = uniforms(dl, fx, casters, heaters)
     Metal.draw(tris, params) == 0
 }

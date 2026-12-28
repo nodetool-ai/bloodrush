@@ -1,4 +1,4 @@
-namespace game2d.chrono_dash
+namespace game2d.chrono
 
 // Pure-Blood procedural pixel-art sprites, animation sheets, tiles, and parallax
 // backdrops for Chrono Dash (zero external PNG files).

@@ -1,31 +1,31 @@
 namespace game2d.chrono_dash
 
 test "validate chrono dash document and 48kHz stereo audio bank" {
-    let doc = build_chrono_document()
+    let doc = game2d.chrono.build_chrono_document()
     let validated = game2d.document.validate_document(doc)?
     assert validated.id == "chrono_dash"
-    assert validated.initial_scene_id == ROOM_1_ID
+    assert validated.initial_scene_id == game2d.chrono.ROOM_1_ID
     assert validated.scenes.len() == 3u64
     assert validated.assets.len() > 0u64
 
-    let bank = build_chrono_sprite_bank()
+    let bank = game2d.chrono.build_chrono_sprite_bank()
     for asset in validated.assets {
         assert asset.kind == .Image
         assert bank.contains(asset.id)
     }
 
-    let clips = build_chrono_audio_clips()?
-    assert clips.contains(SFX_JUMP)
-    assert clips.contains(SFX_WALL_JUMP)
-    assert clips.contains(SFX_DASH)
-    assert clips.contains(SFX_CRYSTAL)
-    assert clips.contains(SFX_CRUMBLE)
-    assert clips.contains(SFX_REWIND)
-    assert clips.contains(SFX_HAZARD)
-    assert clips.contains(SFX_ROOM_CLEAR)
-    assert clips.contains(SFX_VICTORY)
-    assert clips.contains(BGM_CAVERN)
-    if clips.get_view(SFX_DASH) is .Some(dash_clip) {
+    let clips = game2d.chrono.build_chrono_audio_clips()?
+    assert clips.contains(game2d.chrono.SFX_JUMP)
+    assert clips.contains(game2d.chrono.SFX_WALL_JUMP)
+    assert clips.contains(game2d.chrono.SFX_DASH)
+    assert clips.contains(game2d.chrono.SFX_CRYSTAL)
+    assert clips.contains(game2d.chrono.SFX_CRUMBLE)
+    assert clips.contains(game2d.chrono.SFX_REWIND)
+    assert clips.contains(game2d.chrono.SFX_HAZARD)
+    assert clips.contains(game2d.chrono.SFX_ROOM_CLEAR)
+    assert clips.contains(game2d.chrono.SFX_VICTORY)
+    assert clips.contains(game2d.chrono.BGM_CAVERN)
+    if clips.get_view(game2d.chrono.SFX_DASH) is .Some(dash_clip) {
         assert dash_clip.sample_rate == 48000u32
         assert dash_clip.stereo.len() > 0u64
         assert dash_clip.stereo.len() % 2u64 == 0u64
@@ -35,17 +35,17 @@ test "validate chrono dash document and 48kHz stereo audio bank" {
 }
 
 test "rewind buffer ring capacity, fuel fraction, and exact snapshot restore" {
-    let doc = build_chrono_document()
-    let clips = build_chrono_audio_clips()?
-    provide { ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
-        let sess = game2d.sim.Session.new(doc, CHRONO_DEFAULT_SEED)?
-        let buf = RewindBuffer.new(4u64)
+    let doc = game2d.chrono.build_chrono_document()
+    let clips = game2d.chrono.build_chrono_audio_clips()?
+    provide { game2d.chrono.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let sess = game2d.sim.Session.new(doc, game2d.chrono.CHRONO_DEFAULT_SEED)?
+        let buf = game2d.chrono.RewindBuffer.new(4u64)
         assert buf.capacity() == 4u64
         assert buf.len() == 0u64
         assert buf.fuel_fraction() == 0.0
 
         // Push 6 snapshots into capacity-4 buffer (oldest 2 overwritten, keeping ticks 2, 3, 4, 5)
-        let inp = make_chrono_input(ChronoControlInput { mx: 1.0 })
+        let inp = game2d.chrono.make_chrono_input(game2d.chrono.ChronoControlInput { mx: 1.0 })
         for _ in 0..6u64 {
             buf.push(sess.snapshot()?)
             let _ = sess.step(inp)?
@@ -67,7 +67,7 @@ test "rewind buffer ring capacity, fuel fraction, and exact snapshot restore" {
 }
 
 test "scripted full clear with deliberate hazard rewind and ghost frame-lock determinism" {
-    let run = execute_scripted_full_clear_with_rewind()?
+    let run = game2d.chrono.execute_scripted_full_clear_with_rewind()?
     assert run.hazard_hit_observed
     assert run.rewind_restored_health
     assert run.rewind_snapshot_exact
@@ -75,17 +75,17 @@ test "scripted full clear with deliberate hazard rewind and ghost frame-lock det
     assert run.room_2_cleared
     assert run.summit_cleared
     assert run.all_rooms_cleared
-    assert run.final_scene_id == ROOM_3_ID
+    assert run.final_scene_id == game2d.chrono.ROOM_3_ID
     assert run.final_health == 100.0
     assert run.final_score >= 400.0
 
-    let trace = scripted_full_clear_trace()
+    let trace = game2d.chrono.scripted_full_clear_trace()
     assert run.clean_trace == trace
     assert run.ghost.len() == trace.inputs.len()
 
-    let doc = build_chrono_document()
-    let clips = build_chrono_audio_clips()?
-    provide { ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+    let doc = game2d.chrono.build_chrono_document()
+    let clips = game2d.chrono.build_chrono_audio_clips()?
+    provide { game2d.chrono.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
         let r1 = game2d.sim.run_replay(doc, trace)?
         let r2 = game2d.sim.run_replay(doc, trace)?
         assert r1.frame_digest == r2.frame_digest
@@ -96,7 +96,7 @@ test "scripted full clear with deliberate hazard rewind and ghost frame-lock det
         for i in 0..r1.frames.len() {
             let f = r1.frames[i]
             let aug = run.ghost.inject_into_frame(f)
-            let hero_pos = frame_hero_position(f)
+            let hero_pos = game2d.chrono.frame_hero_position(f)
             let found_ghost = false
             for e in aug.entities {
                 if e.id == "chrono_ghost" {
@@ -112,16 +112,16 @@ test "scripted full clear with deliberate hazard rewind and ghost frame-lock det
 
         // Verify HUD update + textured software render of final frame with ghost injected
         let final_aug = run.ghost.inject_into_frame(run.final_frame)
-        update_frame_hud(
+        game2d.chrono.update_frame_hud(
             mut final_aug,
-            ChronoHudState {
-                dash_ready: frame_hero_dash_ready(final_aug)
+            game2d.chrono.ChronoHudState {
+                dash_ready: game2d.chrono.frame_hero_dash_ready(final_aug)
                 rewind_fuel: 0.75
                 deaths: 0u64
                 rewinding: false
             }
         )
-        let textures = build_chrono_textures()
+        let textures = game2d.chrono.build_chrono_textures()
         let rendered = game2d.render2d.render_frame(
             final_aug,
             game2d.render2d.Viewport2D.new(160, 90),
@@ -142,7 +142,7 @@ test "scripted full clear with deliberate hazard rewind and ghost frame-lock det
     }
 }
 
-priv fn assert_layout_aligned(rep: game2d.render2d.GpuLayoutReport, exp_w: f32, exp_h: f32) {
+priv fn assert_layout_aligned(rep: game2d.gpu.GpuLayoutReport, exp_w: f32, exp_h: f32) {
     assert rep.presented >= 1u64
     assert rep.triangles > 0u64
     assert rep.quads > 0u64

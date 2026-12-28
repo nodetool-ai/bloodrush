@@ -76,7 +76,7 @@ pub extern service EngineSlot {
 
 priv struct AtlasEntry {
     asset_id: str
-    image: game2d.ffi.render.RgbaImage
+    image: game2d.render2d.RgbaImage
 }
 
 priv struct EngineState {
@@ -85,11 +85,11 @@ priv struct EngineState {
     clips: Map<str, game2d.audio.PcmClip>
     atlases: Vec<AtlasEntry>
     atlas_index_by_id: Map<str, u32>
-    rewind_buf: game2d.ffi.chrono.RewindBuffer
-    recorder: game2d.ffi.chrono.GhostRecorder
-    ghost: game2d.ffi.chrono.GhostPlayback
+    rewind_buf: game2d.chrono.RewindBuffer
+    recorder: game2d.chrono.GhostRecorder
+    ghost: game2d.chrono.GhostPlayback
     raw_frame: game2d.types.Frame2D
-    viewport: game2d.ffi.render.Viewport2D
+    viewport: game2d.render2d.Viewport2D
     active_room: str
     rewinding: bool = false
     deaths: u64 = 0
@@ -105,7 +105,7 @@ priv struct EngineState {
 }
 
 priv fn build_sorted_atlases() -> (Vec<AtlasEntry>, Map<str, u32>) {
-    let textures = game2d.ffi.chrono.build_chrono_textures()
+    let textures = game2d.chrono.build_chrono_textures()
     let keys: Vec<str> = []
     for k in textures.keys_view() {
         keys.push(k.clone())
@@ -128,12 +128,12 @@ priv fn build_sorted_atlases() -> (Vec<AtlasEntry>, Map<str, u32>) {
 priv fn build_room_reference_ghost(
     room_id: str
     clips: Map<str, game2d.audio.PcmClip>
-) -> game2d.ffi.chrono.GhostPlayback fails { game2d.types.GameError } {
-    let doc = game2d.ffi.chrono.build_chrono_document_starting_at(room_id)
-    let trace = game2d.ffi.chrono.scripted_room_trace(room_id)
-    provide { game2d.ffi.chrono.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips.clone()) } {
+) -> game2d.chrono.GhostPlayback fails { game2d.types.GameError } {
+    let doc = game2d.chrono.build_chrono_document_starting_at(room_id)
+    let trace = game2d.chrono.scripted_room_trace(room_id)
+    provide { game2d.chrono.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips.clone()) } {
         let sess = game2d.sim.Session.new(doc, trace.seed)?
-        let rec = game2d.ffi.chrono.GhostRecorder.new(trace.seed)
+        let rec = game2d.chrono.GhostRecorder.new(trace.seed)
         for i in 0..trace.inputs.len() {
             let inp = trace.inputs[i]
             let f = sess.step(inp)?
@@ -163,7 +163,7 @@ priv fn fill_session_pcm(mut pcm: Vec<f32>, src: [f32]) {
 
 priv fn fill_rewind_pcm(mut st: EngineState) {
     st.pcm_flat.clear()
-    if st.clips.get_view(game2d.ffi.chrono.SFX_REWIND) is .Some(clip) {
+    if st.clips.get_view(game2d.chrono.SFX_REWIND) is .Some(clip) {
         let total = clip.stereo.len()
         if total >= 2u64 {
             let cur = st.rewind_audio_cursor % total
@@ -182,18 +182,18 @@ priv fn fill_rewind_pcm(mut st: EngineState) {
 }
 
 priv fn rebuild_cached_buffers(mut st: EngineState) -> () fails { game2d.types.GameError } {
-    let dash_ready = game2d.ffi.chrono.frame_hero_dash_ready(st.raw_frame)
+    let dash_ready = game2d.chrono.frame_hero_dash_ready(st.raw_frame)
     let fuel = std.f64.clamp(st.rewind_buf.fuel_fraction(), 0.0, 1.0)
-    let hud_state = game2d.ffi.chrono.ChronoHudState {
+    let hud_state = game2d.chrono.ChronoHudState {
         dash_ready
         rewind_fuel: fuel
         deaths: st.deaths
         rewinding: st.rewinding
     }
     let display_frame = st.ghost.inject_into_frame(st.raw_frame)
-    game2d.ffi.chrono.update_frame_hud(mut display_frame, hud_state)
+    game2d.chrono.update_frame_hud(mut display_frame, hud_state)
 
-    let dl = game2d.ffi.render.compile_frame(display_frame, st.viewport)?
+    let dl = game2d.render2d.compile_frame(display_frame, st.viewport)?
 
     // 1. Pack flat quad buffer (28 floats per quad)
     st.quads_flat.clear()
@@ -211,7 +211,7 @@ priv fn rebuild_cached_buffers(mut st: EngineState) -> () fails { game2d.types.G
                 atlas_id_f = a_idx.to_f32()
                 let img = st.atlases[a_idx.to_u64()].image
                 if img.width > 0u64 && img.height > 0u64 {
-                    let (rx, ry, rw, rh) = game2d.ffi.render.resolve_sprite_rect(img, q.frame)
+                    let (rx, ry, rw, rh) = game2d.render2d.resolve_sprite_rect(img, q.frame)
                     let aw = img.width.to_f64()
                     let ah = img.height.to_f64()
                     let u_min = (rx.to_f64() / aw).to_f32()
@@ -294,7 +294,7 @@ priv fn rebuild_cached_buffers(mut st: EngineState) -> () fails { game2d.types.G
 
     // 4. Pack HUD & telemetry state (12 floats)
     st.hud_flat.clear()
-    let room_num = game2d.ffi.chrono.room_number_for_scene(st.raw_frame.scene_id)
+    let room_num = game2d.chrono.room_number_for_scene(st.raw_frame.scene_id)
     st.hud_flat.push(room_num.to_f32())
     st.hud_flat.push(st.raw_frame.tick.to_f32())
     st.hud_flat.push(st.raw_frame.score.to_f32())
@@ -314,7 +314,7 @@ priv fn reload_room(
     target_room: str
     keep_player_ghost: bool
 ) -> () fails { game2d.types.GameError } {
-    let doc = game2d.ffi.chrono.build_chrono_document_starting_at(target_room)
+    let doc = game2d.chrono.build_chrono_document_starting_at(target_room)
     let ghost_was_enabled = st.ghost.is_enabled()
     let next_ghost = if keep_player_ghost && st.recorder.len() >= 30u64 {
         st.recorder.to_playback()
@@ -328,7 +328,7 @@ priv fn reload_room(
 
     st.session = move sess
     st.rewind_buf.clear()
-    st.recorder = game2d.ffi.chrono.GhostRecorder.new(st.seed)
+    st.recorder = game2d.chrono.GhostRecorder.new(st.seed)
     st.ghost = move next_ghost
     st.raw_frame = move raw
     st.active_room = target_room.clone()
@@ -341,9 +341,9 @@ priv fn reload_room(
 }
 
 priv fn room_id_from_select(room_select: u32) -> Option<str> {
-    if room_select == 1u32 { return .Some(game2d.ffi.chrono.ROOM_1_ID.clone()) }
-    if room_select == 2u32 { return .Some(game2d.ffi.chrono.ROOM_2_ID.clone()) }
-    if room_select == 3u32 { return .Some(game2d.ffi.chrono.ROOM_3_ID.clone()) }
+    if room_select == 1u32 { return .Some(game2d.chrono.ROOM_1_ID.clone()) }
+    if room_select == 2u32 { return .Some(game2d.chrono.ROOM_2_ID.clone()) }
+    if room_select == 3u32 { return .Some(game2d.chrono.ROOM_3_ID.clone()) }
     .None
 }
 
@@ -353,11 +353,11 @@ pub fn engine_init(seed: u32, width: u32, height: u32) -> i32 needs { EngineSlot
     if width == 0u32 || height == 0u32 {
         return ERR_INVALID_ARGS
     }
-    let actual_seed = if seed == 0u32 { game2d.ffi.chrono.CHRONO_DEFAULT_SEED } else { seed }
+    let actual_seed = if seed == 0u32 { game2d.chrono.CHRONO_DEFAULT_SEED } else { seed }
     let res: Option<EngineState> = try {
-        let start_room = game2d.ffi.chrono.ROOM_1_ID.clone()
-        let doc = game2d.ffi.chrono.build_chrono_document_starting_at(start_room)
-        let clips = game2d.ffi.chrono.build_chrono_audio_clips()?
+        let start_room = game2d.chrono.ROOM_1_ID.clone()
+        let doc = game2d.chrono.build_chrono_document_starting_at(start_room)
+        let clips = game2d.chrono.build_chrono_audio_clips()?
         let (atlases, atlas_index_by_id) = build_sorted_atlases()
         let ghost = build_room_reference_ghost(start_room, clips)?
         let sess = game2d.sim.Session.new(doc, actual_seed)?
@@ -369,11 +369,11 @@ pub fn engine_init(seed: u32, width: u32, height: u32) -> i32 needs { EngineSlot
             clips: move clips
             atlases: move atlases
             atlas_index_by_id: move atlas_index_by_id
-            rewind_buf: game2d.ffi.chrono.RewindBuffer.default_buffer()
-            recorder: game2d.ffi.chrono.GhostRecorder.new(actual_seed)
+            rewind_buf: game2d.chrono.RewindBuffer.default_buffer()
+            recorder: game2d.chrono.GhostRecorder.new(actual_seed)
             ghost: move ghost
             raw_frame: move raw
-            viewport: game2d.ffi.render.Viewport2D.new(width.to_u64(), height.to_u64())
+            viewport: game2d.render2d.Viewport2D.new(width.to_u64(), height.to_u64())
             active_room: start_room
         }
         fill_silent_pcm(mut st.pcm_flat)
@@ -411,7 +411,7 @@ pub fn engine_resize(width: u32, height: u32) -> i32 needs { EngineSlot } {
     }
     let res = std.hot.try_with_box_mut<EngineState, i32>(handle, { mut st =>
         let prev_vp = st.viewport
-        st.viewport = game2d.ffi.render.Viewport2D.new(width.to_u64(), height.to_u64())
+        st.viewport = game2d.render2d.Viewport2D.new(width.to_u64(), height.to_u64())
         try {
             rebuild_cached_buffers(mut st)?
             0i32
@@ -487,7 +487,7 @@ pub fn engine_step(move_x: f32, aim_y: f32, flags: u32, room_select: u32) -> i32
         let my = std.f64.clamp(aim_y.to_f64(), -1.0, 1.0)
         let jump = (flags & FLAG_JUMP) != 0u32
         let dash = (flags & FLAG_DASH) != 0u32
-        let inp = game2d.ffi.chrono.make_chrono_input(game2d.ffi.chrono.ChronoControlInput {
+        let inp = game2d.chrono.make_chrono_input(game2d.chrono.ChronoControlInput {
             mx
             my
             jump
@@ -498,16 +498,16 @@ pub fn engine_step(move_x: f32, aim_y: f32, flags: u32, room_select: u32) -> i32
             let pre_snap = st.session.snapshot()?
             st.rewind_buf.push(move pre_snap)
             let raw = provide {
-                game2d.ffi.chrono.ChronoBehaviors,
+                game2d.chrono.ChronoBehaviors,
                 game2d.sim.GameAssets.Memory(st.clips.clone())
             } {
                 st.session.step(inp)?
             }
             st.recorder.record(inp, raw)
-            if game2d.ffi.chrono.frame_has_event(raw, "hazard_hit") {
+            if game2d.chrono.frame_has_event(raw, "hazard_hit") {
                 st.deaths = st.deaths + 1u64
             }
-            if game2d.ffi.chrono.frame_has_event(raw, "summit_cleared") {
+            if game2d.chrono.frame_has_event(raw, "summit_cleared") {
                 st.cleared = true
             }
             st.active_room = raw.scene_id.clone()

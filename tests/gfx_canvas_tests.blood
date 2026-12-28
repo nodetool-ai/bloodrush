@@ -392,7 +392,7 @@ test "gfx parity: flip_x and flip_y mirror sampled pixels identically in softwar
 
     // GPU parity: 3 sprites * 4 greedy-meshed quadrants * 2 tris = 24 triangles
     let dl = game2d.render2d.compile_frame(frame, vp)?
-    let tris = game2d.render2d.draw_list_to_tris_textured(dl, textures)
+    let tris = game2d.gpu.draw_list_to_tris_textured(dl, textures)
     assert tris.len() == 24u64
 
     // For e_norm (tris[0..8]): Red is TL (x in [10,30], y in [25,45])
@@ -405,7 +405,7 @@ test "gfx parity: flip_x and flip_y mirror sampled pixels identically in softwar
     assert std.simd.f32x2.lane(tris[16].a, 0) < 130.0f32
     assert std.simd.f32x2.lane(tris[16].a, 1) >= 45.0f32
 
-    let gpu_rep = game2d.render2d.verify_gpu_headless_textured(dl, textures)
+    let gpu_rep = game2d.gpu.verify_gpu_headless_textured(dl, textures)
     assert gpu_rep.presented >= 1u64
     assert gpu_rep.triangles == 24u64
 }
@@ -464,7 +464,7 @@ test "gfx parity: 2D lighting modulates lit sprites and leaves unlit sprites unm
 
     // GPU parity: each solid 4x4 panel greedy-meshes into 1 rect (2 tris) => 6 tris total
     let dl = game2d.render2d.compile_frame(frame, vp)?
-    let tris = game2d.render2d.draw_list_to_tris_textured(dl, textures)
+    let tris = game2d.gpu.draw_list_to_tris_textured(dl, textures)
     assert tris.len() == 6u64
     let (gu_r, _, _) = gfx_ink_to_rgb_u8(tris[0].ink_a)
     let (gd_r, _, _) = gfx_ink_to_rgb_u8(tris[2].ink_a)
@@ -479,12 +479,12 @@ test "gfx parity: 2D lighting modulates lit sprites and leaves unlit sprites unm
 // ============================================================================
 
 test "gfx visual richness: Chrono Dash renders multi-color textured sprites (>20 RGB colors) in both software and GPU" {
-    let textures = game2d.chrono_dash.build_chrono_textures()
-    let bank = game2d.chrono_dash.build_chrono_sprite_bank()
+    let textures = game2d.chrono.build_chrono_textures()
+    let bank = game2d.chrono.build_chrono_sprite_bank()
     assert bank.len() >= 10u64
 
     // Hero sprite sheet alone is genuine multi-color pixel art (not a flat box)
-    let .Some(hero_img) = bank.get(game2d.chrono_dash.ASSET_HERO) else {
+    let .Some(hero_img) = bank.get(game2d.chrono.ASSET_HERO) else {
         assert false
         return
     }
@@ -499,23 +499,23 @@ test "gfx visual richness: Chrono Dash renders multi-color textured sprites (>20
     assert sw_colors > 20u64
 
     // Native GPU (ui.FakeShell) textured rendering on Room 1 scene produces >20 distinct RGB vertex colors
-    let doc = game2d.chrono_dash.build_chrono_document()
-    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    let doc = game2d.chrono.build_chrono_document()
+    let clips = game2d.chrono.build_chrono_audio_clips()?
     let gpu_frame = provide {
-        game2d.chrono_dash.ChronoBehaviors,
+        game2d.chrono.ChronoBehaviors,
         game2d.sim.GameAssets.Memory(clips)
     } {
-        let sess = game2d.sim.Session.new(doc, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        let sess = game2d.sim.Session.new(doc, game2d.chrono.CHRONO_DEFAULT_SEED)?
         sess.step(game2d.types.TickInput { move_vec: .Some(game2d.types.Vec2.new(1.0, 0.0)) })?
     }
     let vp = game2d.render2d.Viewport2D.new(320u64, 180u64)
     let dl = game2d.render2d.compile_frame(gpu_frame, vp)?
-    let tris = game2d.render2d.draw_list_to_tris_textured(dl, textures)
+    let tris = game2d.gpu.draw_list_to_tris_textured(dl, textures)
     assert tris.len() > dl.quads.len() * 2u64
     let gpu_colors = gfx_count_distinct_tri_rgb(tris)
     assert gpu_colors > 20u64
 
-    let gpu_rep = game2d.render2d.verify_gpu_headless_textured(dl, textures)
+    let gpu_rep = game2d.gpu.verify_gpu_headless_textured(dl, textures)
     assert gpu_rep.presented >= 1u64
     assert gpu_rep.triangles == tris.len()
 }
@@ -560,12 +560,12 @@ test "gfx visual richness: Ember Leap renders multi-color textured sprites (>20 
     }
     let vp = game2d.render2d.Viewport2D.new(320u64, 180u64)
     let dl = game2d.render2d.compile_frame(gpu_frame, vp)?
-    let tris = game2d.render2d.draw_list_to_tris_textured(dl, textures)
+    let tris = game2d.gpu.draw_list_to_tris_textured(dl, textures)
     assert tris.len() > dl.quads.len() * 2u64
     let gpu_colors = gfx_count_distinct_tri_rgb(tris)
     assert gpu_colors > 20u64
 
-    let gpu_rep = game2d.render2d.verify_gpu_headless_textured(dl, textures)
+    let gpu_rep = game2d.gpu.verify_gpu_headless_textured(dl, textures)
     assert gpu_rep.presented >= 1u64
     assert gpu_rep.triangles == tris.len()
 }

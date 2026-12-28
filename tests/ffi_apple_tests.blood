@@ -25,7 +25,9 @@ test "ffi invariant: core packages remain 100% FFI-free and src/ffi avoids macOS
             "src/physics2d",
             "src/document",
             "src/audio",
-            "src/sim"
+            "src/sim",
+            "src/render2d",
+            "examples/chrono_dash/core"
         ]
         let ffi_tokens: Vec<str> = [
             "@export",
@@ -46,13 +48,16 @@ test "ffi invariant: core packages remain 100% FFI-free and src/ffi avoids macOS
             }
         }
 
-        // src/ffi/package.blood must NOT pull macOS-only UI/Metal packages so iOS/iOSSim staticlibs archive cleanly
-        let ffi_pkg = std.sys.Fs.read_text("src/ffi/package.blood")?
-        let ffi_pkg_code = strip_line_comments_lower(ffi_pkg)?
-        assert !contains_substr(ffi_pkg_code, "\"ui\"")
-        assert !contains_substr(ffi_pkg_code, "\"ui.app\"")
-        assert !contains_substr(ffi_pkg_code, "\"game2d.render2d\"")
-        assert !contains_substr(ffi_pkg_code, "\"game2d.metal\"")
+        // Both shared packages must stay usable in Apple static archives.
+        let ffi_pkg = strip_line_comments_lower(std.sys.Fs.read_text("src/ffi/package.blood")?)?
+        assert contains_substr(ffi_pkg, "\"game2d.render2d\"")
+        assert contains_substr(ffi_pkg, "\"game2d.chrono\"")
+        for path in ["src/ffi/package.blood", "src/render2d/package.blood", "examples/chrono_dash/core/package.blood"] {
+            let code = strip_line_comments_lower(std.sys.Fs.read_text(path)?)?
+            for dep in ["ui", "ui.app", "game2d.gpu", "game2d.metal", "game2d.chrono_dash"] {
+                assert !contains_substr(code, "\"${dep}\"")
+            }
+        }
     }
 }
 

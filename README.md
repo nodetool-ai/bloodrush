@@ -6,7 +6,7 @@ Zero NodeTool, Qt, Jolt, EnTT, or Luau dependencies. Core simulation, generation
 
 ## Architecture
 
-Dependencies flow strictly downward across 11 workspace packages (`workspace.blood`):
+Dependencies flow strictly downward across workspace packages (`workspace.blood`):
 
 | Package | Path | Role |
 |---|---|---|
@@ -16,7 +16,9 @@ Dependencies flow strictly downward across 11 workspace packages (`workspace.blo
 | `game2d.document` | `src/document/` | Typed `Document2D`/`Scene2D`/`Prefab2D`, iterative 3-color DFS prefab & parent cycle rejection, `resolve_prefabs`, `validate_and_expand_spawn`, transactional `Document` with exact inverse undo/redo, and boundary-only `@derive(std.Json)` codecs |
 | `game2d.audio` | `src/audio/` | Pure zero-FFI deterministic 48 kHz stereo PCM mixer (800 frames per 60 Hz tick), PCM16/float32 WAV decode/encode, bus volume/mute routing, spatial pan/attenuation, and voice `snapshot`/`restore` |
 | `game2d.sim` | `src/sim/` | Fixed 60 Hz 9-phase `Session`, typed `BehaviorHost` interface (8 lifecycle hooks returning `Vec<Command>`), pure `SaveStore`/`GameAssets` capabilities, `@overflow(wrap)` LCG RNG, lazy atomic tick rollback, `SessionSnapshot`, and `run_replay` with digests |
-| `game2d.render2d` | `src/render2d/` | Stateless `Frame2D -> DrawList` compiler, deterministic zero-FFI software rasterizer & binary PPM P6 renderer with SHA-256 frame digest, and native GPU backend using `pkg/ui` & `pkg/ui.app` |
+| `game2d.render2d` | `src/render2d/` | Stateless `Frame2D -> DrawList` compiler, deterministic zero-FFI software rasterizer & binary PPM P6 renderer with SHA-256 frame digest, procedural canvases and sprite atlases |
+| `game2d.gpu` | `src/gpu/` | Native GPU backend using `pkg/ui` and `pkg/ui.app` |
+| `game2d.chrono` | `examples/chrono_dash/core/` | Chrono Dash gameplay, rewind, sprites and audio shared by the Blood host and Apple FFI |
 | `game2d.cli` | `src/cli/` | Standalone CLI (`check`, `replay`, `run`) |
 | `game2d.demo` | `examples/demo/` | Standalone playable 2D platformer demo (**Ember Leap**) authored with typed Blood behaviors and zero external assets |
 | `game2d.chrono_dash` | `examples/chrono_dash/` | 3-room precision 2D dash platformer (**Chrono Dash**) with 8-way air dash, crumbling stones, wall-jumps, real-time `RewindBuffer` time-rewind, deterministic `GhostPlayback`, and native GPU windowing |
@@ -109,6 +111,8 @@ To use the backend from another game, add a dependency on `game2d.metal` with `a
 
 Window mode controls: `A`/`D` or `Left`/`Right` move, `W`/`Up` aim up, `S`/`Down` aim down, `Space`/`Z` jump or wall-jump, `X`/`Shift`/`K` dash, hold `R` to rewind frame-by-frame, `G` toggle ghost overlay, `1`/`2`/`3` jump to room, `Backspace` restart room, `Esc` quit.
 
+The Apple static library imports `game2d.chrono` and `game2d.render2d` directly. Keep these packages free of UI dependencies so the archive builds without native window framework flags. Window helpers formerly in `game2d.render2d` now live in `game2d.gpu`. The Chrono Dash entry point remains `game2d.chrono_dash.main`.
+
 ## Native Apple Shell (macOS + iOS Metal)
 
 Chrono Dash also ships a shared Swift + Metal + `AVAudioEngine` + SwiftUI shell in `platforms/apple/` linking directly against the zero-JSON Blood C-ABI static library (`src/ffi/`, `build/apple/game2d_ffi.h`) across **macOS**, **iOS Simulator**, and **iOS device** (`arm64`) — no manual Xcode project setup required.
@@ -159,7 +163,7 @@ let bank = game2d.render2d.SpriteBank.new()
 bank.register_sheet("hero", sheet)
 ```
 
-See `examples/chrono_dash/sprites.blood` and `examples/demo/sprites.blood` for full multi-frame sprite sheets, tilesets, and starfield/peak backdrops.
+See `examples/chrono_dash/core/sprites.blood` and `examples/demo/sprites.blood` for full multi-frame sprite sheets, tilesets, and starfield/peak backdrops.
 
 ## WebAssembly Target
 

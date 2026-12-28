@@ -1,4 +1,4 @@
-namespace game2d.ffi.chrono
+namespace game2d.chrono
 
 // ChronoBehaviors: Precision 2D platformer BehaviorHost for Chrono Dash.
 // Implements coyote time, jump buffering, variable jump cut, 8-directional air dash

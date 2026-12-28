@@ -1,0 +1,11 @@
+Package {
+    name: "game2d.chrono"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "game2d.types" }
+        Dep { name: "game2d.document" }
+        Dep { name: "game2d.audio" }
+        Dep { name: "game2d.sim" }
+        Dep { name: "game2d.render2d" }
+    ]
+}

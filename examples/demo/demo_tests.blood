@@ -54,7 +54,7 @@ test "demo headless playthrough collects embers, mixes audio, renders PPM and GP
     let sess = game2d.sim.Session.new(doc, 2026u32)?
     let frame = sess.frame()?
     let dl = game2d.render2d.compile_frame(frame, game2d.render2d.Viewport2D.new(320, 180))?
-    let gpu = game2d.render2d.verify_gpu_headless_textured(dl, textures)
+    let gpu = game2d.gpu.verify_gpu_headless_textured(dl, textures)
     assert gpu.presented >= 1
     assert gpu.triangles > dl.quads.len() * 2
     assert gpu.quads > 0

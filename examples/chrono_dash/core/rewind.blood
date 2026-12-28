@@ -1,4 +1,4 @@
-namespace game2d.ffi.chrono
+namespace game2d.chrono
 
 // Time-rewind ring buffer, deterministic ghost recorder/playback, and scripted 3-room speedrun traces.
 

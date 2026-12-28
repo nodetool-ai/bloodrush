@@ -1,4 +1,4 @@
-namespace game2d.render2d
+namespace game2d.gpu
 
 /// Converts a game2d.types.Color to a Blood `ui.Color` (linear RGBA).
 pub fn to_ui_color(c: game2d.types.Color) -> ui.Color {
@@ -11,8 +11,8 @@ pub fn to_ui_color(c: game2d.types.Color) -> ui.Color {
 }
 
 priv fn lit_vertex_color(
-    q: DrawQuad
-    lighting: ResolvedLighting2D
+    q: game2d.render2d.DrawQuad
+    lighting: game2d.render2d.ResolvedLighting2D
     wx: f64
     wy: f64
 ) -> ui.Color {
@@ -24,7 +24,7 @@ priv fn lit_vertex_color(
             a: q.opacity.to_f32()
         }
     }
-    let (lr, lg, lb) = eval_lighting(lighting, wx, wy)
+    let (lr, lg, lb) = game2d.render2d.eval_lighting(lighting, wx, wy)
     ui.Color {
         r: (q.tint.r * lr).to_f32()
         g: (q.tint.g * lg).to_f32()
@@ -34,8 +34,8 @@ priv fn lit_vertex_color(
 }
 
 priv fn lit_texel_color(
-    q: DrawQuad
-    lighting: ResolvedLighting2D
+    q: game2d.render2d.DrawQuad
+    lighting: game2d.render2d.ResolvedLighting2D
     tr: f64
     tg: f64
     tb: f64
@@ -55,7 +55,7 @@ priv fn lit_texel_color(
             a: ba.to_f32()
         }
     }
-    let (lr, lg, lb) = eval_lighting(lighting, wx, wy)
+    let (lr, lg, lb) = game2d.render2d.eval_lighting(lighting, wx, wy)
     ui.Color {
         r: (br * lr).to_f32()
         g: (bg * lg).to_f32()
@@ -64,7 +64,7 @@ priv fn lit_texel_color(
     }
 }
 
-priv fn pixel_matches(img: RgbaImage, x: u64, y: u64, r: u8, g: u8, b: u8, a: u8) -> bool {
+priv fn pixel_matches(img: game2d.render2d.RgbaImage, x: u64, y: u64, r: u8, g: u8, b: u8, a: u8) -> bool {
     let idx = (y * img.width + x) * 4
     img.pixels[idx] == r
         && img.pixels[idx + 1] == g
@@ -73,12 +73,12 @@ priv fn pixel_matches(img: RgbaImage, x: u64, y: u64, r: u8, g: u8, b: u8, a: u8
 }
 
 priv fn emit_textured_quad(
-    q: DrawQuad
-    lighting: ResolvedLighting2D
-    img: RgbaImage
+    q: game2d.render2d.DrawQuad
+    lighting: game2d.render2d.ResolvedLighting2D
+    img: game2d.render2d.RgbaImage
     mut tris: Vec<ui.engine.TriInst>
 ) {
-    let (rx, ry, rw, rh) = resolve_sprite_rect(img, q.frame)
+    let (rx, ry, rw, rh) = game2d.render2d.resolve_sprite_rect(img, q.frame)
     if rw == 0 || rh == 0 { return }
 
     let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
@@ -191,12 +191,12 @@ priv fn emit_textured_quad(
     }
 }
 
-/// Compiles every quad in a DrawList into Gouraud-shaded GPU `ui.engine.TriInst` triangles,
+/// Compiles every quad in a game2d.render2d.DrawList into Gouraud-shaded GPU `ui.engine.TriInst` triangles,
 /// greedy-meshing matching non-transparent pixels from `textures` (with `SpriteFrame`, `flip_x`,
 /// `flip_y`, rotation, tint, opacity, and per-vertex 2D lighting).
 pub fn draw_list_to_tris_textured(
-    dl: DrawList
-    textures: Map<str, RgbaImage>
+    dl: game2d.render2d.DrawList
+    textures: Map<str, game2d.render2d.RgbaImage>
 ) -> Vec<ui.engine.TriInst> {
     let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(dl.quads.len() * 2)
     for q in dl.quads {
@@ -226,8 +226,8 @@ pub fn draw_list_to_tris_textured(
     move tris
 }
 
-/// Compiles every quad in a DrawList into Gouraud-shaded GPU `ui.engine.TriInst` triangles.
-pub fn draw_list_to_tris(dl: DrawList) -> Vec<ui.engine.TriInst> {
+/// Compiles every quad in a game2d.render2d.DrawList into Gouraud-shaded GPU `ui.engine.TriInst` triangles.
+pub fn draw_list_to_tris(dl: game2d.render2d.DrawList) -> Vec<ui.engine.TriInst> {
     let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(dl.quads.len() * 2)
     for q in dl.quads {
         let c0 = lit_vertex_color(q, dl.lighting, q.wx0, q.wy0)
@@ -428,7 +428,7 @@ pub fn draw_controls_dock<Msg>(
     }
 }
 
-priv fn paint_hud_to_view<Msg>(hud: Vec<HudDrawCmd>, viewport: Viewport2D, mut v: ui.View<Msg>) {
+priv fn paint_hud_to_view<Msg>(hud: Vec<game2d.render2d.HudDrawCmd>, viewport: game2d.render2d.Viewport2D, mut v: ui.View<Msg>) {
     let vh = viewport.height.to_f32()
     let base_pt = clamp_f32(vh * 0.025f32, 10.5f32, 16.5f32)
     for cmd in hud {
@@ -550,7 +550,7 @@ priv fn paint_hud_to_view<Msg>(hud: Vec<HudDrawCmd>, viewport: Viewport2D, mut v
 /// pixel-exact `game2d_playfield` box. Call inside a centered `.Fill` stage container when
 /// the host renders its own responsive native `pkg/ui` chrome.
 pub fn draw_world_to_view_framed<Msg>(
-    dl: DrawList
+    dl: game2d.render2d.DrawList
     border_color: ui.Color
     mut v: ui.View<Msg>
 ) {
@@ -574,14 +574,14 @@ pub fn draw_world_to_view_framed<Msg>(
 }
 
 /// Paints only the compiled world playfield (no legacy `Frame2D.hud` boxes).
-pub fn draw_world_to_view<Msg>(dl: DrawList, mut v: ui.View<Msg>) {
+pub fn draw_world_to_view<Msg>(dl: game2d.render2d.DrawList, mut v: ui.View<Msg>) {
     draw_world_to_view_framed(dl, ui.Color.from_rgb(0x1E293Bu32, 0.85f32), mut v)
 }
 
 /// Paints only the textured world playfield (no legacy `Frame2D.hud` boxes) with a custom frame border.
 pub fn draw_world_to_view_textured_framed<Msg>(
-    dl: DrawList
-    textures: Map<str, RgbaImage>
+    dl: game2d.render2d.DrawList
+    textures: Map<str, game2d.render2d.RgbaImage>
     border_color: ui.Color
     mut v: ui.View<Msg>
 ) {
@@ -606,8 +606,8 @@ pub fn draw_world_to_view_textured_framed<Msg>(
 
 /// Paints only the textured world playfield (no legacy `Frame2D.hud` boxes).
 pub fn draw_world_to_view_textured<Msg>(
-    dl: DrawList
-    textures: Map<str, RgbaImage>
+    dl: game2d.render2d.DrawList
+    textures: Map<str, game2d.render2d.RgbaImage>
     mut v: ui.View<Msg>
 ) {
     draw_world_to_view_textured_framed(dl, textures, ui.Color.from_rgb(0x1E293Bu32, 0.85f32), mut v)
@@ -621,7 +621,7 @@ pub fn render_world_to_view<Msg>(
     mut v: ui.View<Msg>
 ) fails { game2d.types.GameError } {
     let fit = fit_aspect_viewport(avail_w, avail_h, camera_aspect(frame.camera))
-    let dl = compile_frame(frame, Viewport2D.new(fit.width, fit.height))?
+    let dl = game2d.render2d.compile_frame(frame, game2d.render2d.Viewport2D.new(fit.width, fit.height))?
     draw_world_to_view(dl, mut v)
 }
 
@@ -631,12 +631,12 @@ pub fn render_world_to_view_textured_framed<Msg>(
     frame: game2d.types.Frame2D
     avail_w: f32
     avail_h: f32
-    textures: Map<str, RgbaImage>
+    textures: Map<str, game2d.render2d.RgbaImage>
     border_color: ui.Color
     mut v: ui.View<Msg>
 ) fails { game2d.types.GameError } {
     let fit = fit_aspect_viewport(avail_w, avail_h, camera_aspect(frame.camera))
-    let dl = compile_frame(frame, Viewport2D.new(fit.width, fit.height))?
+    let dl = game2d.render2d.compile_frame(frame, game2d.render2d.Viewport2D.new(fit.width, fit.height))?
     draw_world_to_view_textured_framed(dl, textures, border_color, mut v)
 }
 
@@ -645,7 +645,7 @@ pub fn render_world_to_view_textured<Msg>(
     frame: game2d.types.Frame2D
     avail_w: f32
     avail_h: f32
-    textures: Map<str, RgbaImage>
+    textures: Map<str, game2d.render2d.RgbaImage>
     mut v: ui.View<Msg>
 ) fails { game2d.types.GameError } {
     render_world_to_view_textured_framed(
@@ -653,10 +653,10 @@ pub fn render_world_to_view_textured<Msg>(
     )?
 }
 
-/// Paints a compiled DrawList onto a Blood native GPU `ui.View<Msg>`:
+/// Paints a compiled game2d.render2d.DrawList onto a Blood native GPU `ui.View<Msg>`:
 /// fills 100% of the container with a centered playfield (`game2d_playfield`)
 /// holding Gouraud-shaded `View.tris` and polished `Frame2D.hud` overlays.
-pub fn draw_list_to_view<Msg>(dl: DrawList, mut v: ui.View<Msg>) {
+pub fn draw_list_to_view<Msg>(dl: game2d.render2d.DrawList, mut v: ui.View<Msg>) {
     let vw = dl.viewport.width.to_f32()
     let vh = dl.viewport.height.to_f32()
     let live = v.vp()
@@ -704,26 +704,26 @@ pub fn draw_list_to_view<Msg>(dl: DrawList, mut v: ui.View<Msg>) {
 /// dynamically scaling and centering the authored camera aspect ratio inside the live window size.
 pub fn render_frame_to_view<Msg>(
     frame: game2d.types.Frame2D
-    viewport: Viewport2D
+    viewport: game2d.render2d.Viewport2D
     mut v: ui.View<Msg>
 ) fails { game2d.types.GameError } {
     let live_w = v.width()
     let live_h = v.height()
     let target_vp = if live_w >= 1.0f32 && live_h >= 1.0f32 {
         let fit = fit_aspect_viewport(live_w, live_h, camera_aspect(frame.camera))
-        Viewport2D.new(fit.width, fit.height)
+        game2d.render2d.Viewport2D.new(fit.width, fit.height)
     } else {
         viewport
     }
-    let dl = compile_frame(frame, target_vp)?
+    let dl = game2d.render2d.compile_frame(frame, target_vp)?
     draw_list_to_view(dl, mut v)
 }
 
-/// Paints a compiled DrawList with procedural `RgbaImage` textures onto a Blood native GPU `ui.View<Msg>`,
+/// Paints a compiled game2d.render2d.DrawList with procedural `game2d.render2d.RgbaImage` textures onto a Blood native GPU `ui.View<Msg>`,
 /// filling 100% of the container and centering the playfield cleanly.
 pub fn draw_list_to_view_textured<Msg>(
-    dl: DrawList
-    textures: Map<str, RgbaImage>
+    dl: game2d.render2d.DrawList
+    textures: Map<str, game2d.render2d.RgbaImage>
     mut v: ui.View<Msg>
 ) {
     let vw = dl.viewport.width.to_f32()
@@ -769,30 +769,30 @@ pub fn draw_list_to_view_textured<Msg>(
     }
 }
 
-/// Compiles a Frame2D and paints it with procedural `RgbaImage` textures onto a Blood GPU `ui.View<Msg>`,
+/// Compiles a Frame2D and paints it with procedural `game2d.render2d.RgbaImage` textures onto a Blood GPU `ui.View<Msg>`,
 /// dynamically scaling and centering the authored camera aspect ratio inside the live window size.
 pub fn render_frame_to_view_textured<Msg>(
     frame: game2d.types.Frame2D
-    viewport: Viewport2D
-    textures: Map<str, RgbaImage>
+    viewport: game2d.render2d.Viewport2D
+    textures: Map<str, game2d.render2d.RgbaImage>
     mut v: ui.View<Msg>
 ) fails { game2d.types.GameError } {
     let live_w = v.width()
     let live_h = v.height()
     let target_vp = if live_w >= 1.0f32 && live_h >= 1.0f32 {
         let fit = fit_aspect_viewport(live_w, live_h, camera_aspect(frame.camera))
-        Viewport2D.new(fit.width, fit.height)
+        game2d.render2d.Viewport2D.new(fit.width, fit.height)
     } else {
         viewport
     }
-    let dl = compile_frame(frame, target_vp)?
+    let dl = game2d.render2d.compile_frame(frame, target_vp)?
     draw_list_to_view_textured(dl, textures, mut v)
 }
 
-/// Paints a compiled DrawList with its legacy `Frame2D.hud` inside a framed `game2d_playfield`
+/// Paints a compiled game2d.render2d.DrawList with its legacy `Frame2D.hud` inside a framed `game2d_playfield`
 /// (without an extra full-window backdrop), for embedding inside a chrome-wrapped stage.
 pub fn draw_list_in_stage<Msg>(
-    dl: DrawList
+    dl: game2d.render2d.DrawList
     border_color: ui.Color
     mut v: ui.View<Msg>
 ) {
@@ -865,12 +865,12 @@ pub fn game_window_lint_config() -> ui.LayoutLintConfig {
 priv enum NoopMsg { None }
 
 priv struct TexturedGpuState {
-    dl: DrawList
-    textures: Map<str, RgbaImage>
+    dl: game2d.render2d.DrawList
+    textures: Map<str, game2d.render2d.RgbaImage>
 }
 
 /// Steps the Blood `ui` GPU encoder headlessly against `ui.FakeShell` (no display server required).
-pub fn verify_gpu_headless(dl: DrawList) -> HeadlessGpuReport {
+pub fn verify_gpu_headless(dl: game2d.render2d.DrawList) -> HeadlessGpuReport {
     let vw = dl.viewport.width.to_f32()
     let vh = dl.viewport.height.to_f32()
     let tri_count = dl.quads.len() * 2
@@ -890,8 +890,8 @@ pub fn verify_gpu_headless(dl: DrawList) -> HeadlessGpuReport {
 
 /// Steps the textured Blood `ui` GPU encoder headlessly against `ui.FakeShell`.
 pub fn verify_gpu_headless_textured(
-    dl: DrawList
-    textures: Map<str, RgbaImage>
+    dl: game2d.render2d.DrawList
+    textures: Map<str, game2d.render2d.RgbaImage>
 ) -> HeadlessGpuReport {
     let vw = dl.viewport.width.to_f32()
     let vh = dl.viewport.height.to_f32()

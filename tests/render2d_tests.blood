@@ -152,7 +152,7 @@ test "render2d: bounded 32-light cap, viewport validation, and headless GPU repo
     let dl = game2d.render2d.compile_frame(frame, vp)?
     assert dl.stats.quads == 1
     assert dl.stats.hud_commands == 1
-    let report = game2d.render2d.verify_gpu_headless(dl)
+    let report = game2d.gpu.verify_gpu_headless(dl)
     assert report.presented >= 1
     assert report.triangles == 2
 }

@@ -14,13 +14,13 @@ priv struct GenericRenderViewState {
 }
 
 priv struct DockProbeState {
-    hints: Vec<game2d.render2d.KeycapHint>
+    hints: Vec<game2d.gpu.KeycapHint>
     dock_h: f32 = 42.0f32
     compact: bool = false
 }
 
 priv fn ui_assert_three_band_layout(
-    rep: game2d.render2d.GpuLayoutReport
+    rep: game2d.gpu.GpuLayoutReport
     exp_w: f32
     exp_h: f32
     min_tris: u64
@@ -161,11 +161,11 @@ priv fn make_layout_sample_frame() -> game2d.types.Frame2D {
 priv fn ui_draw_generic_view(st: GenericRenderViewState, mut v: ui.View<LayoutTestMsg>) {
     try {
         if st.textured {
-            game2d.render2d.render_frame_to_view_textured(
+            game2d.gpu.render_frame_to_view_textured(
                 st.frame, st.fallback_vp, st.textures, mut v
             )?
         } else {
-            game2d.render2d.render_frame_to_view(st.frame, st.fallback_vp, mut v)?
+            game2d.gpu.render_frame_to_view(st.frame, st.fallback_vp, mut v)?
         }
     } catch {
         game2d.types.GameError { message, .. } => {
@@ -188,7 +188,7 @@ priv fn ui_assert_generic_render_view(
 ) fails { game2d.types.GameError } {
     assert shell.presented >= 1u64
     assert scene.reads_viewport()
-    let findings = ui.lint_layout(scene, game2d.render2d.game_window_lint_config())
+    let findings = ui.lint_layout(scene, game2d.gpu.game_window_lint_config())
     if !findings.is_empty() {
         let f = findings[0]
         let slug = ui.LayoutRule.slug(f.rule)
@@ -211,7 +211,7 @@ priv fn ui_assert_generic_render_view(
     assert std.f32.abs(vp_r.h - exp_h) <= 0.5f32
 
     // Playfield matches fit_aspect_viewport and sits centered inside viewport
-    let expected = game2d.render2d.fit_aspect_viewport(exp_w, exp_h, target_aspect)
+    let expected = game2d.gpu.fit_aspect_viewport(exp_w, exp_h, target_aspect)
     assert std.f32.abs(pf_r.w - expected.width.to_f32()) <= 1.0f32
     assert std.f32.abs(pf_r.h - expected.height.to_f32()) <= 1.0f32
     let left_m = pf_r.x - vp_r.x
@@ -244,7 +244,7 @@ test "ui layout property: fit_aspect_viewport stays bounded, centered, and aspec
         } else {
             21.0 / 9.0
         }
-        let fit = game2d.render2d.fit_aspect_viewport(aw, ah, target_aspect)
+        let fit = game2d.gpu.fit_aspect_viewport(aw, ah, target_aspect)
         let fw = fit.width.to_f32()
         let fh = fit.height.to_f32()
         let fits_bounds = fit.width >= 1u64
@@ -439,14 +439,14 @@ test "ui layout: generic render_frame_to_view (solid + textured) fills live shel
 
     // Dynamic resize sequence on textured Chrono Dash frame via render_frame_to_view_textured:
     // 960x540 -> 1920x1080 -> 2560x1080 -> 800x700
-    let chrono_doc = game2d.chrono_dash.build_chrono_document()
-    let chrono_clips = game2d.chrono_dash.build_chrono_audio_clips()?
-    let chrono_tex = game2d.chrono_dash.build_chrono_textures()
+    let chrono_doc = game2d.chrono.build_chrono_document()
+    let chrono_clips = game2d.chrono.build_chrono_audio_clips()?
+    let chrono_tex = game2d.chrono.build_chrono_textures()
     let chrono_frame = provide {
-        game2d.chrono_dash.ChronoBehaviors,
+        game2d.chrono.ChronoBehaviors,
         game2d.sim.GameAssets.Memory(chrono_clips)
     } {
-        let sess = game2d.sim.Session.new(chrono_doc, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        let sess = game2d.sim.Session.new(chrono_doc, game2d.chrono.CHRONO_DEFAULT_SEED)?
         sess.step(game2d.types.TickInput { move_vec: .Some(game2d.types.Vec2.new(1.0, 0.0)) })?
     }
 
@@ -496,7 +496,7 @@ priv fn ui_draw_dock_probe(st: DockProbeState, mut v: ui.View<LayoutTestMsg>) {
         style: root_style
     }) { mut v =>
         v.col("dock_probe_spacer", ui.Box { w: .Fill, h: .Fill }) { mut _v => }
-        game2d.render2d.draw_controls_dock(
+        game2d.gpu.draw_controls_dock(
             "probe_dock",
             st.hints,
             st.dock_h,
@@ -508,15 +508,15 @@ priv fn ui_draw_dock_probe(st: DockProbeState, mut v: ui.View<LayoutTestMsg>) {
 }
 
 test "ui layout: controls dock chips stay unclipped, non-overlapping, and centered across resolutions" {
-    let chrono_hints: Vec<game2d.render2d.KeycapHint> = [
-        game2d.render2d.KeycapHint { key: "A/D", label: "Move" }
-        game2d.render2d.KeycapHint { key: "Space", label: "Jump" }
-        game2d.render2d.KeycapHint { key: "X", label: "Dash" }
-        game2d.render2d.KeycapHint { key: "R", label: "Rewind" }
-        game2d.render2d.KeycapHint { key: "G", label: "Ghost" }
-        game2d.render2d.KeycapHint { key: "1-3", label: "Rooms" }
-        game2d.render2d.KeycapHint { key: "Bksp", label: "Reset" }
-        game2d.render2d.KeycapHint { key: "Esc", label: "Quit" }
+    let chrono_hints: Vec<game2d.gpu.KeycapHint> = [
+        game2d.gpu.KeycapHint { key: "A/D", label: "Move" }
+        game2d.gpu.KeycapHint { key: "Space", label: "Jump" }
+        game2d.gpu.KeycapHint { key: "X", label: "Dash" }
+        game2d.gpu.KeycapHint { key: "R", label: "Rewind" }
+        game2d.gpu.KeycapHint { key: "G", label: "Ghost" }
+        game2d.gpu.KeycapHint { key: "1-3", label: "Rooms" }
+        game2d.gpu.KeycapHint { key: "Bksp", label: "Reset" }
+        game2d.gpu.KeycapHint { key: "Esc", label: "Quit" }
     ]
 
     let configs: Vec<(f32, f32, f32, bool)> = [
@@ -538,7 +538,7 @@ test "ui layout: controls dock chips stay unclipped, non-overlapping, and center
         let shell = ui.FakeShell {}
         let _ = scene.step_outline_with(st, mut shell, ui.OutlineText {}, ui_draw_dock_probe)
         assert shell.presented >= 1u64
-        let findings = ui.lint_layout(scene, game2d.render2d.game_window_lint_config())
+        let findings = ui.lint_layout(scene, game2d.gpu.game_window_lint_config())
         assert findings.is_empty()
 
         let root_id = ui.Id.root().child("dock_probe_root")
@@ -591,14 +591,14 @@ test "ui layout: Chrono Dash and Ember Leap retain multi-color textured sprites 
     let chrono_rep = game2d.chrono_dash.verify_chrono_gpu_resize(960u64, 540u64, 1920u64, 1080u64)?
     assert chrono_rep.triangles > 100u64
 
-    let c_doc = game2d.chrono_dash.build_chrono_document()
-    let c_clips = game2d.chrono_dash.build_chrono_audio_clips()?
-    let c_tex = game2d.chrono_dash.build_chrono_textures()
+    let c_doc = game2d.chrono.build_chrono_document()
+    let c_clips = game2d.chrono.build_chrono_audio_clips()?
+    let c_tex = game2d.chrono.build_chrono_textures()
     let c_frame = provide {
-        game2d.chrono_dash.ChronoBehaviors,
+        game2d.chrono.ChronoBehaviors,
         game2d.sim.GameAssets.Memory(c_clips)
     } {
-        let sess = game2d.sim.Session.new(c_doc, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        let sess = game2d.sim.Session.new(c_doc, game2d.chrono.CHRONO_DEFAULT_SEED)?
         sess.step(game2d.types.TickInput { move_vec: .Some(game2d.types.Vec2.new(1.0, 0.0)) })?
     }
     let c_vp = game2d.render2d.Viewport2D.new(
@@ -606,7 +606,7 @@ test "ui layout: Chrono Dash and Ember Leap retain multi-color textured sprites 
         chrono_rep.playfield_rect.h.to_i64().to_u64()
     )
     let c_dl = game2d.render2d.compile_frame(c_frame, c_vp)?
-    let c_tris = game2d.render2d.draw_list_to_tris_textured(c_dl, c_tex)
+    let c_tris = game2d.gpu.draw_list_to_tris_textured(c_dl, c_tex)
     assert c_tris.len() > 100u64
     assert gfx_count_distinct_tri_rgb(c_tris) > 20u64
 
@@ -630,7 +630,7 @@ test "ui layout: Chrono Dash and Ember Leap retain multi-color textured sprites 
         demo_rep.playfield_rect.h.to_i64().to_u64()
     )
     let d_dl = game2d.render2d.compile_frame(d_frame, d_vp)?
-    let d_tris = game2d.render2d.draw_list_to_tris_textured(d_dl, d_tex)
+    let d_tris = game2d.gpu.draw_list_to_tris_textured(d_dl, d_tex)
     assert d_tris.len() > 100u64
     assert gfx_count_distinct_tri_rgb(d_tris) > 20u64
 }

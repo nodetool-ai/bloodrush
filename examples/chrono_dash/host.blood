@@ -16,7 +16,7 @@ pub struct ChronoRunSummary {
     pub rewind_verified: bool = false
     pub ghost_determinism_verified: bool = false
     pub ghost_samples: u64 = 0
-    pub rewind_capacity: u64 = DEFAULT_REWIND_CAPACITY
+    pub rewind_capacity: u64 = game2d.chrono.DEFAULT_REWIND_CAPACITY
     pub audio_samples: u64 = 0
     pub non_zero_audio_samples: u64 = 0
     pub gpu_presented: u64 = 0
@@ -33,14 +33,14 @@ pub fn parse_room_selector(room_arg: str) -> str fails { game2d.types.GameError 
     if room_arg == "all" || room_arg == "" {
         return "all"
     }
-    if room_arg == "1" || room_arg == ROOM_1_ID {
-        return ROOM_1_ID.clone()
+    if room_arg == "1" || room_arg == game2d.chrono.ROOM_1_ID {
+        return game2d.chrono.ROOM_1_ID.clone()
     }
-    if room_arg == "2" || room_arg == ROOM_2_ID {
-        return ROOM_2_ID.clone()
+    if room_arg == "2" || room_arg == game2d.chrono.ROOM_2_ID {
+        return game2d.chrono.ROOM_2_ID.clone()
     }
-    if room_arg == "3" || room_arg == ROOM_3_ID {
-        return ROOM_3_ID.clone()
+    if room_arg == "3" || room_arg == game2d.chrono.ROOM_3_ID {
+        return game2d.chrono.ROOM_3_ID.clone()
     }
     fail game2d.types.GameError.validation(
         "invalid --room value '$room_arg' (expected 1|2|3|all)",
@@ -65,7 +65,7 @@ priv fn normalize_chrono_snapshot(snap: game2d.sim.SessionSnapshot) -> game2d.si
     out
 }
 
-priv fn verify_ghost_frame_lock(ghost: GhostPlayback, frames: Vec<game2d.types.Frame2D>) -> bool {
+priv fn verify_ghost_frame_lock(ghost: game2d.chrono.GhostPlayback, frames: Vec<game2d.types.Frame2D>) -> bool {
     if frames.is_empty() || ghost.len() != frames.len() {
         return false
     }
@@ -77,7 +77,7 @@ priv fn verify_ghost_frame_lock(ghost: GhostPlayback, frames: Vec<game2d.types.F
         if sample.scene_id != f.scene_id {
             return false
         }
-        let .Some(pos) = frame_hero_position(f) else {
+        let .Some(pos) = game2d.chrono.frame_hero_position(f) else {
             return false
         }
         if sample.x != pos.x || sample.y != pos.y {
@@ -111,7 +111,7 @@ priv fn append_controls_hint_hud(
     ghost_enabled: bool
     rewinding: bool
 ) {
-    let room_title = room_title_for_scene(frame.scene_id)
+    let room_title = game2d.chrono.room_title_for_scene(frame.scene_id)
     let ghost_tag = if ghost_enabled { "ON" } else { "OFF" }
     let border = if rewinding {
         game2d.types.Color.rgba(0.75, 0.55, 1.0, 0.92)
@@ -140,12 +140,12 @@ priv fn append_controls_hint_hud(
 
 priv fn stamp_display_frame(
     raw_frame: game2d.types.Frame2D
-    ghost: GhostPlayback
-    hud_state: ChronoHudState
+    ghost: game2d.chrono.GhostPlayback
+    hud_state: game2d.chrono.ChronoHudState
     include_controls_hint: bool
 ) -> game2d.types.Frame2D {
     let out = ghost.inject_into_frame(raw_frame)
-    update_frame_hud(mut out, hud_state)
+    game2d.chrono.update_frame_hud(mut out, hud_state)
     if include_controls_hint {
         append_controls_hint_hud(mut out, ghost.is_enabled(), hud_state.rewinding)
     }
@@ -159,12 +159,12 @@ priv fn run_single_room_headless(
     width: u64
     height: u64
 ) -> (ChronoRunSummary, game2d.render2d.Framebuffer, Vec<f32>) fails { game2d.types.GameError } {
-    let doc = build_chrono_document_starting_at(room_id)
-    let clips = build_chrono_audio_clips()?
-    let trace = scripted_room_trace(room_id)
+    let doc = game2d.chrono.build_chrono_document_starting_at(room_id)
+    let clips = game2d.chrono.build_chrono_audio_clips()?
+    let trace = game2d.chrono.scripted_room_trace(room_id)
 
     let (replay_res, ghost, rewind_ok, room_cleared, rewind_cap) = provide {
-        ChronoBehaviors,
+        game2d.chrono.ChronoBehaviors,
         game2d.sim.GameAssets.Memory(clips.clone())
     } {
         let r1 = game2d.sim.run_replay(doc, trace)?
@@ -173,10 +173,10 @@ priv fn run_single_room_headless(
             fail game2d.types.GameError.snapshot("Chrono Dash single-room replay determinism check failed")
         }
 
-        // Live session with RewindBuffer midpoint rollback + forward determinism + GhostRecorder
+        // Live session with game2d.chrono.RewindBuffer midpoint rollback + forward determinism + game2d.chrono.GhostRecorder
         let sess = game2d.sim.Session.new(doc, trace.seed)?
-        let rbuf = RewindBuffer.default_buffer()
-        let recorder = GhostRecorder.new(trace.seed)
+        let rbuf = game2d.chrono.RewindBuffer.default_buffer()
+        let recorder = game2d.chrono.GhostRecorder.new(trace.seed)
         let cap = rbuf.capacity()
 
         let rewind_span: u64 = 12u64
@@ -213,8 +213,8 @@ priv fn run_single_room_headless(
             let inp = trace.inputs[i]
             let f = sess.step(inp)?
             recorder.record(inp, f)
-            if frame_has_event(f, "room_cleared")
-                || frame_has_event(f, "summit_cleared")
+            if game2d.chrono.frame_has_event(f, "room_cleared")
+                || game2d.chrono.frame_has_event(f, "summit_cleared")
                 || f.scene_id != room_id
             {
                 cleared = true
@@ -241,8 +241,8 @@ priv fn run_single_room_headless(
     let display_frame = stamp_display_frame(
         raw_final,
         ghost,
-        ChronoHudState {
-            dash_ready: frame_hero_dash_ready(raw_final)
+        game2d.chrono.ChronoHudState {
+            dash_ready: game2d.chrono.frame_hero_dash_ready(raw_final)
             rewind_fuel: 1.0
             deaths: 0u64
             rewinding: false
@@ -250,7 +250,7 @@ priv fn run_single_room_headless(
         true
     )
     let ghost_injected = frame_has_entity(display_frame, "chrono_ghost")
-    let textures = build_chrono_textures()
+    let textures = game2d.chrono.build_chrono_textures()
     let rendered = game2d.render2d.render_frame(
         display_frame,
         game2d.render2d.Viewport2D.new(width, height),
@@ -285,9 +285,9 @@ priv fn run_single_room_headless(
 }
 
 /// Runs the Chrono Dash headless showcase:
-/// - For `"all"`: executes the 3-room scripted clear with deliberate `spike_r1_pit` hit + `RewindBuffer` recovery,
+/// - For `"all"`: executes the 3-room scripted clear with deliberate `spike_r1_pit` hit + `game2d.chrono.RewindBuffer` recovery,
 ///   verifies exact `SessionSnapshot` restore + forward determinism, replays the recorded `ReplayTrace` from scratch
-///   twice to verify 100% deterministic frames/audio and per-tick `GhostPlayback` frame-lock, renders a deterministic
+///   twice to verify 100% deterministic frames/audio and per-tick `game2d.chrono.GhostPlayback` frame-lock, renders a deterministic
 ///   software PPM framebuffer, and verifies the native GPU view tree headlessly via `ui.FakeShell`.
 /// - For `"1"|"2"|"3"` (`"room_1"|"room_2"|"room_3"`): executes and verifies that specific room.
 pub fn run_chrono_headless(
@@ -300,13 +300,13 @@ pub fn run_chrono_headless(
         return run_single_room_headless(selected, width, height)?
     }
 
-    let doc = build_chrono_document()
-    let clips = build_chrono_audio_clips()?
-    let canonical_trace = scripted_full_clear_trace()
-    let script_res = execute_scripted_full_clear_with_rewind()?
+    let doc = game2d.chrono.build_chrono_document()
+    let clips = game2d.chrono.build_chrono_audio_clips()?
+    let canonical_trace = game2d.chrono.scripted_full_clear_trace()
+    let script_res = game2d.chrono.execute_scripted_full_clear_with_rewind()?
 
     let (replay_res, forward_match, ghost_lock) = provide {
-        ChronoBehaviors,
+        game2d.chrono.ChronoBehaviors,
         game2d.sim.GameAssets.Memory(clips.clone())
     } {
         let r1 = game2d.sim.run_replay(doc, script_res.clean_trace)?
@@ -339,8 +339,8 @@ pub fn run_chrono_headless(
     let display_frame = stamp_display_frame(
         raw_final,
         script_res.ghost,
-        ChronoHudState {
-            dash_ready: frame_hero_dash_ready(raw_final)
+        game2d.chrono.ChronoHudState {
+            dash_ready: game2d.chrono.frame_hero_dash_ready(raw_final)
             rewind_fuel: 1.0
             deaths: 0u64
             rewinding: false
@@ -348,7 +348,7 @@ pub fn run_chrono_headless(
         true
     )
     let ghost_injected = frame_has_entity(display_frame, "chrono_ghost")
-    let textures = build_chrono_textures()
+    let textures = game2d.chrono.build_chrono_textures()
     let rendered = game2d.render2d.render_frame(
         display_frame,
         game2d.render2d.Viewport2D.new(width, height),
@@ -368,7 +368,7 @@ pub fn run_chrono_headless(
         rewind_verified: rewind_ok
         ghost_determinism_verified: ghost_lock && ghost_injected
         ghost_samples: script_res.ghost.len()
-        rewind_capacity: DEFAULT_REWIND_CAPACITY
+        rewind_capacity: game2d.chrono.DEFAULT_REWIND_CAPACITY
         audio_samples: replay_res.pcm_samples.len()
         non_zero_audio_samples: count_non_zero_audio(replay_res.pcm_samples)
         gpu_presented: gpu_rep.presented
@@ -410,12 +410,12 @@ priv struct ChronoWindowState {
     session: game2d.sim.Session
     clips: Map<str, game2d.audio.PcmClip>
     textures: Map<str, game2d.render2d.RgbaImage>
-    rewind_buf: RewindBuffer
-    recorder: GhostRecorder
-    ghost: GhostPlayback
+    rewind_buf: game2d.chrono.RewindBuffer
+    recorder: game2d.chrono.GhostRecorder
+    ghost: game2d.chrono.GhostPlayback
     frame: game2d.types.Frame2D
     viewport: game2d.render2d.Viewport2D
-    active_room: str = ROOM_1_ID
+    active_room: str = game2d.chrono.ROOM_1_ID
     move_x: f64 = 0.0
     move_hold_ticks: u64 = 0
     aim_y: f64 = 0.0
@@ -437,12 +437,12 @@ priv const REWIND_HOLD_WINDOW: u64 = 16u64
 priv fn build_room_reference_ghost(
     room_id: str
     clips: Map<str, game2d.audio.PcmClip>
-) -> GhostPlayback fails { game2d.types.GameError } {
-    let doc = build_chrono_document_starting_at(room_id)
-    let trace = scripted_room_trace(room_id)
-    provide { ChronoBehaviors, game2d.sim.GameAssets.Memory(clips.clone()) } {
+) -> game2d.chrono.GhostPlayback fails { game2d.types.GameError } {
+    let doc = game2d.chrono.build_chrono_document_starting_at(room_id)
+    let trace = game2d.chrono.scripted_room_trace(room_id)
+    provide { game2d.chrono.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips.clone()) } {
         let sess = game2d.sim.Session.new(doc, trace.seed)?
-        let rec = GhostRecorder.new(trace.seed)
+        let rec = game2d.chrono.GhostRecorder.new(trace.seed)
         for i in 0..trace.inputs.len() {
             let inp = trace.inputs[i]
             let f = sess.step(inp)?
@@ -453,8 +453,8 @@ priv fn build_room_reference_ghost(
 }
 
 priv fn refresh_window_frame(mut s: ChronoWindowState, raw_frame: game2d.types.Frame2D) {
-    let hud_state = ChronoHudState {
-        dash_ready: frame_hero_dash_ready(raw_frame)
+    let hud_state = game2d.chrono.ChronoHudState {
+        dash_ready: game2d.chrono.frame_hero_dash_ready(raw_frame)
         rewind_fuel: s.rewind_buf.fuel_fraction()
         deaths: s.deaths
         rewinding: s.rewinding
@@ -469,27 +469,27 @@ priv fn build_window_state(
     height: u64
     with_reference_ghost: bool
 ) -> ChronoWindowState fails { game2d.types.GameError } {
-    let start_room = if initial_room == ROOM_2_ID || initial_room == ROOM_3_ID {
+    let start_room = if initial_room == game2d.chrono.ROOM_2_ID || initial_room == game2d.chrono.ROOM_3_ID {
         initial_room.clone()
     } else {
-        ROOM_1_ID.clone()
+        game2d.chrono.ROOM_1_ID.clone()
     }
-    let doc = build_chrono_document_starting_at(start_room)
-    let clips = build_chrono_audio_clips()?
-    let textures = build_chrono_textures()
-    let sess = game2d.sim.Session.new(doc, CHRONO_DEFAULT_SEED)?
+    let doc = game2d.chrono.build_chrono_document_starting_at(start_room)
+    let clips = game2d.chrono.build_chrono_audio_clips()?
+    let textures = game2d.chrono.build_chrono_textures()
+    let sess = game2d.sim.Session.new(doc, game2d.chrono.CHRONO_DEFAULT_SEED)?
     let raw = sess.frame()?
     let ghost = if with_reference_ghost {
         build_room_reference_ghost(start_room, clips)?
     } else {
-        GhostPlayback.empty()
+        game2d.chrono.GhostPlayback.empty()
     }
     let st = ChronoWindowState {
         session: move sess
         clips: move clips
         textures: move textures
-        rewind_buf: RewindBuffer.default_buffer()
-        recorder: GhostRecorder.new(CHRONO_DEFAULT_SEED)
+        rewind_buf: game2d.chrono.RewindBuffer.default_buffer()
+        recorder: game2d.chrono.GhostRecorder.new(game2d.chrono.CHRONO_DEFAULT_SEED)
         ghost: move ghost
         frame: raw.clone()
         viewport: game2d.render2d.Viewport2D.new(width, height)
@@ -500,7 +500,7 @@ priv fn build_window_state(
 }
 
 priv fn reload_window_room(mut s: ChronoWindowState, target_room: str, keep_player_ghost: bool) {
-    let doc = build_chrono_document_starting_at(target_room)
+    let doc = game2d.chrono.build_chrono_document_starting_at(target_room)
     let ghost_was_enabled = s.ghost.is_enabled()
     try {
         let next_ghost = if keep_player_ghost && s.recorder.len() >= 30u64 {
@@ -509,11 +509,11 @@ priv fn reload_window_room(mut s: ChronoWindowState, target_room: str, keep_play
             build_room_reference_ghost(target_room, s.clips)?
         }
         next_ghost.set_enabled(ghost_was_enabled)
-        let sess = game2d.sim.Session.new(doc, CHRONO_DEFAULT_SEED)?
+        let sess = game2d.sim.Session.new(doc, game2d.chrono.CHRONO_DEFAULT_SEED)?
         let raw = sess.frame()?
         s.session = move sess
         s.rewind_buf.clear()
-        s.recorder = GhostRecorder.new(CHRONO_DEFAULT_SEED)
+        s.recorder = game2d.chrono.GhostRecorder.new(game2d.chrono.CHRONO_DEFAULT_SEED)
         s.ghost = move next_ghost
         s.active_room = target_room.clone()
         s.move_x = 0.0
@@ -569,11 +569,11 @@ priv fn draw_chrono_top_bar(
     mut v: ui.View<ChronoMsg>
 ) {
     let rewinding = s.rewinding
-    let dash_ready = frame_hero_dash_ready(s.frame)
-    let room_num = room_number_for_scene(s.frame.scene_id)
+    let dash_ready = game2d.chrono.frame_hero_dash_ready(s.frame)
+    let room_num = game2d.chrono.room_number_for_scene(s.frame.scene_id)
     let room_idx = if room_num < 10u64 { "0$room_num / 03" } else { "$room_num / 03" }
-    let room_title = room_display_title_for_scene(s.frame.scene_id)
-    let clock_str = game2d.render2d.format_clock_mmsscc(s.frame.tick)
+    let room_title = game2d.chrono.room_display_title_for_scene(s.frame.scene_id)
+    let clock_str = game2d.gpu.format_clock_mmsscc(s.frame.tick)
     let rewind_secs = format_rewind_seconds(s.rewind_buf.len())
     let fuel = std.f64.clamp(s.rewind_buf.fuel_fraction(), 0.0, 1.0).to_f32()
     let ghost_on = s.ghost.is_enabled()
@@ -1021,23 +1021,23 @@ priv fn draw_chrono_window(s: ChronoWindowState, mut v: ui.View<ChronoMsg>) {
         ui.Color.from_rgb(0x38BDF8u32, 0.18f32)
     }
 
-    let hints: Vec<game2d.render2d.KeycapHint> = if ultra_compact {
+    let hints: Vec<game2d.gpu.KeycapHint> = if ultra_compact {
         [
-            game2d.render2d.KeycapHint { key: "A/D", label: "Move" }
-            game2d.render2d.KeycapHint { key: "Spc", label: "Jump" }
-            game2d.render2d.KeycapHint { key: "X", label: "Dash" }
-            game2d.render2d.KeycapHint { key: "R", label: "Rewind" }
+            game2d.gpu.KeycapHint { key: "A/D", label: "Move" }
+            game2d.gpu.KeycapHint { key: "Spc", label: "Jump" }
+            game2d.gpu.KeycapHint { key: "X", label: "Dash" }
+            game2d.gpu.KeycapHint { key: "R", label: "Rewind" }
         ]
     } else {
         [
-            game2d.render2d.KeycapHint { key: "A/D", label: "Move" }
-            game2d.render2d.KeycapHint { key: "Space", label: "Jump" }
-            game2d.render2d.KeycapHint { key: "X", label: "Dash" }
-            game2d.render2d.KeycapHint { key: "R", label: "Rewind" }
-            game2d.render2d.KeycapHint { key: "G", label: "Ghost" }
-            game2d.render2d.KeycapHint { key: "1-3", label: "Rooms" }
-            game2d.render2d.KeycapHint { key: "Bksp", label: "Reset" }
-            game2d.render2d.KeycapHint { key: "Esc", label: "Quit" }
+            game2d.gpu.KeycapHint { key: "A/D", label: "Move" }
+            game2d.gpu.KeycapHint { key: "Space", label: "Jump" }
+            game2d.gpu.KeycapHint { key: "X", label: "Dash" }
+            game2d.gpu.KeycapHint { key: "R", label: "Rewind" }
+            game2d.gpu.KeycapHint { key: "G", label: "Ghost" }
+            game2d.gpu.KeycapHint { key: "1-3", label: "Rooms" }
+            game2d.gpu.KeycapHint { key: "Bksp", label: "Reset" }
+            game2d.gpu.KeycapHint { key: "Esc", label: "Quit" }
         ]
     }
 
@@ -1055,7 +1055,7 @@ priv fn draw_chrono_window(s: ChronoWindowState, mut v: ui.View<ChronoMsg>) {
             justify: .Center
         }) { mut v =>
             try {
-                game2d.render2d.render_world_to_view_textured_framed(
+                game2d.gpu.render_world_to_view_textured_framed(
                     s.frame, avail_w, avail_h, s.textures, stage_border, mut v
                 )?
             } catch {
@@ -1079,7 +1079,7 @@ priv fn draw_chrono_window(s: ChronoWindowState, mut v: ui.View<ChronoMsg>) {
             }
         }
 
-        game2d.render2d.draw_controls_dock(
+        game2d.gpu.draw_controls_dock(
             "chrono_bottom_dock",
             hints,
             bot_h,
@@ -1162,9 +1162,9 @@ priv fn on_chrono_window(mut s: ChronoWindowState, move msg: ChronoMsg, mut cmds
                 game2d.types.GameError { message, .. } => { s.last_error = .Some(message) }
             }
         }
-        .JumpRoom1 => { reload_window_room(mut s, ROOM_1_ID, false) }
-        .JumpRoom2 => { reload_window_room(mut s, ROOM_2_ID, false) }
-        .JumpRoom3 => { reload_window_room(mut s, ROOM_3_ID, false) }
+        .JumpRoom1 => { reload_window_room(mut s, game2d.chrono.ROOM_1_ID, false) }
+        .JumpRoom2 => { reload_window_room(mut s, game2d.chrono.ROOM_2_ID, false) }
+        .JumpRoom3 => { reload_window_room(mut s, game2d.chrono.ROOM_3_ID, false) }
         .RestartRoom => { reload_window_room(mut s, s.active_room.clone(), true) }
         .Quit => { cmds.quit() }
         .Tick => {
@@ -1188,7 +1188,7 @@ priv fn on_chrono_window(mut s: ChronoWindowState, move msg: ChronoMsg, mut cmds
                 }
             } else {
                 s.rewinding = false
-                let inp = make_chrono_input(ChronoControlInput {
+                let inp = game2d.chrono.make_chrono_input(game2d.chrono.ChronoControlInput {
                     mx: s.move_x
                     my: s.aim_y
                     jump: s.jump_hold_ticks > 0u64
@@ -1211,13 +1211,13 @@ priv fn on_chrono_window(mut s: ChronoWindowState, move msg: ChronoMsg, mut cmds
                     let pre_snap = s.session.snapshot()?
                     s.rewind_buf.push(move pre_snap)
                     let raw = provide {
-                        ChronoBehaviors,
+                        game2d.chrono.ChronoBehaviors,
                         game2d.sim.GameAssets.Memory(s.clips.clone())
                     } {
                         s.session.step(inp)?
                     }
                     s.recorder.record(inp, raw)
-                    if frame_has_event(raw, "hazard_hit") {
+                    if game2d.chrono.frame_has_event(raw, "hazard_hit") {
                         s.deaths = s.deaths + 1u64
                     }
                     s.active_room = raw.scene_id.clone()
@@ -1233,12 +1233,12 @@ priv fn on_chrono_window(mut s: ChronoWindowState, move msg: ChronoMsg, mut cmds
 }
 
 priv fn build_chrono_verify_state(width: u64, height: u64) -> ChronoWindowState fails { game2d.types.GameError } {
-    let state = build_window_state(ROOM_1_ID, width, height, false)?
-    let step_inp = make_chrono_input(ChronoControlInput { mx: 1.0, my: 0.0, jump: false, dash: false })
+    let state = build_window_state(game2d.chrono.ROOM_1_ID, width, height, false)?
+    let step_inp = game2d.chrono.make_chrono_input(game2d.chrono.ChronoControlInput { mx: 1.0, my: 0.0, jump: false, dash: false })
     let pre_snap = state.session.snapshot()?
     state.rewind_buf.push(move pre_snap)
     let raw = provide {
-        ChronoBehaviors,
+        game2d.chrono.ChronoBehaviors,
         game2d.sim.GameAssets.Memory(state.clips.clone())
     } {
         state.session.step(step_inp)?
@@ -1255,17 +1255,17 @@ priv fn collect_chrono_layout_report(
     state: ChronoWindowState
     vw: f32
     vh: f32
-) -> game2d.render2d.GpuLayoutReport fails { game2d.types.GameError } {
+) -> game2d.gpu.GpuLayoutReport fails { game2d.types.GameError } {
     let (top_h, bot_h, _, _) = chrono_chrome_heights(vw, vh)
     let avail_w = if vw >= 64.0f32 { vw } else { 64.0f32 }
     let avail_h = if vh > top_h + bot_h + 16.0f32 { vh - top_h - bot_h } else { 16.0f32 }
-    let fit = game2d.render2d.fit_aspect_viewport(
-        avail_w, avail_h, game2d.render2d.camera_aspect(state.frame.camera)
+    let fit = game2d.gpu.fit_aspect_viewport(
+        avail_w, avail_h, game2d.gpu.camera_aspect(state.frame.camera)
     )
     let dl = game2d.render2d.compile_frame(
         state.frame, game2d.render2d.Viewport2D.new(fit.width, fit.height)
     )?
-    let tri_count = game2d.render2d.draw_list_to_tris_textured(dl, state.textures).len()
+    let tri_count = game2d.gpu.draw_list_to_tris_textured(dl, state.textures).len()
 
     let root_id = ui.Id.root().child("chrono_root")
     let top_id = root_id.child("chrono_top_bar")
@@ -1273,8 +1273,8 @@ priv fn collect_chrono_layout_report(
     let playfield_id = stage_id.child("game2d_playfield")
     let dock_id = root_id.child("chrono_bottom_dock")
 
-    let findings = ui.lint_layout(scene, game2d.render2d.game_window_lint_config())
-    game2d.render2d.GpuLayoutReport {
+    let findings = ui.lint_layout(scene, game2d.gpu.game_window_lint_config())
+    game2d.gpu.GpuLayoutReport {
         window_w: vw
         window_h: vh
         presented: shell.presented
@@ -1296,7 +1296,7 @@ priv fn collect_chrono_layout_report(
 pub fn verify_chrono_gpu_at_size(
     width: u64
     height: u64
-) -> game2d.render2d.GpuLayoutReport fails { game2d.types.GameError } {
+) -> game2d.gpu.GpuLayoutReport fails { game2d.types.GameError } {
     let state = build_chrono_verify_state(width, height)?
     let vw = width.to_f32()
     let vh = height.to_f32()
@@ -1317,7 +1317,7 @@ pub fn verify_chrono_gpu_resize(
     from_h: u64
     to_w: u64
     to_h: u64
-) -> game2d.render2d.GpuLayoutReport fails { game2d.types.GameError } {
+) -> game2d.gpu.GpuLayoutReport fails { game2d.types.GameError } {
     if from_w == to_w && from_h == to_h {
         return verify_chrono_gpu_at_size(to_w, to_h)?
     }
@@ -1351,9 +1351,9 @@ pub fn verify_chrono_gpu_resize(
 pub fn verify_chrono_gpu_headless(
     width: u64
     height: u64
-) -> game2d.render2d.HeadlessGpuReport fails { game2d.types.GameError } {
+) -> game2d.gpu.HeadlessGpuReport fails { game2d.types.GameError } {
     let rep = verify_chrono_gpu_resize(width, height, width, height)?
-    game2d.render2d.HeadlessGpuReport {
+    game2d.gpu.HeadlessGpuReport {
         presented: rep.presented
         quads: rep.quads
         runs: rep.runs
@@ -1369,7 +1369,7 @@ pub fn run_chrono_window(
 ) -> u8 needs { std.sys.Stdio, ui.WindowHost } {
     let start_room = try {
         let parsed = parse_room_selector(initial_room)?
-        if parsed == "all" { ROOM_1_ID.clone() } else { parsed }
+        if parsed == "all" { game2d.chrono.ROOM_1_ID.clone() } else { parsed }
     } catch {
         err => {
             std.sys.Stdio.eprintln("chrono_dash window room error: ${err.message}")
@@ -1384,7 +1384,7 @@ pub fn run_chrono_window(
             return 1u8
         }
     }
-    game2d.render2d.run_native_window(
+    game2d.gpu.run_native_window(
         "Chrono Dash — Blood Game2D",
         width.to_f32(),
         height.to_f32(),
