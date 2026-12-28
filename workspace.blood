@@ -9,6 +9,7 @@ Workspace {
         "src/render2d"
         "src/cli"
         "examples/demo"
+        "examples/chrono_dash"
         "tests"
     ]
     toolchain: "0.0.25"

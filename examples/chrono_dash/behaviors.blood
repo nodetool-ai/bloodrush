@@ -1,0 +1,1044 @@
+namespace game2d.chrono_dash
+
+// ChronoBehaviors: Precision 2D platformer BehaviorHost for Chrono Dash.
+// Implements coyote time, jump buffering, variable jump cut, 8-directional air dash
+// with trail sparkles & tint feedback, wall-slide + wall-jump, crumbling platforms,
+// dash recharge crystals, moving platforms, spike hazards, and room transition portals.
+
+pub const HERO_MOVE_SPEED: f64 = 7.2
+pub const HERO_JUMP_SPEED: f64 = 11.4
+pub const HERO_JUMP_CUT_MULT: f64 = 0.45
+pub const HERO_MAX_FALL_SPEED: f64 = -16.0
+pub const HERO_WALL_SLIDE_SPEED: f64 = -2.8
+pub const HERO_WALL_JUMP_VX: f64 = 8.4
+pub const HERO_WALL_JUMP_VY: f64 = 11.2
+pub const HERO_WALL_JUMP_LOCK_TICKS: i64 = 8
+pub const COYOTE_TICKS: i64 = 6
+pub const JUMP_BUFFER_TICKS: i64 = 6
+pub const WALL_COYOTE_TICKS: i64 = 4
+pub const DASH_SPEED: f64 = 16.5
+pub const DASH_DURATION_TICKS: i64 = 10
+pub const DASH_END_DAMP: f64 = 0.45
+pub const DASH_COOLDOWN_TICKS: i64 = 4
+pub const ACTION_DASH: str = "dash"
+
+priv const INV_SQRT2: f64 = 0.7071067811865475
+priv const PARKED_Y: f64 = -9000.0
+
+// --- PropValue helpers ---
+
+priv fn prop_int(props: Map<str, game2d.types.PropValue>, key: str, fallback: i64) -> i64 {
+    if props.get_view(key) is .Some(v) {
+        return match v {
+            .Int(n) => n
+            .Float(f) => f.to_i64()
+            _ => fallback
+        }
+    }
+    fallback
+}
+
+priv fn prop_float(props: Map<str, game2d.types.PropValue>, key: str, fallback: f64) -> f64 {
+    if props.get_view(key) is .Some(v) {
+        return match v {
+            .Float(f) => f
+            .Int(n) => n.to_f64()
+            _ => fallback
+        }
+    }
+    fallback
+}
+
+priv fn prop_str(props: Map<str, game2d.types.PropValue>, key: str, fallback: str) -> str {
+    if props.get_view(key) is .Some(v) {
+        return match v {
+            .Str(s) => s.clone()
+            _ => fallback.clone()
+        }
+    }
+    fallback.clone()
+}
+
+priv fn prop_bool(props: Map<str, game2d.types.PropValue>, key: str, fallback: bool) -> bool {
+    if props.get_view(key) is .Some(v) {
+        return match v {
+            .Bool(b) => b
+            _ => fallback
+        }
+    }
+    fallback
+}
+
+priv fn state_int(val: game2d.types.PropValue, fallback: i64) -> i64 {
+    match val {
+        .Int(n) => n
+        _ => fallback
+    }
+}
+
+priv fn list_int(items: [game2d.types.PropValue], idx: u64, fallback: i64) -> i64 {
+    if idx >= items.len() { return fallback }
+    match items[idx] {
+        .Int(n) => n
+        _ => fallback
+    }
+}
+
+priv fn list_float(items: [game2d.types.PropValue], idx: u64, fallback: f64) -> f64 {
+    if idx >= items.len() { return fallback }
+    match items[idx] {
+        .Float(f) => f
+        .Int(n) => n.to_f64()
+        _ => fallback
+    }
+}
+
+priv fn list_bool(items: [game2d.types.PropValue], idx: u64, fallback: bool) -> bool {
+    if idx >= items.len() { return fallback }
+    match items[idx] {
+        .Bool(b) => b
+        _ => fallback
+    }
+}
+
+priv struct HeroState {
+    coyote: i64 = 0
+    jump_buf: i64 = 0
+    prev_jump: bool = false
+    prev_dash: bool = false
+    dash_ready: bool = true
+    dash_ticks: i64 = 0
+    dash_vx: f64 = 0.0
+    dash_vy: f64 = 0.0
+    dash_cd: i64 = 0
+    facing: i64 = 1
+    wall_lock: i64 = 0
+    wall_lock_vx: f64 = 0.0
+    wall_coyote: i64 = 0
+    wall_dir: i64 = 0
+    deaths: i64 = 0
+    hazard_flash: i64 = 0
+    last_visual_mode: i64 = 0
+    last_flip_x: bool = false
+}
+
+priv fn unpack_hero_state(val: game2d.types.PropValue) -> HeroState {
+    match val {
+        .List(items) => {
+            HeroState {
+                coyote: list_int(items.view_of(), 0, 0)
+                jump_buf: list_int(items.view_of(), 1, 0)
+                prev_jump: list_bool(items.view_of(), 2, false)
+                prev_dash: list_bool(items.view_of(), 3, false)
+                dash_ready: list_bool(items.view_of(), 4, true)
+                dash_ticks: list_int(items.view_of(), 5, 0)
+                dash_vx: list_float(items.view_of(), 6, 0.0)
+                dash_vy: list_float(items.view_of(), 7, 0.0)
+                dash_cd: list_int(items.view_of(), 8, 0)
+                facing: list_int(items.view_of(), 9, 1)
+                wall_lock: list_int(items.view_of(), 10, 0)
+                wall_lock_vx: list_float(items.view_of(), 11, 0.0)
+                wall_coyote: list_int(items.view_of(), 12, 0)
+                wall_dir: list_int(items.view_of(), 13, 0)
+                deaths: list_int(items.view_of(), 14, 0)
+                hazard_flash: list_int(items.view_of(), 15, 0)
+                last_visual_mode: list_int(items.view_of(), 16, 0)
+                last_flip_x: list_bool(items.view_of(), 17, false)
+            }
+        }
+        _ => HeroState {}
+    }
+}
+
+priv fn pack_hero_state(st: HeroState) -> game2d.types.PropValue {
+    game2d.types.PropValue.List([
+        game2d.types.PropValue.Int(st.coyote)
+        game2d.types.PropValue.Int(st.jump_buf)
+        game2d.types.PropValue.Bool(st.prev_jump)
+        game2d.types.PropValue.Bool(st.prev_dash)
+        game2d.types.PropValue.Bool(st.dash_ready)
+        game2d.types.PropValue.Int(st.dash_ticks)
+        game2d.types.PropValue.Float(st.dash_vx)
+        game2d.types.PropValue.Float(st.dash_vy)
+        game2d.types.PropValue.Int(st.dash_cd)
+        game2d.types.PropValue.Int(st.facing)
+        game2d.types.PropValue.Int(st.wall_lock)
+        game2d.types.PropValue.Float(st.wall_lock_vx)
+        game2d.types.PropValue.Int(st.wall_coyote)
+        game2d.types.PropValue.Int(st.wall_dir)
+        game2d.types.PropValue.Int(st.deaths)
+        game2d.types.PropValue.Int(st.hazard_flash)
+        game2d.types.PropValue.Int(st.last_visual_mode)
+        game2d.types.PropValue.Bool(st.last_flip_x)
+    ])
+}
+
+priv fn is_action_pressed(input: game2d.types.TickInput, action_id: str) -> bool {
+    for a in input.actions {
+        if a.id == action_id && a.pressed {
+            return true
+        }
+    }
+    false
+}
+
+priv fn make_sparkle(
+    id: str
+    x: f64
+    y: f64
+    size: f64
+    tint: game2d.types.Color
+    lifetime: u64
+) -> game2d.types.Entity2D {
+    game2d.types.Entity2D {
+        id: id.clone()
+        name: "Sparkle"
+        transform: game2d.types.Transform2D.from_pos(x, y)
+        sprite: .Some(game2d.types.Sprite2D {
+            width: size
+            height: size
+            layer: 6
+            tint
+            opacity: 0.78
+            blend: .Additive
+            unlit: true
+        })
+        gameplay: .Some(game2d.types.Gameplay { lifetime_ticks: .Some(lifetime) })
+    }
+}
+
+priv fn entity_has_behavior(ent: game2d.types.RuntimeEntity2D, behavior_id: str) -> bool {
+    for b in ent.authored.behaviors {
+        if b.behavior_id == behavior_id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn crystal_is_active(ent: game2d.types.RuntimeEntity2D) -> bool {
+    if ent.visual_override is .Some(vo) {
+        if vo.opacity is .Some(op) {
+            return op > 0.5
+        }
+    }
+    true
+}
+
+/// Inspects a rendered `Frame2D` to check whether the hero currently has dash ready.
+pub fn frame_hero_dash_ready(frame: game2d.types.Frame2D) -> bool {
+    for e in frame.entities {
+        if e.id == "hero" {
+            if e.sprite is .Some(sp) {
+                return sp.tint.b > 0.60
+            }
+        }
+    }
+    true
+}
+
+/// Returns true if a `Frame2D` contains an `Emit` event with `name`.
+pub fn frame_has_event(frame: game2d.types.Frame2D, event_name: str) -> bool {
+    for ev in frame.events {
+        if ev is .Emit { name, .. } {
+            if name == event_name {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Finds the hero's world position `(x, y)` in a `Frame2D`.
+pub fn frame_hero_position(frame: game2d.types.Frame2D) -> Option<game2d.types.Vec2> {
+    for e in frame.entities {
+        if e.id == "hero" {
+            return .Some(game2d.types.Vec2.new(e.world_transform.x, e.world_transform.y))
+        }
+    }
+    .None
+}
+
+/// Pure typed Blood `BehaviorHost` layer powering all Chrono Dash gameplay mechanics.
+pub layer ChronoBehaviors: game2d.sim.BehaviorHost {
+    fn hooks(behavior_id: str) -> game2d.sim.BehaviorHooks {
+        if behavior_id == "hero" {
+            return game2d.sim.BehaviorHooks {
+                on_start: true
+                on_scene_enter: true
+                on_contact: true
+                on_event: true
+                on_timer: false
+                on_fixed_update: true
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        if behavior_id == "dash_crystal" {
+            return game2d.sim.BehaviorHooks {
+                on_start: false
+                on_scene_enter: false
+                on_contact: true
+                on_event: false
+                on_timer: true
+                on_fixed_update: false
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        if behavior_id == "crumble_platform" {
+            return game2d.sim.BehaviorHooks {
+                on_start: false
+                on_scene_enter: false
+                on_contact: true
+                on_event: false
+                on_timer: true
+                on_fixed_update: true
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        if behavior_id == "moving_platform" {
+            return game2d.sim.BehaviorHooks {
+                on_start: true
+                on_scene_enter: false
+                on_contact: false
+                on_event: false
+                on_timer: true
+                on_fixed_update: true
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        if behavior_id == "hazard_spike" || behavior_id == "room_portal" {
+            return game2d.sim.BehaviorHooks {
+                on_start: false
+                on_scene_enter: false
+                on_contact: true
+                on_event: false
+                on_timer: false
+                on_fixed_update: false
+                on_late_update: false
+                on_destroy: false
+            }
+        }
+        if behavior_id == "follow_camera" {
+            return game2d.sim.BehaviorHooks {
+                on_start: false
+                on_scene_enter: false
+                on_contact: false
+                on_event: false
+                on_timer: false
+                on_fixed_update: false
+                on_late_update: true
+                on_destroy: false
+            }
+        }
+        game2d.sim.BehaviorHooks.none()
+    }
+
+    fn on_start(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "hero" {
+            let st = HeroState {}
+            let cmds: Vec<game2d.types.Command> = []
+            if ctx.scene_id == ROOM_1_ID {
+                cmds.push(game2d.types.Command.PlayAudio {
+                    id: "bgm_chrono"
+                    entity_id: .None
+                    asset_id: BGM_CAVERN
+                    bus: "music"
+                    volume: 0.40f32
+                    loop_audio: true
+                    music: true
+                    position: .None
+                })
+            }
+            return game2d.sim.BehaviorOutput.with_commands(pack_hero_state(st), move cmds)
+        }
+        if ctx.behavior_id == "moving_platform" {
+            let period = prop_int(ctx.props, "period_ticks", 60)
+            let dir = prop_int(ctx.props, "initial_dir", 1)
+            let safe_period = if period < 1 { 60u64 } else { period.to_u64() }
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(dir),
+                [game2d.types.Command.SetTimer { name: "plat_flip", ticks: safe_period, repeat: true }]
+            )
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_scene_enter(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "hero" && ctx.scene_id != ROOM_1_ID {
+            return game2d.sim.BehaviorOutput.with_commands(
+                state.clone(),
+                [
+                    game2d.types.Command.PlayAudio {
+                        id: "sfx_enter_${ctx.scene_id}_${ctx.tick}"
+                        entity_id: .None
+                        asset_id: SFX_ROOM_CLEAR
+                        bus: "sfx"
+                        volume: 0.80f32
+                        loop_audio: false
+                        music: false
+                        position: .None
+                    }
+                ]
+            )
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_contact(
+        ctx: game2d.sim.BehaviorContext
+        contact: game2d.types.ContactEvent
+        state: game2d.types.PropValue
+    ) -> game2d.sim.BehaviorOutput {
+        let other = if contact.a == ctx.entity_id { contact.b } else { contact.a }
+
+        if ctx.behavior_id == "hero" {
+            if contact.phase == .Enter || contact.phase == .Stay {
+                if ctx.world.get(other) is .Some(ent) {
+                    if entity_has_behavior(ent, "dash_crystal") && crystal_is_active(ent) {
+                        let st = unpack_hero_state(state)
+                        st.dash_ready = true
+                        st.dash_cd = 0
+                        return game2d.sim.BehaviorOutput.with_commands(pack_hero_state(st), [])
+                    }
+                }
+            }
+            return game2d.sim.BehaviorOutput.unchanged(state)
+        }
+
+        if ctx.behavior_id == "dash_crystal" && other == "hero" {
+            if (contact.phase != .Enter && contact.phase != .Stay) || state_int(state, 0) != 0 {
+                return game2d.sim.BehaviorOutput.unchanged(state)
+            }
+            let respawn = prop_int(ctx.props, "respawn_ticks", 120)
+            let safe_respawn = if respawn < 1 { 120u64 } else { respawn.to_u64() }
+            let pos = if ctx.world.get(ctx.entity_id) is .Some(ent) {
+                game2d.types.Transform2D.position(ent.authored.transform)
+            } else {
+                game2d.types.Vec2.zero()
+            }
+            let spark_id = "cspark_${ctx.entity_id}_${ctx.tick}"
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(1),
+                [
+                    game2d.types.Command.Score { delta: 25.0 }
+                    game2d.types.Command.Emit {
+                        name: "dash_crystal_collected"
+                        data: game2d.types.PropValue.Str(ctx.entity_id.clone())
+                        entity_id: .Some(ctx.entity_id.clone())
+                    }
+                    game2d.types.Command.Emit {
+                        name: "dash_recharge"
+                        data: game2d.types.PropValue.Str(ctx.entity_id.clone())
+                        entity_id: .Some("hero")
+                    }
+                    game2d.types.Command.SetVisual {
+                        entity_id: .None
+                        visual: game2d.types.VisualOverride2D {
+                            opacity: .Some(0.20)
+                            tint: .Some(game2d.types.Color.rgb(0.32, 0.45, 0.56))
+                        }
+                    }
+                    game2d.types.Command.Spawn {
+                        entity: make_sparkle(
+                            spark_id, pos.x, pos.y, 0.95,
+                            game2d.types.Color.rgb(0.35, 1.0, 1.0), 16u64
+                        )
+                    }
+                    game2d.types.Command.PlayAudio {
+                        id: "sfx_crys_${ctx.entity_id}_${ctx.tick}"
+                        entity_id: .None
+                        asset_id: SFX_CRYSTAL
+                        bus: "sfx"
+                        volume: 0.80f32
+                        loop_audio: false
+                        music: false
+                        position: .Some(pos)
+                    }
+                    game2d.types.Command.SetTimer { name: "respawn", ticks: safe_respawn, repeat: false }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "crumble_platform" && other == "hero" {
+            if (contact.phase != .Enter && contact.phase != .Stay) || state_int(state, 0) != 0 {
+                return game2d.sim.BehaviorOutput.unchanged(state)
+            }
+            let collapse = prop_int(ctx.props, "collapse_ticks", 24)
+            let safe_collapse = if collapse < 1 { 24u64 } else { collapse.to_u64() }
+            let pos = if ctx.world.get(ctx.entity_id) is .Some(ent) {
+                game2d.types.Transform2D.position(ent.authored.transform)
+            } else {
+                game2d.types.Vec2.zero()
+            }
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(1),
+                [
+                    game2d.types.Command.SetVisual {
+                        entity_id: .None
+                        visual: game2d.types.VisualOverride2D {
+                            tint: .Some(game2d.types.Color.rgb(0.95, 0.40, 0.22))
+                            opacity: .Some(0.82)
+                            rotation: .Some(0.04)
+                        }
+                    }
+                    game2d.types.Command.PlayAudio {
+                        id: "sfx_crum_${ctx.entity_id}_${ctx.tick}"
+                        entity_id: .None
+                        asset_id: SFX_CRUMBLE
+                        bus: "sfx"
+                        volume: 0.75f32
+                        loop_audio: false
+                        music: false
+                        position: .Some(pos)
+                    }
+                    game2d.types.Command.Emit {
+                        name: "crumble_triggered"
+                        data: game2d.types.PropValue.Str(ctx.entity_id.clone())
+                        entity_id: .Some(ctx.entity_id.clone())
+                    }
+                    game2d.types.Command.SetTimer { name: "collapse", ticks: safe_collapse, repeat: false }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "hazard_spike" && other == "hero" {
+            if contact.phase != .Enter {
+                return game2d.sim.BehaviorOutput.unchanged(state)
+            }
+            let pos = if ctx.world.get(ctx.entity_id) is .Some(ent) {
+                game2d.types.Transform2D.position(ent.authored.transform)
+            } else {
+                game2d.types.Vec2.zero()
+            }
+            return game2d.sim.BehaviorOutput.with_commands(
+                state.clone(),
+                [
+                    game2d.types.Command.Health { entity_id: .Some("hero"), delta: -25.0 }
+                    game2d.types.Command.Emit {
+                        name: "hazard_hit"
+                        data: game2d.types.PropValue.Str(ctx.entity_id.clone())
+                        entity_id: .Some("hero")
+                    }
+                    game2d.types.Command.PlayAudio {
+                        id: "sfx_haz_${ctx.entity_id}_${ctx.tick}"
+                        entity_id: .None
+                        asset_id: SFX_HAZARD
+                        bus: "sfx"
+                        volume: 0.85f32
+                        loop_audio: false
+                        music: false
+                        position: .Some(pos)
+                    }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "room_portal" && other == "hero" {
+            if contact.phase != .Enter || state_int(state, 0) != 0 {
+                return game2d.sim.BehaviorOutput.unchanged(state)
+            }
+            let is_summit = prop_bool(ctx.props, "is_summit", false)
+            if is_summit {
+                let pos = if ctx.world.get(ctx.entity_id) is .Some(ent) {
+                    game2d.types.Transform2D.position(ent.authored.transform)
+                } else {
+                    game2d.types.Vec2.zero()
+                }
+                let spark_id = "summit_burst_${ctx.tick}"
+                return game2d.sim.BehaviorOutput.with_commands(
+                    game2d.types.PropValue.Int(1),
+                    [
+                        game2d.types.Command.Score { delta: 200.0 }
+                        game2d.types.Command.Emit {
+                            name: "summit_cleared"
+                            data: game2d.types.PropValue.Int(ctx.tick.to_i64())
+                            entity_id: .Some("hero")
+                        }
+                        game2d.types.Command.PlayAudio {
+                            id: "sfx_win_${ctx.tick}"
+                            entity_id: .None
+                            asset_id: SFX_VICTORY
+                            bus: "sfx"
+                            volume: 0.92f32
+                            loop_audio: false
+                            music: false
+                            position: .None
+                        }
+                        game2d.types.Command.Spawn {
+                            entity: make_sparkle(
+                                spark_id, pos.x, pos.y + 0.4, 1.5,
+                                game2d.types.Color.rgb(0.45, 1.0, 0.78), 30u64
+                            )
+                        }
+                    ]
+                )
+            }
+            let target = prop_str(ctx.props, "target_scene", ROOM_2_ID)
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(1),
+                [
+                    game2d.types.Command.Score { delta: 100.0 }
+                    game2d.types.Command.Emit {
+                        name: "room_cleared"
+                        data: game2d.types.PropValue.Str(ctx.scene_id.clone())
+                        entity_id: .Some("hero")
+                    }
+                    game2d.types.Command.PlayAudio {
+                        id: "sfx_clear_${ctx.scene_id}_${ctx.tick}"
+                        entity_id: .None
+                        asset_id: SFX_ROOM_CLEAR
+                        bus: "sfx"
+                        volume: 0.85f32
+                        loop_audio: false
+                        music: false
+                        position: .None
+                    }
+                    game2d.types.Command.Transition { scene_id: move target }
+                ]
+            )
+        }
+
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_event(
+        ctx: game2d.sim.BehaviorContext
+        event: game2d.types.GameEvent
+        state: game2d.types.PropValue
+    ) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "hero" {
+            if event is .Emit { name, .. } {
+                if name == "dash_recharge" {
+                    let st = unpack_hero_state(state)
+                    st.dash_ready = true
+                    st.dash_cd = 0
+                    return game2d.sim.BehaviorOutput.with_commands(pack_hero_state(st), [])
+                }
+                if name == "hazard_hit" {
+                    let st = unpack_hero_state(state)
+                    st.deaths = st.deaths + 1
+                    st.hazard_flash = 14
+                    return game2d.sim.BehaviorOutput.with_commands(pack_hero_state(st), [])
+                }
+            }
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_timer(
+        ctx: game2d.sim.BehaviorContext
+        timer_name: str
+        state: game2d.types.PropValue
+    ) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "dash_crystal" && timer_name == "respawn" {
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(0),
+                [
+                    game2d.types.Command.SetVisual {
+                        entity_id: .None
+                        visual: game2d.types.VisualOverride2D {
+                            opacity: .Some(1.0)
+                            tint: .Some(game2d.types.Color.rgb(0.20, 0.95, 1.0))
+                        }
+                    }
+                    game2d.types.Command.Emit {
+                        name: "dash_crystal_respawned"
+                        data: game2d.types.PropValue.Str(ctx.entity_id.clone())
+                        entity_id: .Some(ctx.entity_id.clone())
+                    }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "crumble_platform" && timer_name == "collapse" {
+            let hx = prop_float(ctx.props, "home_x", 0.0)
+            let hy = prop_float(ctx.props, "home_y", 0.0)
+            let reform = prop_int(ctx.props, "reform_ticks", 90)
+            let safe_reform = if reform < 1 { 90u64 } else { reform.to_u64() }
+            let debris_id = "debris_${ctx.entity_id}_${ctx.tick}"
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(2),
+                [
+                    game2d.types.Command.SetPosition {
+                        entity_id: .None
+                        position: game2d.types.Vec2.new(hx, PARKED_Y)
+                    }
+                    game2d.types.Command.SetVisual {
+                        entity_id: .None
+                        visual: game2d.types.VisualOverride2D {
+                            opacity: .Some(0.0)
+                            rotation: .Some(0.0)
+                        }
+                    }
+                    game2d.types.Command.Spawn {
+                        entity: make_sparkle(
+                            debris_id, hx, hy, 0.85,
+                            game2d.types.Color.rgb(1.0, 0.62, 0.24), 18u64
+                        )
+                    }
+                    game2d.types.Command.Emit {
+                        name: "crumble_collapsed"
+                        data: game2d.types.PropValue.Str(ctx.entity_id.clone())
+                        entity_id: .Some(ctx.entity_id.clone())
+                    }
+                    game2d.types.Command.SetTimer { name: "reform", ticks: safe_reform, repeat: false }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "crumble_platform" && timer_name == "reform" {
+            let hx = prop_float(ctx.props, "home_x", 0.0)
+            let hy = prop_float(ctx.props, "home_y", 0.0)
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(0),
+                [
+                    game2d.types.Command.SetPosition {
+                        entity_id: .None
+                        position: game2d.types.Vec2.new(hx, hy)
+                    }
+                    game2d.types.Command.SetVisual {
+                        entity_id: .None
+                        visual: game2d.types.VisualOverride2D {
+                            opacity: .Some(1.0)
+                            rotation: .Some(0.0)
+                            tint: .Some(game2d.types.Color.rgb(0.88, 0.58, 0.24))
+                        }
+                    }
+                    game2d.types.Command.Emit {
+                        name: "crumble_reformed"
+                        data: game2d.types.PropValue.Str(ctx.entity_id.clone())
+                        entity_id: .Some(ctx.entity_id.clone())
+                    }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "moving_platform" && timer_name == "plat_flip" {
+            let dir = state_int(state, 1)
+            return game2d.sim.BehaviorOutput.with_commands(
+                game2d.types.PropValue.Int(-dir),
+                []
+            )
+        }
+
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_fixed_update(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "crumble_platform" {
+            if state_int(state, 0) == 1 {
+                let tilt = if ctx.tick % 2u64 == 0u64 { 0.045 } else { -0.045 }
+                let dim = if ctx.tick % 2u64 == 0u64 { 0.74 } else { 0.88 }
+                return game2d.sim.BehaviorOutput.with_commands(
+                    state.clone(),
+                    [
+                        game2d.types.Command.SetVisual {
+                            entity_id: .None
+                            visual: game2d.types.VisualOverride2D {
+                                rotation: .Some(tilt)
+                                opacity: .Some(dim)
+                            }
+                        }
+                    ]
+                )
+            }
+            return game2d.sim.BehaviorOutput.unchanged(state)
+        }
+
+        if ctx.behavior_id == "moving_platform" {
+            let dir = state_int(state, 1).to_f64()
+            let vx = prop_float(ctx.props, "vx", 0.0) * dir
+            let vy = prop_float(ctx.props, "vy", 0.0) * dir
+            return game2d.sim.BehaviorOutput.with_commands(
+                state.clone(),
+                [
+                    game2d.types.Command.SetVelocity {
+                        entity_id: .None
+                        velocity: game2d.types.Vec2.new(vx, vy)
+                    }
+                ]
+            )
+        }
+
+        if ctx.behavior_id == "hero" {
+            let st = unpack_hero_state(state)
+            let input_x = 0.0
+            let input_y = 0.0
+            if ctx.input.move_vec is .Some(mv) {
+                input_x = mv.x
+                input_y = mv.y
+            }
+            if input_x > 0.1 { st.facing = 1 }
+            if input_x < -0.1 { st.facing = -1 }
+
+            let cur_vy = 0.0
+            let hero_x = 0.0
+            let hero_y = 0.0
+            let grounded = false
+            let touch_left = false
+            let touch_right = false
+            if ctx.world.get("hero") is .Some(h) {
+                hero_x = h.authored.transform.x
+                hero_y = h.authored.transform.y
+                if h.velocity is .Some(v) {
+                    cur_vy = v.y
+                }
+                if h.touching is .Some(t) {
+                    grounded = t.down
+                    touch_left = t.left
+                    touch_right = t.right
+                }
+            }
+
+            if st.dash_cd > 0 { st.dash_cd = st.dash_cd - 1 }
+            if st.hazard_flash > 0 { st.hazard_flash = st.hazard_flash - 1 }
+
+            // Grounded coyote time + dash recharge
+            if grounded {
+                st.coyote = COYOTE_TICKS
+                if st.dash_ticks == 0 {
+                    st.dash_ready = true
+                }
+            } else if st.coyote > 0 {
+                st.coyote = st.coyote - 1
+            }
+
+            // Wall contact grace for responsive wall-jumps
+            if !grounded && touch_left {
+                st.wall_dir = -1
+                st.wall_coyote = WALL_COYOTE_TICKS
+            } else if !grounded && touch_right {
+                st.wall_dir = 1
+                st.wall_coyote = WALL_COYOTE_TICKS
+            } else if st.wall_coyote > 0 {
+                st.wall_coyote = st.wall_coyote - 1
+                if st.wall_coyote == 0 {
+                    st.wall_dir = 0
+                }
+            }
+
+            // Jump buffer on rising edge
+            let jump_pressed = ctx.input.jump && !st.prev_jump
+            if jump_pressed {
+                st.jump_buf = JUMP_BUFFER_TICKS
+            } else if st.jump_buf > 0 {
+                st.jump_buf = st.jump_buf - 1
+            }
+
+            let dash_held = is_action_pressed(ctx.input, ACTION_DASH)
+            let dash_pressed = dash_held && !st.prev_dash
+            let cmds: Vec<game2d.types.Command> = []
+
+            let vx = input_x * HERO_MOVE_SPEED
+            let vy = cur_vy
+            let did_jump = false
+
+            // 8-directional air dash initiation
+            if dash_pressed && st.dash_ready && st.dash_ticks == 0 && st.dash_cd == 0 {
+                let ax: f64 = if input_x > 0.25 { 1.0 } else if input_x < -0.25 { -1.0 } else { 0.0 }
+                let ay: f64 = if input_y > 0.25 { 1.0 } else if input_y < -0.25 { -1.0 } else { 0.0 }
+                if ax == 0.0 && ay == 0.0 {
+                    ax = st.facing.to_f64()
+                }
+                let nx = if ax != 0.0 && ay != 0.0 { ax * INV_SQRT2 } else { ax }
+                let ny = if ax != 0.0 && ay != 0.0 { ay * INV_SQRT2 } else { ay }
+                st.dash_ready = false
+                st.dash_ticks = DASH_DURATION_TICKS
+                st.dash_vx = nx * DASH_SPEED
+                st.dash_vy = ny * DASH_SPEED
+                st.dash_cd = DASH_COOLDOWN_TICKS
+                st.coyote = 0
+                st.jump_buf = 0
+                st.wall_lock = 0
+                if ax > 0.0 { st.facing = 1 }
+                if ax < 0.0 { st.facing = -1 }
+
+                cmds.push(game2d.types.Command.PlayAudio {
+                    id: "sfx_dash_${ctx.tick}"
+                    entity_id: .None
+                    asset_id: SFX_DASH
+                    bus: "sfx"
+                    volume: 0.78f32
+                    loop_audio: false
+                    music: false
+                    position: .None
+                })
+                cmds.push(game2d.types.Command.Emit {
+                    name: "hero_dash"
+                    data: game2d.types.PropValue.List([
+                        game2d.types.PropValue.Float(nx)
+                        game2d.types.PropValue.Float(ny)
+                    ])
+                    entity_id: .Some("hero")
+                })
+            }
+
+            if st.dash_ticks > 0 {
+                // Counteract one tick of gravity during dash for crisp linear 8-way dashes
+                vx = st.dash_vx
+                vy = st.dash_vy - CHRONO_GRAVITY_Y * game2d.types.FIXED_DT
+                if st.dash_ticks % 2 == 0 {
+                    let trail_id = "dtrail_${ctx.scene_id}_${ctx.tick}"
+                    cmds.push(game2d.types.Command.Spawn {
+                        entity: make_sparkle(
+                            trail_id, hero_x, hero_y, 0.62,
+                            game2d.types.Color.rgb(0.45, 0.96, 1.0), 12u64
+                        )
+                    })
+                }
+                st.dash_ticks = st.dash_ticks - 1
+                if st.dash_ticks == 0 {
+                    vx = st.dash_vx * DASH_END_DAMP
+                    vy = if st.dash_vy > 0.0 { st.dash_vy * DASH_END_DAMP } else { st.dash_vy * 0.25 }
+                }
+            } else {
+                // Wall-jump horizontal lock decay
+                if st.wall_lock > 0 {
+                    vx = st.wall_lock_vx
+                    st.wall_lock = st.wall_lock - 1
+                }
+
+                // Buffered ground/coyote jump or wall-jump
+                if st.jump_buf > 0 {
+                    if st.coyote > 0 {
+                        vy = HERO_JUMP_SPEED
+                        st.coyote = 0
+                        st.jump_buf = 0
+                        did_jump = true
+                        cmds.push(game2d.types.Command.PlayAudio {
+                            id: "sfx_jump_${ctx.tick}"
+                            entity_id: .None
+                            asset_id: SFX_JUMP
+                            bus: "sfx"
+                            volume: 0.68f32
+                            loop_audio: false
+                            music: false
+                            position: .None
+                        })
+                        cmds.push(game2d.types.Command.Emit {
+                            name: "hero_jump"
+                            data: game2d.types.PropValue.Int(ctx.tick.to_i64())
+                            entity_id: .Some("hero")
+                        })
+                    } else if st.wall_coyote > 0 && st.wall_dir != 0 {
+                        let push_dir = -st.wall_dir
+                        vx = push_dir.to_f64() * HERO_WALL_JUMP_VX
+                        vy = HERO_WALL_JUMP_VY
+                        st.facing = push_dir
+                        st.wall_lock = HERO_WALL_JUMP_LOCK_TICKS
+                        st.wall_lock_vx = vx
+                        st.wall_coyote = 0
+                        st.wall_dir = 0
+                        st.jump_buf = 0
+                        did_jump = true
+                        cmds.push(game2d.types.Command.PlayAudio {
+                            id: "sfx_wjump_${ctx.tick}"
+                            entity_id: .None
+                            asset_id: SFX_WALL_JUMP
+                            bus: "sfx"
+                            volume: 0.72f32
+                            loop_audio: false
+                            music: false
+                            position: .None
+                        })
+                        cmds.push(game2d.types.Command.Emit {
+                            name: "hero_wall_jump"
+                            data: game2d.types.PropValue.Int(push_dir)
+                            entity_id: .Some("hero")
+                        })
+                    }
+                }
+
+                // Variable jump cut when jump button released while ascending
+                if !ctx.input.jump && st.prev_jump && vy > 2.0 && !did_jump {
+                    vy = vy * HERO_JUMP_CUT_MULT
+                }
+
+                // Wall slide clamp while airborne and pressing/sliding along a wall
+                if !grounded && (touch_left || touch_right) && vy < HERO_WALL_SLIDE_SPEED {
+                    vy = HERO_WALL_SLIDE_SPEED
+                }
+
+                // Terminal fall speed clamp
+                if vy < HERO_MAX_FALL_SPEED {
+                    vy = HERO_MAX_FALL_SPEED
+                }
+            }
+
+            cmds.push(game2d.types.Command.Move {
+                entity_id: .None
+                delta: game2d.types.Vec2.new(vx, vy)
+                jump: did_jump
+            })
+
+            // Update hero visual tint on dash ready/spent/dashing/hazard transitions
+            let visual_mode: i64 = if st.hazard_flash > 0 {
+                3
+            } else if st.dash_ticks > 0 {
+                2
+            } else if st.dash_ready {
+                0
+            } else {
+                1
+            }
+            let flip_x = st.facing < 0
+            if visual_mode != st.last_visual_mode || flip_x != st.last_flip_x {
+                let tint = if visual_mode == 3 {
+                    HERO_COLOR_HAZARD
+                } else if visual_mode == 2 {
+                    HERO_COLOR_DASHING
+                } else if visual_mode == 0 {
+                    HERO_COLOR_READY
+                } else {
+                    HERO_COLOR_SPENT
+                }
+                cmds.push(game2d.types.Command.SetVisual {
+                    entity_id: .None
+                    visual: game2d.types.VisualOverride2D {
+                        tint: .Some(tint)
+                        flip_x: .Some(flip_x)
+                    }
+                })
+                st.last_visual_mode = visual_mode
+                st.last_flip_x = flip_x
+            }
+
+            st.prev_jump = ctx.input.jump
+            st.prev_dash = dash_held
+            return game2d.sim.BehaviorOutput.with_commands(pack_hero_state(st), move cmds)
+        }
+
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_late_update(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        if ctx.behavior_id == "follow_camera" {
+            if ctx.world.get("hero") is .Some(h) {
+                let min_x = prop_float(ctx.props, "min_x", -2.0)
+                let max_x = prop_float(ctx.props, "max_x", 22.0)
+                let min_y = prop_float(ctx.props, "min_y", -1.0)
+                let max_y = prop_float(ctx.props, "max_y", 10.0)
+                let tx = std.f64.clamp(h.authored.transform.x, min_x, max_x)
+                let ty = std.f64.clamp(h.authored.transform.y + 0.85, min_y, max_y)
+                return game2d.sim.BehaviorOutput.with_commands(
+                    state.clone(),
+                    [
+                        game2d.types.Command.SetPosition {
+                            entity_id: .None
+                            position: game2d.types.Vec2.new(tx, ty)
+                        }
+                    ]
+                )
+            }
+        }
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+
+    fn on_destroy(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+}

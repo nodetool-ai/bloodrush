@@ -1,0 +1,928 @@
+namespace game2d.tests
+
+// Independent verification suite for Chrono Dash (`examples/chrono_dash/`).
+// Covers all 5 invariants: document validation & zero coupling, all platformer mechanics,
+// time-rewind exact snapshot/forward determinism + property test, ghost replay determinism,
+// and headless GPU (ui.FakeShell) + host runner PPM/WAV determinism.
+
+priv fn chrono_normalize_snapshot(snap: game2d.sim.SessionSnapshot) -> game2d.sim.SessionSnapshot {
+    let norm = snap.clone()
+    norm.generation = 0u64
+    norm.audio.generation = 0u64
+    norm.audio.seen_ids = []
+    move norm
+}
+
+priv fn chrono_normalize_frame(frame: game2d.types.Frame2D) -> game2d.types.Frame2D {
+    let norm = frame.clone()
+    norm.generation = 0u64
+    for i in 0..norm.audio_events.len() {
+        norm.audio_events[i].generation = 0u64
+    }
+    move norm
+}
+
+priv fn chrono_starts_with(s: str, prefix: str) -> bool {
+    let sb: [u8] = s
+    let pb: [u8] = prefix
+    if pb.len() > sb.len() { return false }
+    for i in 0..pb.len() {
+        if sb[i] != pb[i] { return false }
+    }
+    true
+}
+
+priv fn chrono_find_entity(frame: game2d.types.Frame2D, id: str) -> Option<game2d.types.FrameEntity2D> {
+    for e in frame.entities {
+        if e.id == id {
+            return .Some(e.clone())
+        }
+    }
+    .None
+}
+
+priv fn chrono_count_prefix(frame: game2d.types.Frame2D, prefix: str) -> u64 {
+    let n: u64 = 0u64
+    for e in frame.entities {
+        if chrono_starts_with(e.id, prefix) {
+            n = n + 1u64
+        }
+    }
+    n
+}
+
+priv fn chrono_event_data_str(frame: game2d.types.Frame2D, event_name: str) -> Option<str> {
+    for ev in frame.events {
+        if ev is .Emit { name, data, .. } {
+            if name == event_name {
+                if data is .Str(s) {
+                    return .Some(s.clone())
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn chrono_dash_event_dir(frame: game2d.types.Frame2D) -> Option<game2d.types.Vec2> {
+    for ev in frame.events {
+        if ev is .Emit { name, data, .. } {
+            if name == "hero_dash" {
+                if data is .List(items) {
+                    if items.len() == 2u64 {
+                        let nx = match items[0] { .Float(f) => f, _ => 0.0 }
+                        let ny = match items[1] { .Float(f) => f, _ => 0.0 }
+                        return .Some(game2d.types.Vec2.new(nx, ny))
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn chrono_approx(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+// ============================================================================
+// Invariant 1: Document validation, zero external asset URIs, zero coupling
+// ============================================================================
+
+test "chrono_dash invariant 1: all 3 rooms validate with zero external assets and zero engine coupling" {
+    let doc = game2d.chrono_dash.build_chrono_document()
+    let validated = game2d.document.validate_document(doc)?
+    assert validated.id == "chrono_dash"
+    assert validated.initial_scene_id == game2d.chrono_dash.ROOM_1_ID
+    assert validated.scenes.len() == 3u64
+    assert validated.assets.len() == 0u64
+
+    // Every individual starting room validates cleanly
+    let room_ids: Vec<str> = [
+        game2d.chrono_dash.ROOM_1_ID
+        game2d.chrono_dash.ROOM_2_ID
+        game2d.chrono_dash.ROOM_3_ID
+    ]
+    for ri in 0..room_ids.len() {
+        let rid = room_ids[ri]
+        let rdoc = game2d.chrono_dash.build_chrono_document_starting_at(rid)
+        let rval = game2d.document.validate_document(rdoc)?
+        assert rval.initial_scene_id == rid
+        assert rval.assets.len() == 0u64
+
+        // Scene has required lighting (within MAX_LIGHTS_2D), backgrounds, hero, camera, tilemap
+        let .Some(sc) = game2d.document.find_scene(rval, rid) else {
+            assert false
+            return
+        }
+        assert sc.lighting.is_some()
+        if sc.lighting is .Some(lit) {
+            assert lit.points.len() <= game2d.types.MAX_LIGHTS_2D
+        }
+        assert sc.backgrounds.is_some()
+        let has_hero = false
+        let has_camera = false
+        let has_tilemap = false
+        for ent in sc.entities {
+            assert ent.asset_ids.len() == 0u64
+            if ent.sprite is .Some(sp) {
+                assert sp.asset_id.is_empty()
+            }
+            if ent.id == "hero" { has_hero = true }
+            if ent.id == "camera" { has_camera = true }
+            if ent.tilemap.is_some() { has_tilemap = true }
+        }
+        assert has_hero && has_camera && has_tilemap
+    }
+
+    // Encoded JSON contains zero external asset URI schemes
+    let json = game2d.document.encode_document_json(validated)
+    assert !contains_substr(json, "asset://")
+    assert !contains_substr(json, "http://")
+    assert !contains_substr(json, "https://")
+    assert !contains_substr(json, "file://")
+
+    // Source scan of examples/chrono_dash verifies zero NodeTool/Qt/Jolt/Luau/EnTT coupling
+    provide { std.sys.Host } {
+        let files: Vec<str> = []
+        collect_source_files("examples/chrono_dash", mut files)?
+        assert files.len() >= 4u64
+        let bad_substrs: Vec<str> = ["asset://", "jph::", "entt::", "luau::"]
+        let bad_words: Vec<str> = ["nodetool", "nlohmann", "qt", "qml", "jolt", "luau", "entt"]
+        for fi in 0..files.len() {
+            let text = std.sys.Fs.read_text(files[fi])?
+            let clean = strip_line_comments_lower(text)?
+            for si in 0..bad_substrs.len() {
+                assert !contains_substr(clean, bad_substrs[si])
+            }
+            for wi in 0..bad_words.len() {
+                assert !contains_word(clean, bad_words[wi])
+            }
+        }
+    }
+
+    // Procedural 48 kHz stereo audio bank has all 10 clips with non-zero energy and valid WAV round-trip
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    let clip_names: Vec<str> = [
+        game2d.chrono_dash.SFX_JUMP
+        game2d.chrono_dash.SFX_WALL_JUMP
+        game2d.chrono_dash.SFX_DASH
+        game2d.chrono_dash.SFX_CRYSTAL
+        game2d.chrono_dash.SFX_CRUMBLE
+        game2d.chrono_dash.SFX_REWIND
+        game2d.chrono_dash.SFX_HAZARD
+        game2d.chrono_dash.SFX_ROOM_CLEAR
+        game2d.chrono_dash.SFX_VICTORY
+        game2d.chrono_dash.BGM_CAVERN
+    ]
+    for ci in 0..clip_names.len() {
+        let .Some(clip) = clips.get_view(clip_names[ci]) else {
+            assert false
+            return
+        }
+        assert clip.sample_rate == 48000u32
+        assert clip.stereo.len() > 0u64
+        assert clip.stereo.len() % 2u64 == 0u64
+        let energy = 0.0
+        for s in clip.stereo {
+            energy = energy + std.f64.abs(s.to_f64())
+        }
+        assert energy > 1.0
+    }
+}
+
+// ============================================================================
+// Invariant 2: Precision movement & mechanics verified individually
+// ============================================================================
+
+test "chrono_dash invariant 2a: coyote jump works inside window and fails after window" {
+    let doc = game2d.chrono_dash.build_chrono_document()
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let sess = game2d.sim.Session.new(doc, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        let run_right = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput { mx: 1.0 })
+        let run_jump = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput { mx: 1.0, jump: true })
+
+        // Walk right off the starting ledge (-7.5..-0.5, top -3.0; hero half-width 0.4 -> falls after x > -0.1)
+        let prev_y = -2.4
+        let left_ground = false
+        for _ in 0..80u64 {
+            let f = sess.step(run_right)?
+            if game2d.chrono_dash.frame_hero_position(f) is .Some(pos) {
+                if pos.x > -0.15 && pos.y < prev_y - 0.001 {
+                    left_ground = true
+                    break
+                }
+                prev_y = pos.y
+            }
+        }
+        assert left_ground
+        let edge_snap = sess.snapshot()?
+
+        // Branch A: wait 2 more ticks airborne (well inside 6-tick coyote window), then jump -> MUST succeed
+        let _ = sess.step(run_right)?
+        let _ = sess.step(run_right)?
+        let before_y = if game2d.chrono_dash.frame_hero_position(sess.frame()?) is .Some(p) { p.y } else { 0.0 }
+        let jf = sess.step(run_jump)?
+        assert game2d.chrono_dash.frame_has_event(jf, "hero_jump")
+        let after_f = sess.step(run_jump)?
+        let after_y = if game2d.chrono_dash.frame_hero_position(after_f) is .Some(p) { p.y } else { -999.0 }
+        assert after_y > before_y
+
+        // Branch B: restore edge snapshot, wait 8 ticks airborne (past 6-tick coyote window), then jump -> MUST NOT jump
+        sess.restore(edge_snap)?
+        for _ in 0..8u64 {
+            let _ = sess.step(run_right)?
+        }
+        let late_jf = sess.step(run_jump)?
+        assert !game2d.chrono_dash.frame_has_event(late_jf, "hero_jump")
+    }
+}
+
+test "chrono_dash invariant 2b: 8-way air dash directions, spent lock, and trail spawn/despawn" {
+    let doc = game2d.chrono_dash.build_chrono_document()
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    let inv_s2 = 0.7071067811865475
+
+    let dirs_x: Vec<f64> = [1.0, -1.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0]
+    let dirs_y: Vec<f64> = [0.0, 0.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0]
+    let exp_nx: Vec<f64> = [1.0, -1.0, 0.0, 0.0, inv_s2, -inv_s2, inv_s2, -inv_s2]
+    let exp_ny: Vec<f64> = [0.0, 0.0, 1.0, -1.0, inv_s2, inv_s2, -inv_s2, -inv_s2]
+
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let sess = game2d.sim.Session.new(doc, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        // Jump straight up from spawn to get cleanly airborne with headroom above and below
+        let jump_in = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput { jump: true })
+        for _ in 0..16u64 {
+            let _ = sess.step(jump_in)?
+        }
+        let air_snap = sess.snapshot()?
+        let .Some(air_pos) = game2d.chrono_dash.frame_hero_position(sess.frame()?) else {
+            assert false
+            return
+        }
+
+        for di in 0..8u64 {
+            sess.restore(air_snap)?
+            let dx = dirs_x[di]
+            let dy = dirs_y[di]
+            let dash_in = game2d.chrono_dash.make_chrono_input(
+                game2d.chrono_dash.ChronoControlInput { mx: dx, my: dy, dash: true }
+            )
+            let idle_in = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput {})
+
+            let f0 = sess.step(dash_in)?
+            let .Some(emitted) = chrono_dash_event_dir(f0) else {
+                assert false
+                return
+            }
+            assert chrono_approx(emitted.x, exp_nx[di], 0.00001)
+            assert chrono_approx(emitted.y, exp_ny[di], 0.00001)
+
+            // Step through remaining 9 dash ticks and track trail spawn count
+            let max_trails = chrono_count_prefix(f0, "dtrail_")
+            let end_frame = f0
+            for _ in 1..10u64 {
+                let fk = sess.step(idle_in)?
+                let tc = chrono_count_prefix(fk, "dtrail_")
+                if tc > max_trails { max_trails = tc }
+                end_frame = move fk
+            }
+            assert max_trails >= 4u64
+
+            // Check directional displacement
+            if game2d.chrono_dash.frame_hero_position(end_frame) is .Some(ep) {
+                if dx > 0.0 { assert ep.x > air_pos.x + 1.0 }
+                if dx < 0.0 { assert ep.x < air_pos.x - 1.0 }
+                if dy > 0.0 { assert ep.y > air_pos.y + 1.0 }
+                if dy < 0.0 { assert ep.y < air_pos.y - 0.5 }
+            } else {
+                assert false
+            }
+
+            // On upward dash (still airborne after dash), verify spent visual tint and no second air dash
+            if di == 2u64 {
+                assert !game2d.chrono_dash.frame_hero_dash_ready(end_frame)
+                let retry_dash = sess.step(dash_in)?
+                assert !game2d.chrono_dash.frame_has_event(retry_dash, "hero_dash")
+            }
+
+            // Wait 16 ticks after dash completes -> all trail sparkles (lifetime 12) must have despawned
+            let post_frame = end_frame
+            for _ in 0..16u64 {
+                post_frame = sess.step(idle_in)?
+            }
+            assert chrono_count_prefix(post_frame, "dtrail_") == 0u64
+        }
+    }
+}
+
+test "chrono_dash invariant 2c: wall-jump pushes hero away from wall and emits hero_wall_jump" {
+    let doc = game2d.chrono_dash.build_chrono_document()
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let sess = game2d.sim.Session.new(doc, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        let run_left = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput { mx: -1.0 })
+        let left_jump = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput { mx: -1.0, jump: true })
+
+        // Run left to hit left boundary wall (right face at -7.5)
+        for _ in 0..28u64 {
+            let _ = sess.step(run_left)?
+        }
+        // Jump up against left wall, release jump while pressing into wall
+        for _ in 0..8u64 {
+            let _ = sess.step(left_jump)?
+        }
+        for _ in 0..6u64 {
+            let _ = sess.step(run_left)?
+        }
+        let pre_wj_x = if game2d.chrono_dash.frame_hero_position(sess.frame()?) is .Some(p) { p.x } else { 0.0 }
+        let wj_frame = sess.step(left_jump)?
+        assert game2d.chrono_dash.frame_has_event(wj_frame, "hero_wall_jump")
+
+        // Follow through 8 ticks of wall-jump lock -> hero must be pushed clearly right of the wall
+        let after_wj = wj_frame
+        for _ in 0..8u64 {
+            after_wj = sess.step(left_jump)?
+        }
+        let post_wj_x = if game2d.chrono_dash.frame_hero_position(after_wj) is .Some(p) { p.x } else { -999.0 }
+        assert post_wj_x > pre_wj_x + 0.8
+    }
+}
+
+test "chrono_dash invariant 2d: dash crystal recharges spent dash in midair and respawns via timer" {
+    let doc = game2d.chrono_dash.build_chrono_document()
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    let r1 = game2d.chrono_dash.scripted_room_1_inputs()
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let sess = game2d.sim.Session.new(doc, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        let collected = false
+        let collect_tick = 0u64
+
+        // Run room 1 scripted inputs through the first dash into crystal_r1_1 (ticks 0..70)
+        for i in 0..75u64 {
+            let f = sess.step(r1[i])?
+            if game2d.chrono_dash.frame_has_event(f, "dash_crystal_collected") {
+                collected = true
+                collect_tick = f.tick
+                assert chrono_event_data_str(f, "dash_crystal_collected") == .Some("crystal_r1_1")
+                // Crystal dims to opacity 0.20 when collected
+                if chrono_find_entity(f, "crystal_r1_1") is .Some(ce) {
+                    if ce.sprite is .Some(sp) {
+                        assert sp.opacity < 0.5
+                    } else {
+                        assert false
+                    }
+                } else {
+                    assert false
+                }
+                break
+            }
+        }
+        assert collected
+
+        // Immediately after collecting crystal in mid-air (while dash was spent), trigger a second mid-air dash!
+        let snap_after_collect = sess.snapshot()?
+        let dash_up = game2d.chrono_dash.make_chrono_input(
+            game2d.chrono_dash.ChronoControlInput { mx: 0.0, my: 1.0, dash: true }
+        )
+        let second_dash_seen = false
+        for _ in 0..12u64 {
+            let f = sess.step(dash_up)?
+            if game2d.chrono_dash.frame_has_event(f, "hero_dash") {
+                second_dash_seen = true
+                break
+            }
+        }
+        assert second_dash_seen
+
+        // Restore post-collection state and idle 130 ticks -> crystal_r1_1 must respawn on its 120-tick timer
+        sess.restore(snap_after_collect)?
+        let idle = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput {})
+        let respawned = false
+        let respawn_tick = 0u64
+        for _ in 0..130u64 {
+            let f = sess.step(idle)?
+            if game2d.chrono_dash.frame_has_event(f, "dash_crystal_respawned") {
+                respawned = true
+                respawn_tick = f.tick
+                assert chrono_event_data_str(f, "dash_crystal_respawned") == .Some("crystal_r1_1")
+                if chrono_find_entity(f, "crystal_r1_1") is .Some(ce) {
+                    if ce.sprite is .Some(sp) {
+                        assert sp.opacity > 0.9
+                    } else {
+                        assert false
+                    }
+                } else {
+                    assert false
+                }
+                break
+            }
+        }
+        assert respawned
+        assert respawn_tick >= collect_tick + 119u64
+    }
+}
+
+test "chrono_dash invariant 2e: crumbling platform triggers, collapses on timer, and reforms on timer" {
+    let doc = game2d.chrono_dash.build_chrono_document_starting_at(game2d.chrono_dash.ROOM_2_ID)
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    let r2 = game2d.chrono_dash.scripted_room_2_inputs()
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let sess = game2d.sim.Session.new(doc, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        let triggered = false
+        let collapsed = false
+        let reformed = false
+        let target_id = ""
+        let home_x = 0.0
+        let home_y = 0.0
+        let trig_tick = 0u64
+        let coll_tick = 0u64
+        let ref_tick = 0u64
+
+        // Step room 2 inputs until hero triggers a crumbling platform (crumble_r2_1 or crumble_r2_2)
+        let idx = 0u64
+        while idx < 120u64 && idx < r2.len() {
+            let f = sess.step(r2[idx])?
+            idx = idx + 1u64
+            if !triggered && game2d.chrono_dash.frame_has_event(f, "crumble_triggered") {
+                if chrono_event_data_str(f, "crumble_triggered") is .Some(cid) {
+                    triggered = true
+                    target_id = cid.clone()
+                    trig_tick = f.tick
+                    if chrono_find_entity(f, cid) is .Some(ce) {
+                        home_x = ce.world_transform.x
+                        home_y = ce.world_transform.y
+                    } else {
+                        assert false
+                    }
+                    break
+                }
+            }
+        }
+        assert triggered
+        assert !target_id.is_empty()
+
+        // Continue idling and verify collapse (24 ticks) and reform (90 ticks later)
+        let idle = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput {})
+        for _ in 0..140u64 {
+            let f = sess.step(idle)?
+            if !collapsed && game2d.chrono_dash.frame_has_event(f, "crumble_collapsed") {
+                if chrono_event_data_str(f, "crumble_collapsed") == .Some(target_id.clone()) {
+                    collapsed = true
+                    coll_tick = f.tick
+                    if chrono_find_entity(f, target_id) is .Some(ce) {
+                        assert ce.world_transform.y < -1000.0
+                    } else {
+                        assert false
+                    }
+                }
+            }
+            if collapsed && !reformed && game2d.chrono_dash.frame_has_event(f, "crumble_reformed") {
+                if chrono_event_data_str(f, "crumble_reformed") == .Some(target_id.clone()) {
+                    reformed = true
+                    ref_tick = f.tick
+                    if chrono_find_entity(f, target_id) is .Some(ce) {
+                        assert chrono_approx(ce.world_transform.x, home_x, 0.01)
+                        assert chrono_approx(ce.world_transform.y, home_y, 0.01)
+                        if ce.sprite is .Some(sp) {
+                            assert sp.opacity > 0.9
+                        } else {
+                            assert false
+                        }
+                    } else {
+                        assert false
+                    }
+                    break
+                }
+            }
+        }
+        assert collapsed
+        assert reformed
+        assert coll_tick >= trig_tick + 23u64
+        assert ref_tick >= coll_tick + 89u64
+    }
+}
+
+test "chrono_dash invariant 2f: moving platforms carry idle hero horizontally and vertically" {
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+
+    // Horizontal carry: plat_r1_1 in room_1 (vx = 2.4, top around +0.05)
+    let doc1 = game2d.chrono_dash.build_chrono_document()
+    let r1 = game2d.chrono_dash.scripted_room_1_inputs()
+    let idle = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput {})
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips.clone()) } {
+        let sess = game2d.sim.Session.new(doc1, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        // Run room 1 scripted inputs until hero is directly above plat_r1_1 (tick 160), then drop idle onto it
+        for i in 0..160u64 {
+            let _ = sess.step(r1[i])?
+        }
+        let landed_on_plat = false
+        for _ in 0..40u64 {
+            let f = sess.step(idle)?
+            if game2d.chrono_dash.frame_hero_position(f) is .Some(hp) {
+                if chrono_find_entity(f, "plat_r1_1") is .Some(pe) {
+                    let px = pe.world_transform.x
+                    let py = pe.world_transform.y
+                    // Hero half-height 0.55 + plat half-height 0.25 = 0.80
+                    if std.f64.abs(hp.x - px) < 1.2 && chrono_approx(hp.y - py, 0.80, 0.08) {
+                        landed_on_plat = true
+                        break
+                    }
+                }
+            }
+        }
+        assert landed_on_plat
+
+        // Feed 15 purely idle ticks -> hero must be carried along x matching plat_r1_1
+        let start_f = sess.frame()?
+        let .Some(h0) = game2d.chrono_dash.frame_hero_position(start_f) else { assert false; return }
+        let .Some(p0) = chrono_find_entity(start_f, "plat_r1_1") else { assert false; return }
+        let end_f = start_f
+        for _ in 0..15u64 {
+            end_f = sess.step(idle)?
+        }
+        let .Some(h1) = game2d.chrono_dash.frame_hero_position(end_f) else { assert false; return }
+        let .Some(p1) = chrono_find_entity(end_f, "plat_r1_1") else { assert false; return }
+        let hero_dx = h1.x - h0.x
+        let plat_dx = p1.world_transform.x - p0.world_transform.x
+        assert std.f64.abs(plat_dx) > 0.35
+        assert chrono_approx(hero_dx, plat_dx, 0.05)
+    }
+
+    // Vertical carry: plat_r2_elev in room_2 (x = -2.2, vy = 2.6)
+    let doc2 = game2d.chrono_dash.build_chrono_document_starting_at(game2d.chrono_dash.ROOM_2_ID)
+    let r2 = game2d.chrono_dash.scripted_room_2_inputs()
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let sess = game2d.sim.Session.new(doc2, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+        // Reach mid-spire ledge (3.94, 4.55) via first 360 ticks of scripted_room_2_inputs
+        for i in 0..360u64 {
+            let _ = sess.step(r2[i])?
+        }
+        let run_left = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput { mx: -1.0 })
+        let left_jump = game2d.chrono_dash.make_chrono_input(game2d.chrono_dash.ChronoControlInput { mx: -1.0, jump: true })
+        // Hop left onto breather ledge (-0.8..2.0, top 5.65 -> hero y ~ 6.20)
+        for _ in 0..8u64 { let _ = sess.step(run_left)? }
+        for _ in 0..22u64 { let _ = sess.step(left_jump)? }
+        for _ in 0..40u64 {
+            let f = sess.step(idle)?
+            if game2d.chrono_dash.frame_hero_position(f) is .Some(hp) {
+                if chrono_approx(hp.y, 6.20, 0.08) { break }
+            }
+        }
+        // Jump + dash left onto plat_r2_elev (x = -2.2, y oscillates 5.4..9.3)
+        let dash_up_left = game2d.chrono_dash.make_chrono_input(
+            game2d.chrono_dash.ChronoControlInput { mx: -1.0, my: 0.6, dash: true }
+        )
+        for _ in 0..14u64 { let _ = sess.step(left_jump)? }
+        let _ = sess.step(dash_up_left)?
+        for _ in 0..9u64 { let _ = sess.step(idle)? }
+
+        let landed_on_elev = false
+        for _ in 0..90u64 {
+            let f = sess.step(idle)?
+            if game2d.chrono_dash.frame_hero_position(f) is .Some(hp) {
+                if chrono_find_entity(f, "plat_r2_elev") is .Some(pe) {
+                    if std.f64.abs(hp.x - pe.world_transform.x) < 1.55 && chrono_approx(hp.y - pe.world_transform.y, 0.80, 0.08) {
+                        landed_on_elev = true
+                        break
+                    }
+                }
+            }
+        }
+        assert landed_on_elev
+
+        let start_f = sess.frame()?
+        let .Some(h0) = game2d.chrono_dash.frame_hero_position(start_f) else { assert false; return }
+        let .Some(p0) = chrono_find_entity(start_f, "plat_r2_elev") else { assert false; return }
+        let end_f = start_f
+        for _ in 0..20u64 {
+            end_f = sess.step(idle)?
+        }
+        let .Some(h1) = game2d.chrono_dash.frame_hero_position(end_f) else { assert false; return }
+        let .Some(p1) = chrono_find_entity(end_f, "plat_r2_elev") else { assert false; return }
+        let hero_dy = h1.y - h0.y
+        let plat_dy = p1.world_transform.y - p0.world_transform.y
+        assert std.f64.abs(plat_dy) > 0.5
+        assert chrono_approx(hero_dy, plat_dy, 0.05)
+    }
+}
+
+test "chrono_dash invariant 2g: Transition portals progress room_1 -> room_2 -> room_3 -> summit_cleared" {
+    let doc = game2d.chrono_dash.build_chrono_document()
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    let trace = game2d.chrono_dash.scripted_full_clear_trace()
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let rep = game2d.sim.run_replay(doc, trace)?
+        let saw_r1 = false
+        let saw_r2 = false
+        let saw_r3 = false
+        let saw_r1_to_r2 = false
+        let saw_r2_to_r3 = false
+        let saw_summit = false
+        let jump_count = 0u64
+        let wall_jump_count = 0u64
+        let dash_count = 0u64
+        let crystal_count = 0u64
+        let crumble_count = 0u64
+        let prev_scene = game2d.chrono_dash.ROOM_1_ID
+
+        for f in rep.frames {
+            if f.scene_id == game2d.chrono_dash.ROOM_1_ID { saw_r1 = true }
+            if f.scene_id == game2d.chrono_dash.ROOM_2_ID { saw_r2 = true }
+            if f.scene_id == game2d.chrono_dash.ROOM_3_ID { saw_r3 = true }
+            if prev_scene == game2d.chrono_dash.ROOM_1_ID && f.scene_id == game2d.chrono_dash.ROOM_2_ID {
+                saw_r1_to_r2 = true
+            }
+            if prev_scene == game2d.chrono_dash.ROOM_2_ID && f.scene_id == game2d.chrono_dash.ROOM_3_ID {
+                saw_r2_to_r3 = true
+            }
+            prev_scene = f.scene_id.clone()
+            if game2d.chrono_dash.frame_has_event(f, "hero_jump") { jump_count = jump_count + 1u64 }
+            if game2d.chrono_dash.frame_has_event(f, "hero_wall_jump") { wall_jump_count = wall_jump_count + 1u64 }
+            if game2d.chrono_dash.frame_has_event(f, "hero_dash") { dash_count = dash_count + 1u64 }
+            if game2d.chrono_dash.frame_has_event(f, "dash_crystal_collected") { crystal_count = crystal_count + 1u64 }
+            if game2d.chrono_dash.frame_has_event(f, "crumble_triggered") { crumble_count = crumble_count + 1u64 }
+            if game2d.chrono_dash.frame_has_event(f, "summit_cleared") { saw_summit = true }
+        }
+
+        assert saw_r1 && saw_r2 && saw_r3
+        assert saw_r1_to_r2 && saw_r2_to_r3 && saw_summit
+        assert jump_count >= 5u64
+        assert wall_jump_count >= 2u64
+        assert dash_count >= 5u64
+        assert crystal_count >= 3u64
+        assert crumble_count >= 3u64
+        let last = rep.frames[rep.frames.len() - 1u64]
+        assert last.scene_id == game2d.chrono_dash.ROOM_3_ID
+        assert last.health == 100.0
+    }
+}
+
+// ============================================================================
+// Invariant 3: Time-rewind exact SessionSnapshot restore & forward determinism
+// ============================================================================
+
+test "chrono_dash invariant 3a: spike hazard rewind restores exact snapshot and forward replay matches" {
+    let doc = game2d.chrono_dash.build_chrono_document()
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    let scenario = game2d.chrono_dash.scripted_hazard_rewind_scenario()
+
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let sess = game2d.sim.Session.new(doc, scenario.seed)?
+        let rbuf = game2d.chrono_dash.RewindBuffer.default_buffer()
+        let pre_fall_tick = scenario.pre_hazard_inputs.len() - scenario.rewind_ticks
+        let expected_pre_snap: Option<game2d.sim.SessionSnapshot> = .None
+        let hazard_branch_frames: Vec<game2d.types.Frame2D> = []
+        let hazard_hit_tick = 0u64
+
+        // Step forward into spike_r1_pit
+        for i in 0..scenario.pre_hazard_inputs.len() {
+            let snap = sess.snapshot()?
+            if i == pre_fall_tick {
+                expected_pre_snap = .Some(snap.clone())
+            }
+            rbuf.push(move snap)
+            let f = sess.step(scenario.pre_hazard_inputs[i])?
+            if i >= pre_fall_tick {
+                if game2d.chrono_dash.frame_has_event(f, "hazard_hit") {
+                    hazard_hit_tick = f.tick
+                }
+                hazard_branch_frames.push(chrono_normalize_frame(f))
+            }
+        }
+        assert hazard_hit_tick > pre_fall_tick
+        assert sess.frame()?.health < 100.0
+
+        // Rewind N ticks via RewindBuffer.rewind_ticks -> exact pre-hazard snapshot
+        let rf = rbuf.rewind_ticks(mut sess, scenario.rewind_ticks)?
+        assert rf.is_some()
+        assert sess.tick() == pre_fall_tick
+        let restored = sess.snapshot()?
+        let .Some(exp) = expected_pre_snap else { assert false; return }
+        assert chrono_normalize_snapshot(restored) == chrono_normalize_snapshot(exp)
+        assert sess.frame()?.health == 100.0
+
+        // Continue forward with IDENTICAL hazard inputs -> every normalized frame must match 100%
+        let replay_frames: Vec<game2d.types.Frame2D> = []
+        for i in pre_fall_tick..scenario.pre_hazard_inputs.len() {
+            let f = sess.step(scenario.pre_hazard_inputs[i])?
+            replay_frames.push(chrono_normalize_frame(f))
+        }
+        assert replay_frames == hazard_branch_frames
+
+        // Also test dash-trail-spawn -> rewind -> re-dash on exact same tick (used_ids restored cleanly)
+        let r1 = game2d.chrono_dash.scripted_room_1_inputs()
+        let sess2 = game2d.sim.Session.new(doc, scenario.seed)?
+        let rbuf2 = game2d.chrono_dash.RewindBuffer.default_buffer()
+        let first_dash_frames: Vec<game2d.types.Frame2D> = []
+        for i in 0..70u64 {
+            rbuf2.push(sess2.snapshot()?)
+            let f = sess2.step(r1[i])?
+            if i >= 50u64 {
+                first_dash_frames.push(chrono_normalize_frame(f))
+            }
+        }
+        let _ = rbuf2.rewind_ticks(mut sess2, 20u64)?
+        assert sess2.tick() == 50u64
+        let second_dash_frames: Vec<game2d.types.Frame2D> = []
+        for i in 50..70u64 {
+            let f = sess2.step(r1[i])?
+            second_dash_frames.push(chrono_normalize_frame(f))
+        }
+        assert second_dash_frames == first_dash_frames
+    }
+}
+
+test "chrono_dash invariant 3b: property test - arbitrary rewind tick and depth preserves exact state and forward trajectory" {
+    let doc = game2d.chrono_dash.build_chrono_document()
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    let r1_trace = game2d.chrono_dash.scripted_room_trace(game2d.chrono_dash.ROOM_1_ID)
+    let full_ref = provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips.clone()) } {
+        game2d.sim.run_replay(doc, r1_trace)?
+    }
+    let r1 = r1_trace.inputs
+
+    verify.property(verify.TrialOptions { seed: 2026, trials: 20, name: "chrono_rewind_determinism" }) { mut t =>
+        let stop_tick = 20u64 + t.pick(120u64)
+        let max_depth = if stop_tick < 30u64 { stop_tick } else { 30u64 }
+        let rewind_n = 1u64 + t.pick(max_depth)
+        let target_tick = stop_tick - rewind_n
+        let fwd_len = 15u64
+
+        try {
+            provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips.clone()) } {
+                let sess = game2d.sim.Session.new(doc, game2d.chrono_dash.CHRONO_DEFAULT_SEED)?
+                let rbuf = game2d.chrono_dash.RewindBuffer.default_buffer()
+                let ref_snap: Option<game2d.sim.SessionSnapshot> = .None
+
+                for i in 0..stop_tick {
+                    let snap = sess.snapshot()?
+                    if i == target_tick {
+                        ref_snap = .Some(snap.clone())
+                    }
+                    rbuf.push(move snap)
+                    let _ = sess.step(r1[i])?
+                }
+
+                let rewound = rbuf.rewind_ticks(mut sess, rewind_n)?
+                let tick_ok = rewound.is_some() && sess.tick() == target_tick
+                let got_snap = sess.snapshot()?
+                let snap_ok = if ref_snap is .Some(exp_snap) {
+                    chrono_normalize_snapshot(got_snap) == chrono_normalize_snapshot(exp_snap)
+                } else {
+                    false
+                }
+
+                let fwd_ok = true
+                for k in 0..fwd_len {
+                    let idx = target_tick + k
+                    let f = sess.step(r1[idx])?
+                    if chrono_normalize_frame(f) != chrono_normalize_frame(full_ref.frames[idx]) {
+                        fwd_ok = false
+                        break
+                    }
+                }
+                tick_ok && snap_ok && fwd_ok
+            }
+        } catch {
+            game2d.types.GameError { .. } => false
+        }
+    }
+}
+
+// ============================================================================
+// Invariant 4: Ghost replay determinism & exact per-tick coordinate lock
+// ============================================================================
+
+test "chrono_dash invariant 4: GhostRecorder ReplayTrace yields identical Frame2D/PCM digests and exact per-tick ghost lock" {
+    let run = game2d.chrono_dash.execute_scripted_full_clear_with_rewind()?
+    assert run.hazard_hit_observed
+    assert run.rewind_restored_health
+    assert run.rewind_snapshot_exact
+    assert run.all_rooms_cleared
+    assert run.clean_trace.inputs.len() > 500u64
+    assert run.ghost.len() == run.clean_trace.inputs.len()
+
+    let doc = game2d.chrono_dash.build_chrono_document()
+    let clips = game2d.chrono_dash.build_chrono_audio_clips()?
+    provide { game2d.chrono_dash.ChronoBehaviors, game2d.sim.GameAssets.Memory(clips) } {
+        let rep1 = game2d.sim.run_replay(doc, run.clean_trace)?
+        let rep2 = game2d.sim.run_replay(doc, run.clean_trace)?
+
+        assert rep1.frame_digest == rep2.frame_digest
+        assert rep1.audio_digest == rep2.audio_digest
+        assert rep1.frames == rep2.frames
+        assert rep1.pcm_samples == rep2.pcm_samples
+        assert rep1.pcm_samples.len() == rep1.frames.len() * 1600u64
+
+        // Non-zero 48 kHz PCM audio and clean WAV round-trip
+        let non_zero = 0u64
+        for s in rep1.pcm_samples {
+            if s != 0.0f32 { non_zero = non_zero + 1u64 }
+        }
+        assert non_zero > 10000u64
+        let wav = game2d.audio.encode_wav(rep1.pcm_samples.view_of(), 48000u32)?
+        let decoded = game2d.audio.decode_wav(wav.view_of())?
+        assert decoded.sample_rate == 48000u32
+        assert decoded.stereo.len() == rep1.pcm_samples.len()
+
+        // Verify ghost coordinates match recorded hero position on EVERY SINGLE TICK
+        let enabled_ghost = run.ghost.clone()
+        let disabled_ghost = run.ghost.clone()
+        disabled_ghost.set_enabled(false)
+
+        for i in 0..rep1.frames.len() {
+            let f = rep1.frames[i]
+            let .Some(hero_pos) = game2d.chrono_dash.frame_hero_position(f) else {
+                assert false
+                return
+            }
+            let .Some(sample) = enabled_ghost.sample_for_tick(f.tick) else {
+                assert false
+                return
+            }
+            assert sample.scene_id == f.scene_id
+            assert sample.x == hero_pos.x
+            assert sample.y == hero_pos.y
+
+            let aug = enabled_ghost.inject_into_frame(f)
+            let .Some(ge) = chrono_find_entity(aug, "chrono_ghost") else {
+                assert false
+                return
+            }
+            assert ge.world_transform.x == hero_pos.x
+            assert ge.world_transform.y == hero_pos.y
+
+            // Disabled ghost must not inject chrono_ghost
+            let no_ghost = disabled_ghost.inject_into_frame(f)
+            assert chrono_find_entity(no_ghost, "chrono_ghost").is_none()
+        }
+    }
+}
+
+// ============================================================================
+// Invariant 5: Headless GPU (ui.FakeShell), host runner determinism, PPM & WAV
+// ============================================================================
+
+test "chrono_dash invariant 5a: verify_chrono_gpu_headless via ui.FakeShell presents frames and geometry" {
+    let rep1 = game2d.chrono_dash.verify_chrono_gpu_headless(320u64, 180u64)?
+    let rep2 = game2d.chrono_dash.verify_chrono_gpu_headless(320u64, 180u64)?
+    assert rep1 == rep2
+    assert rep1.presented >= 1u64
+    assert rep1.triangles > 0u64
+    assert rep1.quads > 0u64
+}
+
+test "chrono_dash invariant 5b: run_chrono_headless deterministic across 2 runs with byte-identical PPM and WAV" {
+    let (s1, fb1, pcm1) = game2d.chrono_dash.run_chrono_headless("all", 160u64, 90u64)?
+    let (s2, fb2, pcm2) = game2d.chrono_dash.run_chrono_headless("all", 160u64, 90u64)?
+
+    assert s1 == s2
+    assert fb1 == fb2
+    assert pcm1 == pcm2
+    assert s1.all_rooms_cleared
+    assert s1.room_cleared
+    assert s1.rewind_verified
+    assert s1.ghost_determinism_verified
+    assert s1.final_scene_id == game2d.chrono_dash.ROOM_3_ID
+    assert s1.health == 100.0
+    assert s1.gpu_presented >= 1u64
+    assert s1.gpu_triangles > 0u64
+    assert s1.frame_digest.len() == 16u64
+    assert s1.audio_digest.len() == 16u64
+    assert s1.render_digest.len() == 64u64
+    assert s1.audio_samples == s1.ticks * 1600u64
+    assert s1.non_zero_audio_samples > 0u64
+
+    let ppm1 = game2d.render2d.Framebuffer.to_ppm(fb1)
+    let ppm2 = game2d.render2d.Framebuffer.to_ppm(fb2)
+    assert ppm1.view_of() == ppm2.view_of()
+
+    let wav1 = game2d.audio.encode_wav(pcm1.view_of(), 48000u32)?
+    let wav2 = game2d.audio.encode_wav(pcm2.view_of(), 48000u32)?
+    assert wav1 == wav2
+    let decoded = game2d.audio.decode_wav(wav1.view_of())?
+    assert decoded.sample_rate == 48000u32
+    assert decoded.stereo.len() == pcm1.len()
+
+    // Per-room selectors (1, 2, 3) all clear cleanly and verify rewind + ghost determinism
+    let rooms: Vec<str> = ["1", "2", "3"]
+    for ri in 0..rooms.len() {
+        let (rs, _, _) = game2d.chrono_dash.run_chrono_headless(rooms[ri], 128u64, 72u64)?
+        assert rs.room_cleared
+        assert rs.rewind_verified
+        assert rs.ghost_determinism_verified
+        assert rs.gpu_presented >= 1u64
+        assert rs.gpu_triangles > 0u64
+    }
+
+    // Invalid room selector rejected with ValidationError
+    let bad_rejected = try {
+        let _ = game2d.chrono_dash.parse_room_selector("99")?
+        false
+    } catch {
+        game2d.types.GameError { code, .. } => code == .ValidationError
+    }
+    assert bad_rejected
+}

@@ -1,0 +1,134 @@
+namespace game2d.chrono_dash
+
+// Standalone CLI entrypoint for Chrono Dash (`--window` interactive GPU mode and `--headless` showcase runner).
+
+priv fn chrono_usage() -> str {
+    "Chrono Dash — Precision 2D Time-Rewind Platformer (Blood Game2D)\n\nUsage:\n  chrono_dash --window [--room 1|2|3] [--width W] [--height H]\n  chrono_dash [--headless] [--room 1|2|3|all] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav]\n  chrono_dash --help\n\nControls (window mode):\n  A/D or Left/Right : Move\n  W/Up, S/Down      : Aim dash up / down\n  Space or Z        : Jump / wall-jump\n  X, Shift, or K    : 8-way air dash\n  R (hold)          : Rewind time smoothly frame-by-frame\n  G                 : Toggle deterministic ghost overlay\n  1 / 2 / 3         : Jump directly to Room 1 / 2 / 3\n  Backspace         : Restart current room\n  Esc               : Quit\n"
+}
+
+priv fn write_chrono_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("stdout write error: $err")
+            1u8
+        }
+    }
+}
+
+priv fn write_chrono_file(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.write(path, data)?
+        true
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("failed to write $path: $err")
+            false
+        }
+    }
+}
+
+priv fn run_chrono_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let args = std.os.args()
+    let headless = false
+    let room_arg = "all"
+    let width_opt: Option<u64> = .None
+    let height_opt: Option<u64> = .None
+    let ppm_out: Option<str> = .None
+    let wav_out: Option<str> = .None
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--help" || arg == "-h" {
+            return write_chrono_stdout(chrono_usage())
+        } else if arg == "--headless" || arg == "--replay" {
+            headless = true
+            i = i + 1u64
+        } else if arg == "--window" {
+            headless = false
+            i = i + 1u64
+        } else if arg == "--room" && i + 1u64 < args.len() {
+            room_arg = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if arg == "--width" && i + 1u64 < args.len() {
+            let w = try { std.num.parse_u64(args[i + 1u64])? } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("invalid --width value")
+                    return 1u8
+                }
+            }
+            width_opt = .Some(w)
+            i = i + 2u64
+        } else if arg == "--height" && i + 1u64 < args.len() {
+            let h = try { std.num.parse_u64(args[i + 1u64])? } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("invalid --height value")
+                    return 1u8
+                }
+            }
+            height_opt = .Some(h)
+            i = i + 2u64
+        } else if arg == "--ppm" && i + 1u64 < args.len() {
+            ppm_out = .Some(args[i + 1u64].clone())
+            headless = true
+            i = i + 2u64
+        } else if arg == "--wav" && i + 1u64 < args.len() {
+            wav_out = .Some(args[i + 1u64].clone())
+            headless = true
+            i = i + 2u64
+        } else {
+            std.sys.Stdio.eprintln("unknown argument: $arg")
+            return 1u8
+        }
+    }
+
+    if headless {
+        let width = width_opt ?? 640u64
+        let height = height_opt ?? 360u64
+        let res = try {
+            run_chrono_headless(room_arg, width, height)?
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("chrono_dash failed: ${err.message}")
+                return 1u8
+            }
+        }
+        let (summary, fb, pcm) = move res
+        if ppm_out is .Some(pp) {
+            let ppm = game2d.render2d.Framebuffer.to_ppm(fb)
+            if !write_chrono_file(pp, std.bytes.Bytes.into_vec(move ppm)) {
+                return 1u8
+            }
+            summary.ppm_written = .Some(pp)
+        }
+        if wav_out is .Some(wp) {
+            let wav = try {
+                game2d.audio.encode_wav(pcm.view_of(), game2d.types.AUDIO_SAMPLE_RATE.to_u32())?
+            } catch {
+                err => {
+                    std.sys.Stdio.eprintln("failed to encode WAV: ${err.message}")
+                    return 1u8
+                }
+            }
+            if !write_chrono_file(wp, wav) {
+                return 1u8
+            }
+            summary.wav_written = .Some(wp)
+        }
+        let out = std.json.encode(summary)
+        return write_chrono_stdout("$out\n")
+    }
+
+    let width = width_opt ?? 960u64
+    let height = height_opt ?? 540u64
+    run_chrono_window(room_arg, width, height)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        run_chrono_entry()
+    }
+}

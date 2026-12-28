@@ -6,7 +6,7 @@ Zero NodeTool, Qt, Jolt, EnTT, or Luau dependencies. Core simulation, generation
 
 ## Architecture
 
-Dependencies flow strictly downward across 10 workspace packages (`workspace.blood`):
+Dependencies flow strictly downward across 11 workspace packages (`workspace.blood`):
 
 | Package | Path | Role |
 |---|---|---|
@@ -19,6 +19,7 @@ Dependencies flow strictly downward across 10 workspace packages (`workspace.blo
 | `game2d.render2d` | `src/render2d/` | Stateless `Frame2D -> DrawList` compiler, deterministic zero-FFI software rasterizer & binary PPM P6 renderer with SHA-256 frame digest, and native GPU backend using `pkg/ui` & `pkg/ui.app` |
 | `game2d.cli` | `src/cli/` | Standalone CLI (`check`, `replay`, `run`) |
 | `game2d.demo` | `examples/demo/` | Standalone playable 2D platformer demo (**Ember Leap**) authored with typed Blood behaviors and zero external assets |
+| `game2d.chrono_dash` | `examples/chrono_dash/` | 3-room precision 2D dash platformer (**Chrono Dash**) with 8-way air dash, crumbling stones, wall-jumps, real-time `RewindBuffer` time-rewind, deterministic `GhostPlayback`, and native GPU windowing |
 | `game2d.tests` | `tests/` | Integration tests, coupling guards, `verify.property` tests, and `verify.Spec` model checks covering all 6 core engine invariants |
 
 ## Prerequisites & Commands
@@ -37,6 +38,7 @@ blood lint
 mkdir -p build
 blood build game2d.cli.main -o build/cli
 blood build game2d.demo.main -o build/demo
+blood build game2d.chrono_dash.main -o build/chrono_dash
 ```
 
 ## Standalone CLI (`game2d.cli`)
@@ -65,6 +67,20 @@ blood build game2d.demo.main -o build/demo
 ```
 
 Window mode controls: `Left`/`Right` or `A`/`D` move, `Down`/`S` stop, `Space`/`Up`/`W` jump, `R` reset, `Esc` quit.
+
+## Chrono Dash (`game2d.chrono_dash`)
+
+**Chrono Dash** (`examples/chrono_dash`) is a 3-room precision 2D dash platformer showcasing coyote time, jump buffering, variable jump cut, 8-directional air dash with sparkle trails, wall-slide and wall-jump, crumbling stone platforms, dash recharge crystals, moving platforms, real-time 6-second `RewindBuffer` time-rewind, deterministic `GhostPlayback`, procedural 48 kHz stereo PCM audio, and native GPU windowing.
+
+```sh
+# Headless 3-room scripted clear with spike-hazard rewind recovery, ghost frame-lock determinism, and PPM/WAV export
+./build/chrono_dash --headless [--room 1|2|3|all] [--width 640] [--height 360] [--ppm build/chrono.ppm] [--wav build/chrono.wav]
+
+# Interactive native GPU window
+./build/chrono_dash --window [--room 1|2|3] [--width 960] [--height 540]
+```
+
+Window mode controls: `A`/`D` or `Left`/`Right` move, `W`/`Up` aim up, `S`/`Down` aim down, `Space`/`Z` jump or wall-jump, `X`/`Shift`/`K` dash, hold `R` to rewind frame-by-frame, `G` toggle ghost overlay, `1`/`2`/`3` jump to room, `Backspace` restart room, `Esc` quit.
 
 ## WebAssembly Target
 
