@@ -746,3 +746,61 @@ test "physics step out-of-bounds failure without commands rolls back atomically"
         assert s.snapshot()? == before
     }
 }
+
+test "migrate rebuilds gravity colliders and frame layout while restore remains exact" {
+    let doc = make_basic_doc()
+    doc.scenes[0].entities[0].animator = .Some(game2d.types.Animator2D {
+        frames: [game2d.types.SpriteFrame { width: 8, height: 8 }]
+    })
+    let original = Session.new(doc, 42u32)?
+    provide { PureSim } {
+        let _ = original.step(game2d.types.TickInput.empty())?
+    }
+    let saved = original.snapshot()?
+    doc.scenes[0].gravity = .Some(game2d.types.Vec2.new(0.0, -17.0))
+    doc.scenes[0].entities[0].collider2d = .Some(game2d.types.Collider2D { width: 2.0, height: 3.0 })
+    doc.scenes[0].entities[0].animator = .Some(game2d.types.Animator2D {
+        frames: [game2d.types.SpriteFrame { x: 16, width: 12, height: 12 }]
+    })
+    let fresh = Session.new(doc, 9u32)?
+    fresh.restore(saved)?
+    let exact = fresh.snapshot()?
+    assert exact.physics == saved.physics
+    assert exact.entities == saved.entities
+    let report = fresh.migrate(saved)?
+    assert report.kept == ["player"]
+    let result = fresh.snapshot()?
+    assert result.physics.gravity.y == -17.0
+    assert result.physics.entities[0].collider2d == doc.scenes[0].entities[0].collider2d
+    assert result.entities[0].authored.animator == doc.scenes[0].entities[0].animator
+    assert result.entities[0].authored.transform.x > 0.0
+    assert result.entities[0].velocity == saved.entities[0].velocity
+    assert result.tick == saved.tick && result.rng_state == saved.rng_state
+}
+
+test "migration reports changed IDs and preserves compatible health and timers" {
+    let doc = make_basic_doc()
+    doc.scenes[0].entities[0].behaviors = [game2d.types.BehaviorBinding { id: "run", behavior_id: "runner" }]
+    doc.scenes[0].entities.push(game2d.types.Entity2D.new("removed"))
+    let original = Session.new(doc, 42u32)?
+    let saved = original.snapshot()?
+    saved.score = 17.0
+    let inst = BehaviorInstanceRuntime { started: true, timers: [game2d.types.TimerEntry { name: "jump", at: 20 }] }
+    saved.behavior_states.insert("player/run", inst.clone())
+    doc.scenes[0].entities[1].id = "added"
+    doc.scenes[0].entities[0].gameplay = .Some(game2d.types.Gameplay { health: 50.0 })
+    let fresh = Session.new(doc, 9u32)?
+    let report = fresh.migrate(saved)?
+    assert report.added == ["added"] && report.dropped == ["removed"]
+    let next = fresh.snapshot()?
+    assert next.behavior_states.lookup("player/run") == .Some(inst)
+    assert next.score == 17.0
+    let player = for e in next.entities { if e.authored.id == "player" { break e.authored.gameplay } } else { .None }
+    assert player is .Some(gp) && gp.health == 100.0
+    doc.scenes[0].entities[0].behaviors[0].behavior_id = "replacement"
+    let changed = Session.new(doc, 9u32)?
+    let reset = changed.migrate(saved)?
+    assert reset.reset == ["player"]
+    let after = changed.snapshot()?
+    assert !after.behavior_states.contains("player/run")
+}

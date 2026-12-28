@@ -1,0 +1,106 @@
+namespace game2d.sim
+
+@derive(Eq, Show, std.Json)
+pub struct MigrationReport {
+    pub kept: Vec<str> = []
+    pub added: Vec<str> = []
+    pub dropped: Vec<str> = []
+    pub reset: Vec<str> = []
+}
+
+priv fn compatible_body(a: game2d.types.Entity2D, b: game2d.types.Entity2D) -> bool {
+    if a.parent_id != b.parent_id { return false }
+    if a.body2d is .Some(body) {
+        if b.body2d is .Some(other) { return body.body_type == other.body_type }
+        return false
+    }
+    b.body2d is .None
+}
+
+/// Merge a previous build's runtime values into this session's validated document.
+/// IDs in used_ids but absent from the live snapshot stay despawned. Entities
+/// without a current definition (including dynamic spawns) are dropped.
+/// A reset denotes loss of some or all runtime state on an existing ID.
+pub fn Session.migrate(mut s: Session, saved: SessionSnapshot) -> MigrationReport fails { game2d.types.GameError } {
+    if !game2d.document.scene_exists(s.document, saved.scene_id) {
+        fail game2d.types.GameError.snapshot("Missing migration scene: ${saved.scene_id}")
+    }
+    let defs = game2d.document.resolve_prefabs(s.document, saved.scene_id)?
+    let order = build_authored_order_seed(defs.view_of())
+    let report = MigrationReport {}
+    let prior: Map<str, u64> = Map.new()
+    let used: Set<str> = Set.new()
+    for id in saved.used_ids { let _ = used.insert(id.clone()) }
+    for i in 0..saved.entities.len() {
+        let id = saved.entities[i].authored.id
+        if prior.contains(id) { fail game2d.types.GameError.snapshot("Duplicate migration ID: $id") }
+        prior.insert(id.clone(), i)
+        if !order.contains(id) { report.dropped.push(id.clone()) }
+    }
+    let next = saved.clone()
+    next.entities = []
+    next.behavior_states = Map.new()
+    next.contacts = []
+    next.events = []
+    next.queries = []
+    for def in defs {
+        let id = def.id
+        let rt = game2d.types.RuntimeEntity2D {
+            authored: def.clone()
+            spawn_tick: saved.tick
+            velocity: if def.body2d is .Some(b) { .Some(b.velocity) } else { .None }
+        }
+        if prior.lookup(id) is .Some(idx) {
+            let old = saved.entities[idx]
+            if !compatible_body(def, old.authored) {
+                report.reset.push(id.clone())
+                next.entities.push(move rt)
+                continue
+            }
+            rt.spawn_tick = old.spawn_tick
+            rt.runtime_age = old.runtime_age
+            // Static geometry follows the new level layout.
+            if def.body2d is .Some(body) && body.body_type == .Kinematic {
+                rt.authored.transform.x = old.authored.transform.x
+                rt.authored.transform.y = old.authored.transform.y
+                rt.velocity = old.velocity
+            }
+            if def.gameplay is .Some(gp) && old.authored.gameplay is .Some(prev) {
+                let merged = gp
+                merged.health = prev.health
+                rt.authored.gameplay = .Some(move merged)
+            }
+            let reset = false
+            if old.animation is .Some(clip) {
+                if def.animator is .Some(anim) && anim.clips.contains(clip) {
+                    rt.animation = old.animation.clone()
+                    rt.animation_tick = old.animation_tick
+                } else { reset = true }
+            }
+            for binding in old.authored.behaviors {
+                let key = behavior_key(id, binding.id)
+                let .Some(inst) = saved.behavior_states.lookup(key) else { continue }
+                let compatible = for fresh in def.behaviors {
+                    if fresh.id == binding.id && fresh.behavior_id == binding.behavior_id &&
+                        inst.timers.len() <= fresh.max_timers.to_u64() { break true }
+                } else { false }
+                if compatible { next.behavior_states.insert(key, inst.clone()) }
+                else { reset = true }
+            }
+            if reset { report.reset.push(id.clone()) }
+            else { report.kept.push(id.clone()) }
+        } else {
+            if used.contains(id) { continue }
+            report.added.push(id.clone())
+        }
+        next.entities.push(move rt)
+    }
+    // Never import old collider geometry, contact caches or gravity through restore.
+    let reg = game2d.ecs.SceneRegistry.new()
+    insert_entities_into_registry(mut reg, next.entities.view_of(), order)?
+    reg.sync_pool_order()
+    let world = game2d.physics2d.World2D.from_registry(reg, scene_gravity(s.document, saved.scene_id), 60.0)?
+    next.physics = world.snapshot()?
+    s.restore(next)?
+    move report
+}
