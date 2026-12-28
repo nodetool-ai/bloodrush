@@ -72,7 +72,7 @@ pub enum CliCommand {
 }
 
 pub fn usage_text() -> str {
-    "blood-game2d CLI\n\nUsage:\n  cli check <doc.json>\n  cli replay <doc.json> [<trace.json>] [--ticks N] [--seed S] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav] [--verify-snapshot]\n  cli run <doc.json> [--headless] [--ticks N] [--seed S] [--width W] [--height H] [--ppm out.ppm]\n  cli --help\n"
+    "blood-game2d CLI\n\nUsage:\n  cli live <dir> <command> [args...]\n  cli check <doc.json>\n  cli replay <doc.json> [<trace.json>] [--ticks N] [--seed S] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav] [--verify-snapshot]\n  cli run <doc.json> [--headless] [--ticks N] [--seed S] [--width W] [--height H] [--ppm out.ppm]\n  cli --help\n"
 }
 
 priv fn parse_u64_flag(flag: str, val: str) -> u64 fails { game2d.types.GameError } {

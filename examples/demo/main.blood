@@ -545,7 +545,7 @@ priv fn on_demo_window(mut s: DemoWindowState, move msg: DemoMsg, mut cmds: ui.C
 }
 
 priv fn demo_usage() -> str {
-    "Ember Leap — Blood Game2D Standalone Demo\n\nUsage:\n  demo [--headless] [--ticks N] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav]\n  demo --window [--width W] [--height H]\n  demo --metal [--shader file.metal] [--capture frame.png] [--width W] [--height H]\n  demo --help\n\nControls (window mode): Left/Right or A/D move, Down/S stop, Space/Up/W jump, R reset, Esc quit.\n"
+    "Ember Leap — Blood Game2D Standalone Demo\n\nUsage:\n  demo [--headless] [--ticks N] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav]\n  demo --window [--width W] [--height H]\n  demo --metal [--shader file.metal] [--capture frame.png] [--width W] [--height H]\n  demo (--headless | --metal) --live NEW_DIR\n  demo --help\n\nControls (window mode): Left/Right or A/D move, Down/S stop, Space/Up/W jump, R reset, Esc quit.\n"
 }
 
 priv fn write_demo_stdout(text: str) -> u8 needs { std.sys.Stdio } {
@@ -572,8 +572,9 @@ priv fn write_demo_file(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs, st
     }
 }
 
-priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, game2d.metal.Metal } {
+priv fn run_demo_entry() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, game2d.metal.Metal } {
     let args = std.os.args()
+    let live: str = ""
     let metal = false
     let shader: str = ""
     let capture: str = ""
@@ -587,6 +588,11 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i]
+        if arg == "--live" && i + 1 < args.len() && !args[i + 1].is_empty() {
+            live = args[i + 1].clone()
+            i = i + 2
+            continue
+        }
         if arg == "--metal" {
             metal = true
             i = i + 1
@@ -644,7 +650,11 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
         std.sys.Stdio.eprintln("Metal uses --capture for PNG output. Replay and audio options require headless mode.")
         return 1u8
     }
-    if headless {
+    if !live.is_empty() && (!capture.is_empty() || ticks is .Some(_) || ppm_out is .Some(_) || wav_out is .Some(_) || (!headless && !metal)) {
+        std.sys.Stdio.eprintln("Use --live NEW_DIR with --headless or --metal and no export options")
+        return 1u8
+    }
+    if headless && live.is_empty() {
         let res = try {
             let gpu_ok = verify_demo_gpu_resize(width, height, width, height)?
             if gpu_ok.presented == 0u64 {
@@ -703,6 +713,7 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
     } catch {
         err => { std.sys.Stdio.eprintln("session init failed: ${err.message}"); return 1u8 }
     }
+    if !live.is_empty() { return run_live(mut state, live, metal, shader) }
     if metal { return run_metal(mut state, shader, capture) }
     game2d.gpu.run_native_window(
         "Ember Leap — Blood Game2D",

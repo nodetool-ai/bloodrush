@@ -24,8 +24,11 @@ priv fn write_file_bytes(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs, s
     }
 }
 
-priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+priv fn run_cli() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
     let args = std.os.args()
+    if args.len() > 0 && args[0] == "live" {
+        return live_client(args)
+    }
     let cmd = try {
         parse_args(args)?
     } catch {

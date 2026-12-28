@@ -1,0 +1,40 @@
+namespace game2d.cli
+
+// One atomic request per client. Unique names prevent stale replies being
+// mistaken for acknowledgements of a different edit.
+priv fn live_client(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("Usage: cli live DIR inspect [id] | pause | resume | step N | input N AXIS [jump] | rewind N | teleport/velocity/impulse ID X Y | health ID DELTA | spawn ID X Y | despawn ID | capture | quit")
+        return 1u8
+    }
+    let dir = args[1]
+    let words: Vec<str> = []
+    for i in 2u64..args.len() { words.push(args[i].clone()) }
+    let (pid, nonce) = std.sys.Fs.temp_seed("live")
+    let stamp = std.sys.Clock.now()
+    let leaf = "request-$pid-$nonce-$stamp"
+    let path = "$dir/$leaf"
+    try {
+        std.sys.Fs.write_atomic(path, std.json.encode(words))?
+        for _i in 0u64..1000u64 {
+            for prefix in ["ok", "error"] {
+                let reply = "$dir/$prefix-$leaf"
+                if std.sys.Fs.exists(reply)? {
+                    let text = std.sys.Fs.read_text(reply)?
+                    std.sys.Fs.remove(reply)?
+                    if prefix == "error" {
+                        std.sys.Stdio.eprintln(text)
+                        return 1u8
+                    }
+                    return write_stdout("$text\n")
+                }
+            }
+            std.sys.Clock.sleep(std.time.Duration { ns: 10000000i64 })
+        }
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        std.sys.Stdio.eprintln("Live request timed out. Inspect state before retrying.")
+        1u8
+    } catch {
+        _ => { std.sys.Stdio.eprintln("Cannot exchange live request. Check the session directory."); 1u8 }
+    }
+}

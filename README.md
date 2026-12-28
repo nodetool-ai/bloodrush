@@ -70,6 +70,55 @@ blood build game2d.chrono_dash.main -o build/chrono_dash
 
 Window mode controls: `Left`/`Right` or `A`/`D` move, `Down`/`S` stop, `Space`/`Up`/`W` jump, `R` reset, `Esc` quit.
 
+### Live control for Ember Leap
+
+Start the demo paused at tick zero with a fresh session directory. The demo creates
+the directory itself with private permissions on POSIX. Use a trusted parent directory.
+Use `--metal` in place of `--headless` to see the same session in a window.
+
+```sh
+blood build game2d.demo.main -o build/demo
+blood build game2d.cli.main -o build/cli
+build/demo --headless --live build/play
+```
+
+From another terminal in the same workspace, run commands one at a time.
+Each successful request prints JSON. Errors go to stderr with a nonzero exit code.
+
+```sh
+build/cli live build/play inspect hero
+build/cli live build/play step 60
+build/cli live build/play input 20 1 jump
+build/cli live build/play capture
+build/cli live build/play teleport hero 4 3
+build/cli live build/play rewind 1
+build/cli live build/play capture
+build/cli live build/play quit
+```
+
+The two captures should have identical digests. Each writes the software reference
+frame to `build/play/frame.ppm`, excluding Metal post-processing.
+
+| Command | Effect |
+|---|---|
+| `inspect` or `inspect ID` | Read a session snapshot or one runtime entity at the current tick |
+| `resume`, `pause` | Start or stop automatic ticks |
+| `step N`, `input N AXIS [jump]` | Advance with neutral input or horizontal input from -1 to 1, optionally jumping on the first tick |
+| `teleport ID X Y`, `velocity ID X Y`, `impulse ID X Y` | Set position, set velocity or apply an impulse in world units |
+| `health ID DELTA` | Add a signed amount to health |
+| `spawn ID X Y`, `despawn ID` | Create an ember with a fresh ID or remove an entity |
+| `rewind N` | Restore a checkpoint and replay recorded inputs and edits to the target tick |
+| `capture`, `quit` | Save a frame or exit the demo |
+
+Edits run after late updates in one neutral simulation tick. Edits, stepping and
+rewinding leave the game paused. Counts range from 1 to 1200. The demo keeps up to
+20 seconds of history in memory, with checkpoints every 60 ticks. Advancing after
+rewind branches the timeline. Changes disappear on exit. Use a new directory for
+each run. Requests are atomic files, with no network listener. A timeout does
+not guarantee cancellation, so inspect state before retrying an edit.
+
+Run `python3 tests/live.py` or `python3 tests/live.py --metal` after building both binaries.
+
 ### Metal effects and custom shaders (macOS)
 
 Build the demo as above, then run one of these commands from the workspace root.

@@ -1,0 +1,201 @@
+namespace game2d.demo
+
+@derive(Eq, Show)
+priv struct LiveTick {
+    input: game2d.types.TickInput
+    edit: Option<game2d.types.Command> = .None
+}
+
+priv struct LiveControl {
+    paused: bool = true
+    quit: bool = false
+    history: Vec<LiveTick> = []
+    checkpoints: Vec<game2d.sim.SessionSnapshot> = []
+    oldest: u64 = 0
+}
+
+priv fn live_error(message: str) -> game2d.types.GameError {
+    game2d.types.GameError.command(message, .None)
+}
+
+// Store 20 seconds of inputs and edits plus one snapshot per second.
+// The extra checkpoint covers the partial second at the oldest boundary.
+priv fn advance_live(mut s: DemoWindowState, mut ctl: LiveControl, tick: LiveTick)
+    needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets } fails { game2d.types.GameError } {
+    let n = s.session.tick()
+    if n % 60 == 0 {
+        let slot = (n / 60) % 21
+        let snap = s.session.snapshot()?
+        if slot == ctl.checkpoints.len() { ctl.checkpoints.push(move snap) }
+        else { ctl.checkpoints[slot] = move snap }
+    }
+    s.frame = s.session.step_edited(tick.input, tick.edit)?
+    let idx = n % 1260
+    if idx == ctl.history.len() { ctl.history.push(tick.clone()) }
+    else { ctl.history[idx] = tick.clone() }
+    if n >= 1200 && n + 1 - 1200 > ctl.oldest { ctl.oldest = n + 1 - 1200 }
+}
+
+priv fn live_number(value: str) -> f64 fails { game2d.types.GameError } {
+    let n = try { std.num.parse_f64(value)? } catch {
+        _ => { fail live_error("Expected a number") }
+    }
+    if !std.f64.is_finite(n) || n < -10000.0 || n > 10000.0 { fail live_error("Value outside +/-10000") }
+    n
+}
+
+priv fn live_edit(words: Vec<str>) -> game2d.types.Command fails { game2d.types.GameError } {
+    if words.len() < 2 || words[1].is_empty() { fail live_error("Expected an entity ID") }
+    let id = words[1]
+    let op = words[0]
+    if op == "despawn" && words.len() == 2 { return .Despawn { entity_id: .Some(id.clone()) } }
+    if op == "health" && words.len() == 3 {
+        return .Health { entity_id: .Some(id.clone()), delta: live_number(words[2])? }
+    }
+    if words.len() == 4 {
+        let v = game2d.types.Vec2.new(live_number(words[2])?, live_number(words[3])?)
+        if op == "teleport" { return .SetPosition { entity_id: .Some(id.clone()), position: v } }
+        if op == "velocity" { return .SetVelocity { entity_id: .Some(id.clone()), velocity: v } }
+        if op == "impulse" { return .ApplyImpulse { entity_id: .Some(id.clone()), impulse: v } }
+        if op == "spawn" { return .Spawn { entity: make_ember(id, v.x, v.y) } }
+    }
+    fail live_error("Unknown command or invalid arguments")
+}
+
+priv fn live_command(mut s: DemoWindowState, mut ctl: LiveControl, dir: str, words: Vec<str>) -> str
+    needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets, std.sys.Fs, std.sys.Stdio } fails { game2d.types.GameError } {
+    if words.is_empty() { fail live_error("Empty command") }
+    let op = words[0]
+    if op == "inspect" && words.len() <= 2 {
+        let snap = s.session.snapshot()?
+        if words.len() == 1 { return std.json.encode(snap) }
+        for e in snap.entities {
+            if e.authored.id == words[1] {
+                let entity = std.json.encode(e)
+                return "{\"tick\":${snap.tick},\"paused\":${ctl.paused},\"entity\":$entity}"
+            }
+        }
+        fail live_error("Unknown entity")
+    }
+    if op == "capture" && words.len() == 1 {
+        let result = game2d.render2d.render_frame(s.frame, s.viewport, s.textures)?
+        let ppm = result.fb.to_ppm()
+        if !write_demo_file("$dir/frame.ppm", std.bytes.Bytes.into_vec(move ppm)) { fail live_error("Capture failed") }
+        return "{\"tick\":${s.frame.tick},\"digest\":\"${result.digest}\"}"
+    }
+    if op == "pause" && words.len() == 1 { ctl.paused = true }
+    else if op == "resume" && words.len() == 1 { ctl.paused = false }
+    else if op == "quit" && words.len() == 1 { ctl.quit = true }
+    else if ((op == "step" || op == "rewind") && words.len() == 2) ||
+        (op == "input" && (words.len() == 3 || (words.len() == 4 && words[3] == "jump"))) {
+        let count = try { std.num.parse_u64(words[1])? } catch {
+            _ => { fail live_error("Expected tick count") }
+        }
+        if count == 0 || count > 1200 { fail live_error("Expected 1..1200 ticks") }
+        if op != "rewind" {
+            let axis = if op == "input" { live_number(words[2])? } else { 0.0 }
+            if axis < -1.0 || axis > 1.0 { fail live_error("Axis must be in [-1,1]") }
+            for i in 0u64..count {
+                let input = game2d.types.TickInput {
+                    move_vec: .Some(game2d.types.Vec2.new(axis, 0.0))
+                    jump: i == 0 && words.len() == 4
+                }
+                advance_live(mut s, mut ctl, LiveTick { input: move input })?
+            }
+        } else {
+            if count > s.session.tick() - ctl.oldest { fail live_error("Outside rewind history") }
+            let target = s.session.tick() - count
+            let base = target / 60
+            s.session.restore(ctl.checkpoints[base % 21])?
+            s.frame = s.session.frame()?
+            for i in (base * 60)..target {
+                let tick = ctl.history[i % 1260]
+                s.frame = s.session.step_edited(tick.input, tick.edit)?
+            }
+        }
+        ctl.paused = true
+    } else {
+        let cmd = live_edit(words)?
+        let before = s.session.snapshot()?
+        if op != "spawn" {
+            let found = for e in before.entities {
+                if e.authored.id == words[1] { break true }
+            } else { false }
+            if !found { fail live_error("Unknown entity") }
+        }
+        try {
+            advance_live(mut s, mut ctl, LiveTick { input: game2d.types.TickInput {}, edit: .Some(move cmd) })?
+        } catch {
+            err => {
+                s.session.restore(before)?
+                s.frame = s.session.frame()?
+                fail err
+            }
+        }
+        ctl.paused = true
+    }
+    "{\"tick\":${s.frame.tick},\"paused\":${ctl.paused},\"oldest\":${ctl.oldest}}"
+}
+
+priv fn live_poll(mut s: DemoWindowState, mut ctl: LiveControl, dir: str) -> bool
+    needs { game2d.sim.BehaviorHost, game2d.sim.GameAssets, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let name = entry.name
+        if !name.starts_with("request-") { continue }
+        let request = "$dir/$name"
+        let path = "$dir/active"
+        let claimed = try { std.sys.Fs.rename(request, path)?; true } catch { err => { if std.sys.Fs.exists(request)? { fail err }; false } }
+        if !claimed { continue }
+        let prefix: str = "ok"
+        let response = try {
+            let words = std.json.decode<Vec<str>>(std.sys.Fs.read_text(path)?)?
+            std.sys.Fs.remove(path)?
+            live_command(mut s, mut ctl, dir, words)?
+        } catch {
+            game2d.types.GameError { message, .. } => { prefix = "error"; message }
+            _ => {
+                prefix = "error"
+                if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+                "Invalid request"
+            }
+        }
+        std.sys.Fs.write_atomic("$dir/$prefix-$name", response)?
+        return true
+    }
+    false
+}
+
+priv fn run_live(mut s: DemoWindowState, dir: str, metal: bool, shader: str) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, game2d.metal.Metal } {
+    let vp = s.viewport
+    if metal && game2d.metal.Metal.open(vp.width, vp.height, shader, "") != 0 { return 1u8 }
+    defer { if metal { game2d.metal.Metal.close() } }
+    let ctl = LiveControl {}
+    provide { DemoBehaviors, game2d.sim.GameAssets.Memory(s.clips.clone()) } {
+        try {
+            std.sys.Fs.create_dir_mode(dir, 448u32)?
+            while !ctl.quit {
+                let keys = if metal { game2d.metal.Metal.poll() } else { 0u32 }
+                if keys & 1u32 != 0u32 { break }
+                let _ = live_poll(mut s, mut ctl, dir)?
+                if !ctl.quit && !ctl.paused {
+                    let input = game2d.types.TickInput {
+                        move_vec: .Some(game2d.types.Vec2.new(demo_axis(keys), 0.0))
+                        jump: keys & 32u32 != 0u32
+                    }
+                    advance_live(mut s, mut ctl, LiveTick { input: move input })?
+                }
+                if metal {
+                    game2d.metal.Metal.title("Ember Leap • Live • Tick ${s.frame.tick} • Paused ${ctl.paused}")
+                    if !present_demo(s)? { return 1u8 }
+                } else {
+                    std.sys.Clock.sleep(std.time.Duration { ns: 16666667i64 })
+                }
+            }
+        } catch {
+            game2d.types.GameError { message, .. } => { std.sys.Stdio.eprintln(message); return 1u8 }
+            _ => { std.sys.Stdio.eprintln("Live session I/O failed. Use a new directory."); return 1u8 }
+        }
+    }
+    0u8
+}

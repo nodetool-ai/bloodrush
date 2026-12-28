@@ -1149,6 +1149,7 @@ priv fn Session.apply_flush_command(
 priv fn Session.step_inner(
     mut s: Session,
     input: game2d.types.TickInput,
+    edit: Option<game2d.types.Command>,
     mut has_full_cp: bool,
     mut full_cp: Option<InternalCheckpoint>,
     mut committed_pre_physics: bool,
@@ -1175,7 +1176,7 @@ priv fn Session.step_inner(
     }
 
     let commands: Vec<TaggedCommand> = []
-    let total_commands: u64 = 0u64
+    let total_commands: u64 = if edit is .Some(_) { 1u64 } else { 0u64 }
     let destroyed_this_tick: Set<str> = Set.new()
     let leaving_scene = false
 
@@ -1618,7 +1619,7 @@ priv fn Session.step_inner(
     }
 
     // Determine whether post-validation phases can throw (lazy atomic rollback checkpoint).
-    let will_run_late_update = false
+    let will_run_late_update = edit is .Some(_)
     if !leaving_scene {
         for i in 0..scripted_entities.len() {
             let e = scripted_entities[i]
@@ -1799,6 +1800,11 @@ priv fn Session.step_inner(
                 let out = BehaviorHost.on_late_update(ctx, cur_state)?
                 s.consume_behavior_output(eid, binding, move out, mut late_commands, mut total_commands)?
             }
+        }
+        if edit is .Some(command) {
+            late_commands.push(TaggedCommand {
+                source_entity_id: "", binding_id: "", command: command.clone()
+            })
         }
         let late_phys_mutated = false
         for lci in 0..late_commands.len() {
@@ -2078,6 +2084,30 @@ pub fn Session.step(
     mut s: Session,
     input: game2d.types.TickInput,
 ) -> game2d.types.Frame2D needs { BehaviorHost, GameAssets } fails { game2d.types.GameError } {
+    s.step_edited(input, .None)?
+}
+
+/// Run one tick with an optional, explicitly targeted debug command after late
+/// updates. Structural changes still pass through the normal bounded flush.
+pub fn Session.step_edited(
+    mut s: Session,
+    input: game2d.types.TickInput,
+    edit: Option<game2d.types.Command>,
+) -> game2d.types.Frame2D needs { BehaviorHost, GameAssets } fails { game2d.types.GameError } {
+    if edit is .Some(cmd) {
+        let allowed = match cmd {
+            .SetPosition { entity_id, .. } => entity_id is .Some(_)
+            .SetVelocity { entity_id, .. } => entity_id is .Some(_)
+            .ApplyImpulse { entity_id, .. } => entity_id is .Some(_)
+            .Health { entity_id, .. } => entity_id is .Some(_)
+            .Despawn { entity_id } => entity_id is .Some(_)
+            .Spawn { .. } => true
+            _ => false
+        }
+        if !allowed {
+            fail game2d.types.GameError.command("Unsupported live command", .None)
+        }
+    }
     s.require_recoverable()?
     if s.faulted {
         fail game2d.types.GameError.session_faulted("Session requires restore or reload")
@@ -2100,6 +2130,7 @@ pub fn Session.step(
     let res = try {
         s.step_inner(
             input,
+            edit,
             mut has_full_cp,
             mut full_cp,
             mut committed_pre_physics,
