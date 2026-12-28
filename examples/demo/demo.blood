@@ -43,6 +43,7 @@ priv fn make_ember(id: str, x: f64, y: f64) -> game2d.types.Entity2D {
 /// Builds the standalone "Ember Leap" Document2D (zero external assets required).
 pub fn build_demo_document() -> game2d.document.Document2D {
     let f_dark: Option<game2d.types.SpriteFrame> = .Some(demo_tile_frame("stone_dark"))
+    let f_wall: Option<game2d.types.SpriteFrame> = .Some(demo_tile_frame("wall"))
     let f_top: Option<game2d.types.SpriteFrame> = .Some(demo_tile_frame("stone_top"))
     let f_moss: Option<game2d.types.SpriteFrame> = .Some(demo_tile_frame("ledge_moss"))
     let t_white: Option<game2d.types.Color> = .Some(game2d.types.Color.white())
@@ -58,8 +59,8 @@ pub fn build_demo_document() -> game2d.document.Document2D {
         game2d.types.Tile2D { x: 8.5, y: 0.2, width: 3.2, height: 0.6, frame: f_moss, tint: t_white, solid: .Some(true), one_way: .Some(true) }
         game2d.types.Tile2D { x: 14.2, y: -0.8, width: 3.6, height: 0.6, frame: f_top, tint: t_white, solid: .Some(true) }
         // Boundary walls
-        game2d.types.Tile2D { x: -7.5, y: 1.0, width: 1.0, height: 10.0, frame: f_dark, tint: t_white, solid: .Some(true) }
-        game2d.types.Tile2D { x: 23.5, y: 1.0, width: 1.0, height: 10.0, frame: f_dark, tint: t_white, solid: .Some(true) }
+        game2d.types.Tile2D { x: -7.5, y: 1.0, width: 1.0, height: 10.0, frame: f_wall, tint: t_white, solid: .Some(true) }
+        game2d.types.Tile2D { x: 23.5, y: 1.0, width: 1.0, height: 10.0, frame: f_wall, tint: t_white, solid: .Some(true) }
     ]
 
     let terrain = game2d.types.Entity2D {

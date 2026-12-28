@@ -3,9 +3,9 @@ namespace game2d.demo
 @derive(Copy, Eq)
 priv enum DemoMsg {
     Tick
-    Left
-    Right
-    Stop
+    Press { bit: u32 }
+    Release { bit: u32 }
+    Blur
     Jump
     Reset
     Quit
@@ -18,7 +18,7 @@ priv struct DemoWindowState {
     textures: Map<str, game2d.render2d.RgbaImage>
     frame: game2d.types.Frame2D
     viewport: game2d.render2d.Viewport2D
-    move_x: f64 = 0.0
+    held: u32 = 0u32
     jump_queued: bool = false
     started: bool = false
     last_error: Option<str> = .None
@@ -238,12 +238,12 @@ priv fn draw_demo_top_bar(
 
 priv fn draw_demo_window(s: DemoWindowState, mut v: ui.View<DemoMsg>) {
     let none = ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }
-    v.key(.Left, none, .Left)
-    v.key(.Right, none, .Right)
-    v.key(.Char { ch: 97u32 }, none, .Left)
-    v.key(.Char { ch: 100u32 }, none, .Right)
-    v.key(.Down, none, .Stop)
-    v.key(.Char { ch: 115u32 }, none, .Stop)
+    v.key(.Left, none, .Press { bit: 4u32 })
+    v.key(.Right, none, .Press { bit: 8u32 })
+    v.key(.Char { ch: 97u32 }, none, .Press { bit: 64u32 })
+    v.key(.Char { ch: 100u32 }, none, .Press { bit: 128u32 })
+    v.key(.Down, none, .Press { bit: 16u32 })
+    v.key(.Char { ch: 115u32 }, none, .Press { bit: 256u32 })
     v.key(.Space, none, .Jump)
     v.key(.Up, none, .Jump)
     v.key(.Char { ch: 119u32 }, none, .Jump)
@@ -322,6 +322,28 @@ priv fn draw_demo_window(s: DemoWindowState, mut v: ui.View<DemoMsg>) {
             mut v
         )
     }
+    v.on_input({ move ev =>
+        match move ev.kind {
+            .Down { .. } => .Take
+            .Blur => .Send(.Blur)
+            .KeyUp { key } => {
+                let bit = match key {
+                    .Left => 4u32
+                    .Right => 8u32
+                    .Down => 16u32
+                    .Char { ch } => match ch {
+                        97u32 | 65u32 => 64u32
+                        100u32 | 68u32 => 128u32
+                        115u32 | 83u32 => 256u32
+                        _ => 0u32
+                    }
+                    _ => 0u32
+                }
+                if bit == 0u32 { .Pass } else { .Send(.Release { bit }) }
+            }
+            _ => .Pass
+        }
+    })
 }
 
 /// Verifies Ember Leap's native GPU layout geometry at `(width, height)` via `ui.FakeShell`.
@@ -484,12 +506,15 @@ priv fn on_demo_window(mut s: DemoWindowState, move msg: DemoMsg, mut cmds: ui.C
         cmds.after(std.time.Duration { ns: 16666667i64 }, .Tick)
     }
     match move msg {
-        .Left => { s.move_x = -1.0 }
-        .Right => { s.move_x = 1.0 }
-        .Stop => { s.move_x = 0.0 }
+        .Press { bit } => {
+            cmds.focus(ui.key("demo_root"))
+            s.held = s.held | bit
+        }
+        .Release { bit } => { s.held = s.held & (bit ^ 4294967295u32) }
+        .Blur => { s.held = 0u32; s.jump_queued = false }
         .Jump => { s.jump_queued = true }
         .Reset => {
-            s.move_x = 0.0
+            s.held = 0u32
             s.jump_queued = false
             s.last_error = .None
             try {
@@ -502,7 +527,7 @@ priv fn on_demo_window(mut s: DemoWindowState, move msg: DemoMsg, mut cmds: ui.C
         .Quit => { cmds.quit() }
         .Tick => {
             let input = game2d.types.TickInput {
-                move_vec: .Some(game2d.types.Vec2.new(s.move_x, 0.0))
+                move_vec: .Some(game2d.types.Vec2.new(demo_axis(s.held), 0.0))
                 jump: s.jump_queued
             }
             s.jump_queued = false
@@ -520,7 +545,7 @@ priv fn on_demo_window(mut s: DemoWindowState, move msg: DemoMsg, mut cmds: ui.C
 }
 
 priv fn demo_usage() -> str {
-    "Ember Leap — Blood Game2D Standalone Demo\n\nUsage:\n  demo [--headless] [--ticks N] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav]\n  demo --window [--width W] [--height H]\n  demo --help\n\nControls (window mode): Left/Right or A/D move, Down/S stop, Space/Up/W jump, R reset, Esc quit.\n"
+    "Ember Leap — Blood Game2D Standalone Demo\n\nUsage:\n  demo [--headless] [--ticks N] [--width W] [--height H] [--ppm out.ppm] [--wav out.wav]\n  demo --window [--width W] [--height H]\n  demo --metal [--shader file.metal] [--capture frame.png] [--width W] [--height H]\n  demo --help\n\nControls (window mode): Left/Right or A/D move, Down/S stop, Space/Up/W jump, R reset, Esc quit.\n"
 }
 
 priv fn write_demo_stdout(text: str) -> u8 needs { std.sys.Stdio } {
@@ -547,8 +572,11 @@ priv fn write_demo_file(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs, st
     }
 }
 
-priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, game2d.metal.Metal } {
     let args = std.os.args()
+    let metal = false
+    let shader: str = ""
+    let capture: str = ""
     let headless = false
     let ticks: Option<u64> = .None
     let width: u64 = 640
@@ -559,6 +587,18 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i]
+        if arg == "--metal" {
+            metal = true
+            i = i + 1
+            continue
+        }
+        if (arg == "--shader" || arg == "--capture") && i + 1 < args.len() {
+            metal = true
+            if arg == "--shader" { shader = args[i + 1].clone() }
+            else { capture = args[i + 1].clone() }
+            i = i + 2
+            continue
+        }
         if arg == "--help" || arg == "-h" {
             return write_demo_stdout(demo_usage())
         } else if arg == "--headless" || arg == "--replay" {
@@ -600,6 +640,10 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
         }
     }
 
+    if metal && (headless || ticks is .Some(_) || ppm_out is .Some(_) || wav_out is .Some(_)) {
+        std.sys.Stdio.eprintln("Metal uses --capture for PNG output. Replay and audio options require headless mode.")
+        return 1u8
+    }
     if headless {
         let res = try {
             let gpu_ok = verify_demo_gpu_resize(width, height, width, height)?
@@ -659,6 +703,7 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
     } catch {
         err => { std.sys.Stdio.eprintln("session init failed: ${err.message}"); return 1u8 }
     }
+    if metal { return run_metal(mut state, shader, capture) }
     game2d.render2d.run_native_window(
         "Ember Leap — Blood Game2D",
         width.to_f32(),
@@ -670,7 +715,23 @@ priv fn run_demo_entry() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, u
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, game2d.metal.Metal } {
         run_demo_entry()
     }
+}
+
+// Arrow keys and WASD use separate bits so either binding can stay held.
+priv fn demo_axis(keys: u32) -> f64 {
+    let left = (keys & (4u32 | 64u32)) != 0u32
+    let right = (keys & (8u32 | 128u32)) != 0u32
+    if left == right || (keys & (16u32 | 256u32)) != 0u32 { return 0.0 }
+    if left { -1.0 } else { 1.0 }
+}
+
+test "demo movement stops on release and resolves simultaneous keys" {
+    assert demo_axis(4u32) == -1.0
+    assert demo_axis(4u32 | 128u32) == 0.0
+    assert demo_axis(128u32) == 1.0
+    assert demo_axis(128u32 | 16u32) == 0.0
+    assert demo_axis(0u32) == 0.0
 }

@@ -1,0 +1,44 @@
+namespace game2d.demo
+
+priv fn run_metal(mut state: DemoWindowState, shader: str, capture: str) -> u8
+    needs { game2d.metal.Metal, std.sys.Stdio } {
+    let vp = state.viewport
+    if game2d.metal.Metal.open(vp.width, vp.height, shader, capture) != 0 { return 1u8 }
+    defer game2d.metal.Metal.close()
+    let fx = game2d.metal.Effects {
+        bloom: 0.85f32, heat: 0.28f32, waterline: 0.89f32, shadows: 0.48f32,
+        fog: 0.085f32, rays: 0.055f32, sparks: 0.65f32
+    }
+    let casters: Vec<str> = [DEMO_ASSET_TILES, DEMO_ASSET_LIFT, DEMO_ASSET_HERO]
+    let heaters: Vec<str> = [DEMO_ASSET_EMBER]
+    while true {
+        let keys = game2d.metal.Metal.poll()
+        if keys & 1u32 != 0u32 { break }
+        try {
+            if keys & 2u32 != 0u32 {
+                state.session.restore(state.initial_snapshot)?
+                state.frame = state.session.frame()?
+            } else if capture.is_empty() {
+                let input = game2d.types.TickInput {
+                    move_vec: .Some(game2d.types.Vec2.new(demo_axis(keys), 0.0))
+                    jump: keys & 32u32 != 0u32
+                }
+                provide { DemoBehaviors, game2d.sim.GameAssets.Memory(state.clips.clone()) } {
+                    state.frame = state.session.step(input)?
+                }
+            }
+            if capture.is_empty() {
+                let score = game2d.render2d.format_int_metric(state.frame.score)
+                let hp = game2d.render2d.format_int_metric(state.frame.health)
+                let clock = game2d.render2d.format_clock_mmsscc(state.frame.tick)
+                game2d.metal.Metal.title("Ember Leap    •    Score $score    •    HP $hp    •    $clock")
+            }
+            let dl = game2d.render2d.compile_frame(state.frame, vp)?
+            if !game2d.metal.present(dl, state.textures, fx, casters, heaters) { return 1u8 }
+        } catch {
+            err => { std.sys.Stdio.eprintln(err.message); return 1u8 }
+        }
+        if !capture.is_empty() { break }
+    }
+    0u8
+}

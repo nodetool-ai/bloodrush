@@ -1,0 +1,110 @@
+namespace game2d.metal
+
+pub extern service Metal {
+    fn open(width: u64, height: u64, shader: [u8], capture: [u8]) -> i32 = "g2_open"
+    fn title(text: [u8]) = "g2_title"
+    fn poll() -> u32 = "g2_poll"
+    fn draw(tris: [ui.engine.TriInst], data: [f32]) -> i32 = "g2_draw"
+    fn close() = "g2_close"
+}
+
+/// Strengths in normalized screen space. Water starts at waterline (1 disables it).
+@derive(Copy)
+pub struct Effects {
+    pub bloom: f32 = 0.0f32
+    pub threshold: f32 = 0.65f32
+    pub heat: f32 = 0.0f32
+    pub waterline: f32 = 1.0f32
+    pub shadows: f32 = 0.0f32
+    pub fog: f32 = 0.0f32
+    pub rays: f32 = 0.0f32
+    pub sparks: f32 = 0.0f32
+}
+
+/// Project light sources and rectangular shadow casters into the same pixel space
+/// as the triangle stream. The shader receives a float4 header and three arrays.
+pub fn uniforms(dl: game2d.render2d.DrawList, fx: Effects, casters: Vec<str>, heaters: Vec<str>) -> Vec<f32> {
+    let data: Vec<f32> = [
+        dl.viewport.width.to_f32(), dl.viewport.height.to_f32(), dl.tick.to_f32() / 60.0f32, fx.bloom,
+        fx.threshold, fx.heat, fx.waterline, fx.shadows,
+        fx.fog, fx.rays, fx.sparks, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32
+    ]
+    for light in dl.lighting.points {
+        if data[12] >= 16.0f32 { break }
+        if light.intensity <= 0.0 || light.radius <= 0.0 { continue }
+        let p = game2d.render2d.world_to_screen(dl.camera, light.x, light.y)
+        data.push(p.x.to_f32())
+        data.push(p.y.to_f32())
+        data.push((light.radius * dl.camera.viewport_width / dl.camera.world_width).to_f32())
+        data.push(light.intensity.to_f32())
+        data[12] = data[12] + 1.0f32
+    }
+    for q in dl.quads {
+        if data[13] >= 32.0f32 { break }
+        if q.is_background { continue }
+        for id in casters {
+            if id == q.asset_id {
+                data.push(q.sx0.to_f32())
+                data.push(q.sy0.to_f32())
+                data.push(q.sx2.to_f32())
+                data.push(q.sy2.to_f32())
+                data[13] = data[13] + 1.0f32
+                break
+            }
+        }
+    }
+    for q in dl.quads {
+        if data[14] >= 16.0f32 { break }
+        for id in heaters {
+            if id == q.asset_id {
+                data.push(((q.sx0 + q.sx2) * 0.5).to_f32())
+                data.push(q.sy0.to_f32())
+                data.push((q.sx2 - q.sx0).to_f32())
+                data.push((q.sy2 - q.sy0).to_f32())
+                data[14] = data[14] + 1.0f32
+                break
+            }
+        }
+    }
+    move data
+}
+
+pub fn present(dl: game2d.render2d.DrawList, textures: Map<str, game2d.render2d.RgbaImage>,
+    fx: Effects, casters: Vec<str>, heaters: Vec<str>) -> bool needs { Metal } {
+    let tris = game2d.render2d.draw_list_to_tris_textured(dl, textures)
+    let params = uniforms(dl, fx, casters, heaters)
+    Metal.draw(tris, params) == 0
+}
+
+test "Metal projects lights and packs selected occluders and emitters in pass order" {
+    let dl = game2d.render2d.DrawList {
+        tick: 90
+        lighting: game2d.render2d.ResolvedLighting2D {
+            points: [game2d.render2d.ResolvedLight2D { intensity: 1.0, radius: 2.0 }]
+        }
+        quads: [
+            game2d.render2d.DrawQuad { asset_id: "fire", sx0: 20.0, sx2: 40.0, sy0: 10.0, sy2: 35.0 }
+            game2d.render2d.DrawQuad { asset_id: "wall", is_background: true }
+            game2d.render2d.DrawQuad { asset_id: "wall", sx0: 70.0, sx2: 90.0 }
+        ]
+    }
+    let data = uniforms(dl, Effects {}, ["wall"], ["fire"])
+    assert data.len() == 28
+    assert data[2] == 1.5f32
+    assert data[12] == 1.0f32 && data[13] == 1.0f32 && data[14] == 1.0f32
+    assert data[16] == 320.0f32 && data[17] == 180.0f32 && data[18] == 80.0f32
+    assert data[20] == 70.0f32
+    assert data[24] == 30.0f32 && data[27] == 25.0f32
+}
+
+test "Metal limits per-frame uniform storage" {
+    let dl = game2d.render2d.DrawList {}
+    for _ in 0u64..50u64 {
+        dl.lighting.points.push(game2d.render2d.ResolvedLight2D { intensity: 1.0 })
+        dl.quads.push(game2d.render2d.DrawQuad { asset_id: "item" })
+    }
+    let data = uniforms(dl, Effects {}, ["item"], ["item"])
+    assert data.len() == 272
+    assert data[12] == 16.0f32 && data[13] == 32.0f32 && data[14] == 16.0f32
+}

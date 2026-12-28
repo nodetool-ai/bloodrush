@@ -486,40 +486,55 @@ pub fn demo_sparkle_animator() -> game2d.types.Animator2D {
     sheet.build_animator("spark", clips)
 }
 
-/// Cavern stone tile variants (16x16 each): dark floor, beveled stone top, mossy one-way ledge.
+// Lay out staggered courses in texture pixels at the surface's world aspect ratio.
+priv fn demo_masonry(w: u64, h: u64) -> game2d.render2d.Canvas {
+    let c = game2d.render2d.Canvas.filled(w, h, game2d.types.Color.rgb(0.09, 0.11, 0.19))
+    for row in 0u64..(h / 6) {
+        let y = (row * 6).to_i64()
+        for col in 0u64..(w / 12 + 1) {
+            let x = (col * 12).to_i64() - (row % 2).to_i64() * 6
+            let tone = ((row * 7 + col * 3) % 5).to_f64() * 0.022
+            c.fill_rect(x, y, 11, 5, game2d.types.Color.rgb(0.21 + tone, 0.26 + tone, 0.39 + tone))
+            c.fill_rect(x, y, 10, 1, game2d.types.Color.rgb(0.40, 0.49, 0.62))
+            c.fill_rect(x, y + 1, 1, 3, game2d.types.Color.rgb(0.32, 0.39, 0.52))
+            c.fill_rect(x + 2, y + 4, 9, 1, game2d.types.Color.rgb(0.16, 0.19, 0.31))
+            let chip = x + 2 + ((row + col * 5) % 7).to_i64()
+            c.fill_rect(chip, y + 2, 2, 1, game2d.types.Color.rgb(0.19, 0.23, 0.34))
+        }
+    }
+    move c
+}
+
 priv fn build_demo_tiles_sheet() -> game2d.render2d.SpriteSheetBuilder {
     let sheet = game2d.render2d.SpriteSheetBuilder.new()
-
-    let stone_dark = game2d.render2d.gen_stone_tile(
-        16, 16,
-        game2d.types.Color.rgb(0.24, 0.27, 0.38),
-        game2d.types.Color.rgb(0.40, 0.45, 0.58),
-        game2d.types.Color.rgb(0.13, 0.15, 0.22),
-        111u64
-    )
-
-    let stone_top = game2d.render2d.gen_stone_tile(
-        16, 16,
-        game2d.types.Color.rgb(0.36, 0.42, 0.56),
-        game2d.types.Color.rgb(0.58, 0.66, 0.80),
-        game2d.types.Color.rgb(0.20, 0.24, 0.34),
-        222u64
-    )
-    stone_top.fill_rect(0, 0, 16, 2, game2d.types.Color.rgb(0.68, 0.74, 0.84))
-
-    let ledge_moss = game2d.render2d.gen_stone_tile(
-        16, 16,
-        game2d.types.Color.rgb(0.28, 0.44, 0.42),
-        game2d.types.Color.rgb(0.42, 0.70, 0.56),
-        game2d.types.Color.rgb(0.14, 0.24, 0.24),
-        333u64
-    )
-    ledge_moss.fill_rect(0, 0, 16, 3, game2d.types.Color.rgb(0.28, 0.78, 0.52))
-    ledge_moss.fill_rect(1, 0, 14, 1, game2d.types.Color.rgb(0.58, 0.94, 0.68))
-
-    let _ = sheet.add_frame("stone_dark", stone_dark)
-    let _ = sheet.add_frame("stone_top", stone_top)
-    let _ = sheet.add_frame("ledge_moss", ledge_moss)
+    let floor = demo_masonry(144, 18)
+    let wall = demo_masonry(18, 180)
+    let stone = demo_masonry(60, 12)
+    let moss = demo_masonry(60, 12)
+    let frost = game2d.types.Color.rgb(0.69, 0.83, 0.94)
+    floor.fill_rect(0, 0, 144, 1, frost)
+    stone.fill_rect(0, 0, 60, 2, frost)
+    stone.fill_rect(0, 2, 60, 1, game2d.types.Color.rgb(0.32, 0.54, 0.72))
+    let bronze = game2d.types.Color.rgb(0.80, 0.51, 0.26)
+    for i in 0u64..2u64 {
+        let x = 4 + i.to_i64() * 49
+        stone.fill_rect(x, 1, 3, 10, game2d.types.Color.rgb(0.25, 0.17, 0.20))
+        stone.fill_rect(x, 1, 2, 9, bronze)
+        stone.fill_rect(x, 3, 2, 2, game2d.types.Color.rgb(1.0, 0.83, 0.48))
+    }
+    moss.fill_rect(0, 0, 60, 3, game2d.types.Color.rgb(0.18, 0.62, 0.47))
+    moss.fill_rect(0, 0, 60, 1, game2d.types.Color.rgb(0.63, 0.98, 0.68))
+    for i in 0u64..12u64 {
+        let x = (i * 5).to_i64()
+        let length = (2 + (i * 5) % 7).to_i64()
+        moss.fill_rect(x, 2, 3, length, game2d.types.Color.rgb(0.12, 0.41, 0.35))
+        moss.fill_rect(x, 1, 2, length, game2d.types.Color.rgb(0.24, 0.71, 0.45))
+        moss.fill_rect(x + 2, 1, 2, 1, game2d.types.Color.rgb(0.49, 0.88, 0.52))
+    }
+    let _ = sheet.add_frame("stone_dark", floor)
+    let _ = sheet.add_frame("stone_top", stone)
+    let _ = sheet.add_frame("ledge_moss", moss)
+    let _ = sheet.add_frame("wall", wall)
     move sheet
 }
 
@@ -606,26 +621,87 @@ pub fn demo_beacon_animator() -> game2d.types.Animator2D {
 
 priv fn build_demo_bg_sky() -> game2d.render2d.Canvas {
     let sky = game2d.render2d.gen_starfield(
-        96, 54,
-        game2d.types.Color.rgb(0.05, 0.06, 0.14),
-        game2d.types.Color.rgb(0.14, 0.15, 0.26),
-        30u64,
-        2026u64
+        160, 90,
+        game2d.types.Color.rgb(0.035, 0.045, 0.14),
+        game2d.types.Color.rgb(0.42, 0.28, 0.51),
+        56u64, 2026u64
     )
-    sky.fill_ellipse(30.0, 20.0, 18.0, 9.0, game2d.types.Color.rgba(0.76, 0.38, 0.14, 0.14))
-    sky.fill_ellipse(30.0, 20.0, 10.0, 5.0, game2d.types.Color.rgba(0.90, 0.50, 0.20, 0.14))
-    sky.fill_ellipse(74.0, 18.0, 16.0, 8.0, game2d.types.Color.rgba(0.18, 0.60, 0.58, 0.14))
-    sky.fill_ellipse(74.0, 18.0, 9.0, 4.5, game2d.types.Color.rgba(0.26, 0.74, 0.70, 0.14))
+    sky.radial_glow(92.0, 27.0, 33.0, game2d.types.Color.rgba(0.48, 0.82, 0.94, 0.68), 2.0, .Alpha)
+    sky.fill_circle(92.0, 27.0, 9.0, game2d.types.Color.rgb(0.55, 0.78, 0.88))
+    sky.fill_circle(91.0, 26.0, 8.0, game2d.types.Color.rgb(0.83, 0.96, 0.94))
+    let dust = game2d.types.Color.rgb(0.69, 0.86, 0.89)
+    sky.fill_circle(88.0, 28.0, 2.0, dust)
+    sky.fill_rect(90, 30, 2, 1, dust)
+    sky.fill_rect(94, 21, 2, 2, dust)
+
+    // Thin banks of moonlit haze.
+    for i in 0u64..13u64 {
+        let x = ((i * 47 + 6) % 133).to_i64()
+        let y = (19 + (i * 13) % 29).to_i64()
+        sky.fill_rect(x, y, 24, 1, game2d.types.Color.rgba(0.60, 0.65, 0.87, 0.22))
+        sky.fill_rect(x + 6, y - 1, 11, 1, game2d.types.Color.rgba(0.68, 0.78, 0.94, 0.24))
+    }
+    // Distant, fractured basalt needles.
+    for i in 0u64..40u64 {
+        let x = i.to_i64() * 4
+        let y = (39 + (i * i * 7 + i * 3) % 21).to_i64()
+        let rock = game2d.types.Color.rgb(0.20, 0.20, 0.36)
+        sky.fill_rect(x, y, 4, 90 - y, rock)
+        sky.fill_rect(x + 1, y - 3, 2, 3, rock)
+        sky.fill_rect(x, y, 1, 9, game2d.types.Color.rgb(0.29, 0.30, 0.47))
+    }
     move sky
 }
 
 priv fn build_demo_bg_pillars() -> game2d.render2d.Canvas {
-    game2d.render2d.gen_mountain_silhouette(
-        96, 48,
-        game2d.types.Color.rgb(0.15, 0.17, 0.28),
-        game2d.types.Color.rgb(0.46, 0.56, 0.72),
-        4096u64
-    )
+    let c = game2d.render2d.Canvas.new(120, 70)
+    let stone = game2d.types.Color.rgb(0.105, 0.12, 0.24)
+    let shade = game2d.types.Color.rgb(0.065, 0.075, 0.16)
+    let rim = game2d.types.Color.rgb(0.27, 0.34, 0.49)
+    let lamps = game2d.types.Color.rgb(0.86, 0.49, 0.25)
+    // Ruined viaduct. Each arch spans one repeat of the masonry.
+    for i in 0u64..4u64 {
+        let x = i.to_i64() * 30
+        c.fill_rect(x, 34, 30, 4, stone)
+        c.fill_rect(x, 34, 30, 1, rim)
+        for j in 0u64..8u64 {
+            let w = 3 + (j * j / 8).to_i64()
+            c.fill_rect(x, 45 - j.to_i64(), w, 1, stone)
+            c.fill_rect(x + 30 - w, 45 - j.to_i64(), w, 1, stone)
+        }
+        c.fill_rect(x, 46, 3, 24, stone)
+        c.fill_rect(x + 27, 46, 3, 24, stone)
+        c.fill_rect(x + 1, 47, 1, 16, shade)
+    }
+    let pal = game2d.render2d.Palette.new()
+        .with('s', stone).with('d', shade).with('r', rim).with('l', lamps)
+    for i in 0u64..3u64 {
+        let x = (7 + i * 33).to_i64()
+        let y = (3 + (i * 11) % 17).to_i64()
+        c.blit_pattern(x, y, [
+            ".....r....."
+            ".....s....."
+            "....rss...."
+            "....rsd...."
+            "...rsssd..."
+            "..rssssdd.."
+            ".rssssdddd."
+            "rrrrrrrrrrr"
+            ".ddddddddd."
+            "..rsdsdsd.."
+            "..rslslsd.."
+            "..rslslsd.."
+            ".rrrrrrrrr."
+            ".ssssssddd."
+        ], pal)
+        c.fill_rect(x + 2, y + 14, 7, 36 - y, stone)
+        c.fill_rect(x + 7, y + 14, 2, 36 - y, shade)
+        c.fill_rect(x + 3, y + 16, 1, 7, shade)
+        c.radial_glow(x.to_f64() + 5.5, y.to_f64() + 11.0, 6.0, game2d.types.Color.rgba(1.0, 0.47, 0.14, 0.26), 2.0, .Alpha)
+    }
+    let ridge = game2d.render2d.gen_mountain_silhouette(120, 40, shade, stone, 4096u64)
+    c.blit(ridge, 0, 30)
+    move c
 }
 
 /// Builds the complete code-defined `SpriteBank` for Ember Leap (zero external files).
