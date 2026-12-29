@@ -1,0 +1,154 @@
+namespace game2d.bloodfall
+
+// Each strike has its own leading shoulder, cutting plane and exit. The
+// exit of a linked cut lies on the same side as the next preparation.
+fn Blade.special_keys(b: Blade) -> Cut {
+    if b.art==.Willow { return willow_keys() }
+    if b.art==.BloodArt {
+        // Draw across the waist from a compressed stance. The free
+        // hand stays at the belt while the sword arm opens out wide.
+        return Cut {
+            coil: Key { shift: v(0.062,-0.353,0.091), pelvis: 0.593,
+                torso: v(0.946,0.649,0.268), hands: v(-0.411,-0.347,-0.317),
+                steel: v(-2.342,-0.193,-1.658), loosen: 0.837, reach: v(0.014,-0.366,-0.351) }
+            contact: Key { shift: v(-0.062,-0.183,-0.195), pelvis: -0.164,
+                torso: v(0.13,0.476,-0.072), hands: v(-0.092,-0.143,-0.645),
+                steel: v(0.026,0.121,-1.914), loosen: 1.0, reach: v(-0.196,-0.354,-0.157) }
+            finish: Key { shift: v(-0.152,-0.296,-0.169), pelvis: -0.571,
+                torso: v(-0.968,0.493,-0.292), hands: v(0.697,0.118,-0.179),
+                steel: v(2.465,0.34,-2.131), loosen: 1.0, reach: v(-0.418,-0.107,-0.309) }
+        }
+    }
+    if b.art.powered() { return b.power_keys() }
+    if b.art==.Thrust {
+        // Point first. Unseat the rear hand and draw that elbow behind
+        // the ribs, then pull the point out along the entry line.
+        return Cut {
+            coil: Key { shift: v(-0.096,-0.196,0.144), pelvis: -0.162,
+                torso: v(-0.59,0.204,-0.087), hands: v(0.457,0.018,-0.302),
+                steel: v(-0.184,0.031,1.35), loosen: 1.0, reach: v(-0.387,-0.073,-0.246) }
+            contact: Key { shift: v(0.084,-0.192,-0.213), pelvis: 0.49,
+                torso: v(0.839,0.424,0.072), hands: v(0.139,-0.021,-0.725),
+                steel: v(-0.061,0.051,1.48), loosen: 1.0, reach: v(-0.423,-0.184,0.363) }
+            finish: Key { shift: v(0.085,-0.224,-0.213), pelvis: 0.548,
+                torso: v(0.912,0.462,0.087), hands: v(0.15,-0.045,-0.724),
+                steel: v(-0.047,0.073,1.67), loosen: 1.0, reach: v(-0.379,-0.195,0.477) }
+        }
+    }
+    if b.art==.Cross {
+        return Cut {
+            coil: Key { shift: v(-0.022,-0.101,0.053), pelvis: -0.33,
+                torso: v(-0.684,0.142,-0.256), hands: v(0.526,0.111,-0.327),
+                steel: v(1.657,0.61,1.107), loosen: 1.0, reach: v(-0.431,0.031,-0.274) }
+            contact: Key { shift: v(0.078,-0.124,-0.096), pelvis: 0.459,
+                torso: v(0.634,0.319,0.182), hands: v(0.018,0.061,-0.617),
+                steel: v(0.028,-0.012,1.081), loosen: 1.0, reach: v(-0.489,-0.121,0.137) }
+            finish: Key { shift: v(0.035,-0.26,-0.099), pelvis: 0.714,
+                torso: v(1.043,0.484,0.183), hands: v(-0.291,-0.231,-0.361),
+                steel: v(-1.704,-0.294,1.091), loosen: 0.756, reach: v(-0.355,-0.187,-0.239) }
+        }
+    }
+    if b.art==.Draw {
+        return Cut {
+            coil: Key { shift: v(0.067,-0.297,0.069), pelvis: 0.639,
+                torso: v(0.927,0.539,0.162), hands: v(-0.286,-0.297,-0.381),
+                steel: v(-2.194,-0.32,-1.69) }
+            contact: Key { shift: v(-0.022,-0.188,-0.19), pelvis: 0.049,
+                torso: v(0.046,0.312,-0.111), hands: v(-0.096,-0.054,-0.62),
+                steel: v(-0.017,0.085,-1.791) }
+            finish: Key { shift: v(-0.083,-0.137,-0.117), pelvis: -0.372,
+                torso: v(-0.743,0.172,-0.282), hands: v(0.461,0.023,-0.37),
+                steel: v(1.918,0.267,-1.86), loosen: 0.691, reach: v(-0.219,-0.124,-0.451) }
+        }
+    }
+    if b.art==.Moon {
+        // Sink the hips, gather the blade under the right elbow, then
+        // open the shoulder and carry the point over the far shoulder.
+        return Cut {
+            coil: Key { shift: v(-0.039,-0.333,0.104), pelvis: -0.419,
+                torso: v(-0.865,0.593,-0.169), hands: v(0.416,-0.37,-0.312),
+                steel: v(1.897,-0.302,2.38), loosen: 0.39, reach: v(-0.142,-0.249,-0.408) }
+            contact: Key { shift: v(0.033,-0.17,-0.141), pelvis: 0.312,
+                torso: v(0.29,0.31,0.126), hands: v(0.024,-0.21,-0.623),
+                steel: v(0.0,0.027,2.48) }
+            finish: Key { shift: v(0.109,0.031,-0.095), pelvis: 0.586,
+                torso: v(0.718,-0.121,0.251), hands: v(-0.297,0.289,-0.376),
+                steel: v(-0.951,1.857,2.804) }
+        }
+    }
+    if b.art==.Sweep {
+        return Cut {
+            coil: Key { shift: v(-0.119,-0.324,0.078), pelvis: 0.629,
+                torso: v(0.995,0.622,0.295), hands: v(-0.27,-0.235,-0.332),
+                steel: v(-1.957,0.379,-1.278) }
+            contact: Key { shift: v(0.027,-0.427,-0.117), pelvis: 0.223,
+                torso: v(0.389,0.733,-0.128), hands: v(0.003,-0.42,-0.407),
+                steel: v(-0.03,-0.092,-1.525), loosen: 1.0, reach: v(-0.38,0.081,0.531) }
+            finish: Key { shift: v(-0.098,-0.406,-0.049), pelvis: -0.213,
+                torso: v(-0.689,0.651,-0.195), hands: v(0.582,-0.38,-0.292),
+                steel: v(1.97,-0.246,-1.536), loosen: 1.0, reach: v(-0.218,-0.18,-0.44) }
+        }
+    }
+    if b.art==.Crescent {
+        return Cut {
+            coil: Key { shift: v(0.128,-0.109,0.038), pelvis: 0.48,
+                torso: v(0.886,0.26,0.314), hands: v(-0.377,0.105,-0.427),
+                steel: v(-1.611,0.916,-0.752) }
+            contact: Key { shift: v(0.006,-0.138,-0.139), pelvis: 0.033,
+                torso: v(-0.01,0.526,-0.04), hands: v(0.047,-0.38,-0.534),
+                steel: v(-0.042,-0.346,-0.844) }
+            finish: Key { shift: v(-0.089,-0.178,-0.026), pelvis: -0.387,
+                torso: v(-0.69,0.68,-0.259), hands: v(0.469,-0.379,-0.367),
+                steel: v(1.133,-1.033,-0.631), loosen: 0.834, reach: v(-0.161,0.123,-0.528) }
+        }
+    }
+    if b.art==.Dive {
+        return Cut {
+            coil: Key { shift: v(0.038,0.023,0.015), pelvis: -0.296,
+                torso: v(-0.437,-0.193,-0.153), hands: v(0.337,0.357,-0.456),
+                // Keep the descending blade above the swept helmet crests.
+                steel: v(-0.4,if b.style==RONIN { 2.633 } else { 2.124 },-0.197) }
+            contact: Key { shift: v(0.041,-0.114,-0.136), pelvis: 0.341,
+                torso: v(0.463,0.636,0.15), hands: v(-0.026,-0.223,-0.54),
+                steel: v(-0.031,-0.247,0.187) }
+            finish: Key { shift: v(0.053,-0.316,-0.043), pelvis: 0.417,
+                torso: v(0.583,0.968,0.113), hands: v(-0.139,-0.29,-0.424),
+                steel: v(-0.819,-0.948,0.386) }
+        }
+    }
+    return b.heel_keys()
+}
+
+// Keep the arm extended past the braking step. The point rebounds as
+// the elbow folds, and the rear hand joins the grip on the way home.
+fn Blade.finish_art(b: Blade, c: Cut, t: f64, rest: Key) -> Key {
+    let u = std.f64.min(1.0,t/6.0)
+    let brake = u*(1.79-0.79*u)
+    let k = c.contact.blend(c.finish,ease(u))
+    k.steel = mix3(c.contact.steel,c.finish.steel,brake)
+    k.steel = k.steel.add(b.motion.correction.scale(1.0-brake))
+    k.hands = mix3(c.contact.hands,c.finish.hands,u*(1.445-0.445*u))
+    let stop = ease((t-4.0)/9.0)
+    k.steel.y = k.steel.y+0.173*sin(3.14159*stop)-0.414*stop
+    k.hands.y = k.hands.y-0.153*stop
+    k.torso.y = k.torso.y+0.125*sin(3.14159*stop)
+    k.shift.y = k.shift.y-0.067*sin(3.14159*stop)
+    k.blend(rest,ease((t-12.0)/16.0))
+}
+
+// Release the rear hand before the reap. Carry it around the shoulder on
+// a wide arc for balance, then bring it back after the sword has passed.
+// Interpolating directly from hilt to rear guard folds the elbow in half.
+fn Blade.counterweight(b: Blade, key: Key) -> Key {
+    let k = key.clone()
+    let t = if b.windup>0 { -3.0-b.windup.to_f64() } else { 12.0-b.swing.to_f64() }
+    let reach = ease((t+10.0)/7.0)
+    if reach==0.0 { return k }
+    let trace = ease((t+8.0)/9.0)-ease((t-1.0)/9.0)
+    let angle = -0.971+1.794*trace
+    let off = v(-0.561*cos(angle),-0.117+0.256*trace,0.56*sin(angle))
+    k.loosen = k.loosen+(1.0-k.loosen)*reach
+    k.loosen = k.loosen*(1.0-ease((t-7.0)/5.0))
+    k.reach = mix3(k.reach,off,reach)
+    k
+}

@@ -1,0 +1,170 @@
+namespace game2d.skyward
+
+// Seeded decorative placement is independent of the simulation.
+@derive(Copy)
+struct Scatter {
+    state: u32 = 347u32
+}
+@overflow(wrap)
+fn Scatter.pick(mut r: Scatter, lo: f64, hi: f64) -> f64 {
+    r.state = 1664525u32*r.state+1013904223u32
+    lo+(hi-lo)*r.state.to_f64()/4294967296.0
+}
+
+fn canopy(island: game2d.physics3d.Aabb, index: u64) -> game2d.math3d.Vec3 {
+    let sign = if index == 3 || index == 4 { 1.0 } else { -1.0 }
+    let h = island.half
+    island.center.add(v(sign*(h.x-0.29),h.y,-h.z*0.35))
+}
+
+fn Painter.tree(mut p: Painter, base: game2d.math3d.Vec3, scale: f64, mut r: Scatter) {
+    p.material = 4u32
+    let trunk = 0x62363bu32
+    for i in 0..5 {
+        let a = i.to_f64()*2.4
+        let toe = base.add(v(0.69*cos(a),0.015,0.65*sin(a)).scale(scale))
+        p.link(p.s.pillar,base.add(v(0.1,0.32,0.02).scale(scale)),toe,0.23*scale,0.16*scale,trunk)
+    }
+    let knot = base.add(v(0.23,1.56,0.05).scale(scale))
+    p.link(p.s.pillar,base,knot,0.48*scale,0.46*scale,trunk)
+    p.draw(p.s.cone,base.add(v(0.0,0.48*scale,0.0)),v(0.94,1.0,0.94).scale(scale),trunk)
+    for i in 0..7 {
+        let a = i.to_f64()*2.4
+        let w = if i == 6 { 0.0 } else { r.pick(0.76,1.36) }
+        let h = if i == 6 { 3.75 } else { r.pick(2.28,3.15) }
+        let b = base.add(v(w*cos(a),h,w*sin(a)).scale(scale))
+        p.material = 4u32
+        p.link(p.s.pillar,knot,b,0.22*scale,0.23*scale,trunk)
+        p.material = 7u32
+        let hue = if i == 6 { 0xffae85u32 } else if i%2 == 0 { 0xf45356u32 } else { 0xff795cu32 }
+        p.turn(p.s.rock,b,v(2.45,1.52,2.18).scale(scale),hue,a,r.pick(-0.3,0.3),r.pick(-0.3,0.3))
+        p.draw(p.s.rock,b.add(v(0.24,0.41,0.04).scale(scale)),v(1.63,0.93,1.89).scale(scale),0xff9776u32)
+        // Secondary leaf sprays soften the silhouette without obscuring the route.
+        for j in 0..12 {
+            let turn = j.to_f64()*2.4+a
+            let offset = v(cos(turn),r.pick(-0.49,0.5),0.96*sin(turn))
+            let size = r.pick(0.31,0.68)*scale
+            let sunlit = if offset.y > 0.1 { 0xffb180u32 } else { hue }
+            p.turn(p.s.rock,b.add(offset.scale(scale)),v(1.47,0.68,0.96).scale(size),
+                sunlit,turn,0.48*sin(turn),0.41*cos(turn))
+        }
+    }
+    p.material = 0u32
+}
+
+fn Painter.cliff(mut p: Painter, base: game2d.math3d.Vec3, radius: f64, height: f64, mut r: Scatter) {
+    p.material = 2u32
+    p.turn(p.s.crown,base.add(v(0.0,-height*0.5,0.0)),v(radius,height,radius),0x426078u32,r.pick(0.0,TAU),0.0,0.0)
+    p.material = 1u32
+    p.draw(p.s.pillar,base,v(radius,0.36,radius),0x589850u32)
+    p.material = 7u32
+    for i in 0..6 {
+        let a = i.to_f64()*TAU/6.0
+        let pos = base.add(v(0.33*radius*cos(a),0.0,0.33*radius*sin(a)))
+        let h = r.pick(0.2,0.63)*radius
+        for j in 0..3 {
+            let w = h*(0.62-0.1*j.to_f64())
+            p.draw(p.s.cone,pos.add(v(0.0,h*(0.31+0.2*j.to_f64()),0.0)),v(w,h*0.61,w),0x1e676du32)
+        }
+    }
+}
+
+fn Painter.horizon(mut p: Painter, mut r: Scatter) {
+    // Layered peaks continue all the way around the orbit camera.
+    for i in 0..39 {
+        let a = i.to_f64()*2.4
+        let rad = r.pick(47.0,82.0)
+        let base = v(cos(a)*rad,-23.0,sin(a)*rad*1.35-28.0)
+        let h = r.pick(19.0,36.0)
+        let size = r.pick(25.0,45.0)
+        let peak = v(size,h,size*0.79)
+        p.turn(p.s.ridge,base.add(v(0.0,h*0.5,0.0)),peak,0x346380u32,a,0.0,0.0)
+    }
+    for i in 0..19 {
+        let sign = if i%2 == 0 { 1.0 } else { -1.0 }
+        let base = v(sign*r.pick(24.6,42.0),r.pick(-14.0,5.0),r.pick(-77.0,16.0))
+        let size = r.pick(3.0,11.0)
+        p.cliff(base,size,1.9*size,mut r)
+    }
+}
+
+fn Painter.island(mut p: Painter, island: game2d.physics3d.Aabb, index: u64, mut r: Scatter) {
+    let h = island.half
+    let top = island.center.add(v(0.0,h.y,0.0))
+    p.root = game2d.render3d.Pose { pos: top }
+    p.material = 1u32
+    p.draw(p.s.box,v(0.0,-0.18,0.0),v(h.x*2.0,0.36,h.z*2.0),0x6bb749u32)
+    p.material = 10u32
+    p.draw(p.s.box,v(0.0,-1.37,0.0),v(h.x*1.97,2.18,h.z*1.97),0x435569u32)
+    p.material = 2u32
+    p.draw(p.s.crown,v(0.0,-4.73,0.0),v(h.x*2.38,6.6,h.z*2.41),0x435475u32)
+    // Tapered basalt columns break up the square outline of each landing.
+    for side in 0..4 {
+        let a = side.to_f64()*TAU/4.0
+        let w = if side%2 == 0 { h.x } else { h.z }
+        let d = if side%2 == 0 { h.z } else { h.x }
+        let count = (w*2.5).to_u64()
+        for i in 0..count {
+            let x = w*(2.0*(i.to_f64()+0.5)/count.to_f64()-1.0)
+            let edge = v(x*cos(a)+(d-0.18)*sin(a),0.0,-x*sin(a)+(d-0.18)*cos(a))
+            let length = r.pick(2.3,5.8)
+            let girth = r.pick(0.77,1.36)
+            let color = if i%3 == 0 { 0x37536au32 } else if i%3 == 1 { 0x537286u32 } else { 0x385a72u32 }
+            p.material = 2u32
+            p.draw(p.s.crown,edge.add(v(0.0,-0.27-length*0.5,0.0)),v(girth,length,girth),color)
+            p.material = 1u32
+            let moss = if i%2 == 0 { 0x568f49u32 } else { 0x67a646u32 }
+            p.draw(p.s.crown,edge.add(v(0.0,-0.4,0.0)),v(girth*1.04,0.71,girth*1.04),moss)
+            if i%3 == 0 {
+                let hanging = edge.add(v(0.55*sin(a),-0.65,0.55*cos(a)))
+                p.draw(p.s.crown,hanging,v(0.34,r.pick(0.9,1.5),0.38),0x488449u32)
+                for j in 0..6 {
+                    let k = j.to_f64()
+                    let down = v(0.14*cos(3.0*k+a),-k*0.17,0.14*sin(3.0*k+a))
+                    p.turn(p.s.rock,hanging.add(down),v(0.31,0.43,0.28).scale(1.0-k*0.11),moss,a,0.0,0.68*cos(k))
+                }
+            }
+        }
+    }
+    // Clusters of grass, buttercups, and broad leaves frame an open runway.
+    // Scale tuft count to area. The middle remains low enough to read foot contact.
+    let count = (h.x*h.z*48.0).to_u64()
+    for i in 0..count {
+        let pos = v(r.pick(-h.x,h.x),-0.008,r.pick(-h.z,h.z))
+        let verge = std.f64.abs(pos.x) > h.x*0.56
+        let patch = 0.73+0.25*sin(2.4*pos.x+cos(pos.z*2.7))*sin(3.6*pos.z)
+        let size = patch*(if verge { r.pick(0.18,0.52) } else { r.pick(0.057,0.16) })
+        let green = if patch < 0.62 { 0x80be45u32 } else if i%3 == 0 { 0xbdda58u32 } else { 0x67af3du32 }
+        p.material = 6u32
+        p.turn(p.s.tuft,pos,v(0.29,size,0.29),green,r.pick(0.0,TAU),0.0,0.0)
+        if verge && i%5 == 0 {
+            let flower = if i%2 == 0 { 0xffbd3bu32 } else { 0xfffeeau32 }
+            let bud = pos.add(v(0.0,size*0.95,0.0))
+            p.material = 0u32
+            p.draw(p.s.pillar,pos.add(v(0.0,size*0.5,0.0)),v(0.018,size,0.018),0x377c3fu32)
+            p.turn(p.s.rock,bud,v(0.167,0.086,0.162),flower,pos.x,0.37,0.26*cos(pos.z))
+            p.draw(p.s.rock,bud.add(v(0.0,0.035,0.016)),v(0.075,0.058,0.075),0xff9923u32)
+        }
+    }
+    p.material = 7u32
+    for i in 0..8 {
+        let sign = if i%2 == 0 { 1.0 } else { -1.0 }
+        let pos = v(sign*r.pick(h.x*0.81,h.x),0.0,r.pick(-h.z,h.z))
+        let s = r.pick(0.36,0.84)
+        p.turn(p.s.rock,pos,v(1.25,s,1.02),0x388254u32,r.pick(0.0,TAU),0.0,0.0)
+    }
+    // Place each canopy on the outside of its turn, clear of the jump line.
+    p.clearance = 5.3
+    p.tree(canopy(island,index).sub(top),if index == 0 { 1.09 } else { 0.74 },mut r)
+    p.clearance = 0.0
+    p.root = game2d.render3d.Pose {}
+}
+
+fn landscape(s: Shapes, g: Game) -> Vec<f32> {
+    let p = Painter { s: s.clone() }
+    let r = Scatter {}
+    p.horizon(mut r)
+    for i in 0u64..4u64 { p.aqueduct(i,mut r) }
+    for i in 0u64..g.islands.len() { p.island(g.islands[i],i,mut r) }
+    p.scene.batch()
+}

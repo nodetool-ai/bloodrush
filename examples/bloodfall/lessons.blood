@@ -1,0 +1,223 @@
+namespace game2d.bloodfall
+
+// The move list, demonstration player and practice prompts all read the
+// same sequence. S denotes the Space key here. Directions are separate.
+const ROWS: u64 = 14
+const FOCUS_LESSON: u64 = 9
+const SKILL_LESSON: u64 = ROWS-1
+const NO_LESSON: u64 = 2*ROWS
+const MOVE_LIST: u64 = NO_LESSON+1
+struct Lesson {
+    name: str
+    keys: str
+    hint: str
+    distance: f64 = 2.15
+    focus: bool = false
+    style: u64 = RONIN
+}
+
+fn lesson(id: u64) -> Lesson { drill(RONIN,id) }
+
+fn drill(style: u64, id: u64) -> Lesson {
+    let entry = fighter(style)
+    let item = match id {
+        0 => Lesson { name: "QUICK CUT", keys: "J", hint: "TAP J AGAIN ON CONTACT FOR A RISING CUT" }
+        1 => Lesson { name: "DEFLECT", keys: "K", hint: "PRESS K WHEN THE DIAMOND ABOVE THE OPPONENT FLARES" }
+        2 => Lesson { name: "HEAVY STRIKE", keys: "L", hint: "USE THE LONG WINDUP WHEN THE OPPONENT IS STAGGERED", distance: 2.78 }
+        3 => Lesson { name: "PIERCING POINT", keys: "H", hint: "THRUST FROM LONG RANGE THEN PRESS J OR U ON CONTACT", distance: 3.42 }
+        4 => Lesson { name: "LOW REAP", keys: "U", hint: "CUT THE FRONT LEG TO BEAT A HIGH GUARD" }
+        5 => Lesson { name: "JUMP", keys: "I", hint: "JUMP BEFORE THE LOW CUT REACHES YOUR BOOTS" }
+        6 => Lesson { name: "HEEL STRIKE", keys: "O", hint: "STEP IN CLOSE AND KICK THROUGH THE GUARD", distance: 1.94 }
+        7 => Lesson { name: "GUARD BREAK", keys: "G", hint: "GRAB AT ARM RANGE THEN LET THE SHOVE LAND", distance: 1.83 }
+        8 => Lesson { name: "DASH", keys: "S", hint: "HOLD A DIRECTION TO DASH OR TAP SPACE ALONE TO BACKSTEP", distance: 3.48 }
+        9 => Lesson { name: entry.finisher.label(), keys: "L", hint: entry.finisher.hint(), distance: 3.72, focus: true }
+        10 => Lesson { name: "RISING CUT", keys: "JJ", hint: "PRESS J ON THE FIRST HIT TO LAUNCH THE OPPONENT" }
+        11 => Lesson { name: "RIPOSTE", keys: "KJ", hint: "DEFLECT WHEN THE DIAMOND FLARES THEN PRESS J" }
+        12 => Lesson { name: "LOW SLIP", keys: "C", hint: "DUCK UNDER A THRUST OR LIGHT CUT AS THE POINT FLASHES", distance: 2.64 }
+        13 => Lesson { name: entry.skill.label(), keys: "V", hint: entry.skill.hint(), distance: entry.skill.lesson_range() }
+        14 => Lesson { name: "SKY BREAK", keys: "JJL", hint: "QUEUE L AS THE SECOND CUT LIFTS THE OPPONENT" }
+        15 => Lesson { name: "RED MOON", keys: "HJJL", hint: "TAP THE NEXT KEY ON EACH HIT TO FINISH WITH A RISING ARC", distance: 3.42 }
+        16 => Lesson { name: "CUT AND REAP", keys: "JU", hint: "PRESS U ON CONTACT TO CUT LOW AFTER THE OPENER" }
+        17 => Lesson { name: "KICK AND THRUST", keys: "OH", hint: "PRESS H AS THE HEEL HITS TO CHASE THE RECOIL", distance: 2.02 }
+        18 => Lesson { name: "CRESCENT", keys: "IJ", hint: "TAP J ON TAKEOFF TO CUT ACROSS AT THE APEX" }
+        19 => Lesson { name: "FALLING EDGE", keys: "IL", hint: "TAP L ON TAKEOFF TO STRIKE ON THE DESCENT", distance: 2.79 }
+        20 => Lesson { name: "FLYING KICK", keys: "IO", hint: "JUMP FORWARD WITH D AND I THEN TAP O AS YOU RISE", distance: 3.07 }
+        21 => Lesson { name: "BIND AND REAP", keys: "GU", hint: "GRAB AND PRESS U ON THE SHOVE TO SWEEP THE LEGS", distance: 1.83 }
+        22 => Lesson { name: "WHEEL THROW", keys: "GL", hint: "PRESS L WHILE HOLDING THE LAPEL TO THROW AND SWITCH SIDES", distance: 1.87 }
+        23 => Lesson { name: "RUSH CUT", keys: "SJ", hint: "DASH FORWARD WITH D AND SPACE THEN TAP J DURING THE DASH", distance: 4.12 }
+        24 => Lesson { name: "BIND AND THRUST", keys: "GH", hint: "PRESS H AS THE SHOVE OPENS A GAP", distance: 1.83 }
+        25 => Lesson { name: "POINT AND REAP", keys: "HU", hint: "PRESS U AS THE THRUST LANDS TO KNOCK THE OPPONENT DOWN", distance: 3.32 }
+        26 => Lesson { name: "WILLOW CUT", keys: "CJ", hint: "SLIP UNDER THE THRUST THEN PRESS J AS THE BLADE PASSES", distance: 2.84 }
+        _ => Lesson { name: "FOCUS REVERSAL", keys: "KL", hint: "DEFLECT TO EARN THE THIRD CHARGE THEN PRESS L FOR YOUR FINISHER" }
+    }
+    item.style = style
+    move item
+}
+
+fn Lesson.key(m: Lesson, i: u64) -> u8 {
+    let keys: [u8] = m.keys
+    if i>=keys.len() { return ' ' }
+    keys[i]
+}
+
+fn caption(key: u8) -> str {
+    match key {
+        'J' => "J"
+        'K' => "K"
+        'L' => "L"
+        'H' => "H"
+        'U' => "U"
+        'I' => "I"
+        'O' => "O"
+        'G' => "G"
+        'C' => "C"
+        'V' => "V"
+        'S' => "SPACE"
+        _ => ""
+    }
+}
+
+fn Lesson.control(m: Lesson, i: u64) -> str {
+    if i==0 && m.keys=="IO" { return "D+I" }
+    if i==0 && m.keys=="SJ" { return "D+SPACE" }
+    caption(m.key(i))
+}
+
+fn Lesson.sequence(m: Lesson) -> str {
+    let text = m.control(0)
+    for i in 1u64..m.keys.len() { text = "${text}>${caption(m.key(i))}" }
+    text
+}
+
+// Human-readable selectors for opening an individual lesson from the
+// command line. Blood Art and Heavy Strike share the same physical key.
+fn Lesson.code(m: Lesson) -> str {
+    if m.focus { return "ART" }
+    if m.keys=="S" { return "SPACE" }
+    if m.keys=="SJ" { return "SPACEJ" }
+    m.keys.clone()
+}
+
+fn lesson_id(code: str) -> u64 {
+    if code=="LIST" { return MOVE_LIST }
+    for i in 0u64..NO_LESSON {
+        if code==lesson(i).code() { return i }
+    }
+    NO_LESSON
+}
+
+fn Lesson.setup(m: Lesson) -> Duel {
+    let g = Duel.new()
+    g.training = true
+    g.round = 2
+    g.hero.style = m.style
+    g.foe.style = if m.style==HERON { ASH } else { HERON }
+    if m.keys=="KL" { g.focus = 2 }
+    if m.style==VIPER && (m.keys=="KL" || m.focus) { g.hero.health = 78 }
+    g.foe.maximum = 200
+    g.foe.health = 200
+    if m.focus { g.focus = 3 }
+    g.hero.pos = v(-0.49*m.distance,0.0,0.099*m.distance)
+    g.foe.pos = g.hero.pos.scale(-1.0)
+    g.hero.face(g.foe.pos)
+    g.foe.face(g.hero.pos)
+    g.step(Command {})
+    g
+}
+
+fn Lesson.defense(m: Lesson) -> bool { m.key(0)=='K' || m.keys=="I" || m.key(0)=='C' || (m.keys=="V" && m.style==ASH) }
+
+// Show the timing cue while the input can still be queued. On hit-stop
+// the buffer waits for combat to resume before counting down.
+fn Lesson.prompt(m: Lesson, g: Duel, i: u64) -> str {
+    let key = m.key(i)
+    if i==0 {
+        if !m.defense() { return "YOUR TURN" }
+        let w = g.foe.windup
+        let early = g.foe.swing==0 && w>0
+        if (key=='V' && early && w<=20) || (key=='C' && w>=3 && w<=12) || (key=='I' && w>=6 && w<=22) ||
+            (key=='K' && ((early && w<=7) || g.foe.swing>12)) { return "NOW" }
+        if !early && g.frame>6 && g.foe.swing<=12 { return "TRY AGAIN" }
+        return "WAIT"
+    }
+    let a = g.hero
+    if key==' ' { return "WATCH" }
+    let now = a.link>1 || (a.hop>=13 && a.hop<=40) ||
+        (a.dash>0 && a.dash<=10) || a.counter>0 || g.foe.motion.bound ||
+        (m.key(0)=='K' && g.parries>0 && g.foe.stun>9)
+    if now { return "NOW" }
+    if a.free() && g.freeze==0 { return "TRY AGAIN" }
+    "WAIT"
+}
+
+fn Lesson.coach(m: Lesson, g: Duel, i: u64) -> Command {
+    if g.freeze>0 || g.frame<15 || i>=m.keys.len() { return Command {} }
+    let a = g.hero
+    let key = m.key(i)
+    let toward = g.foe.pos.sub(a.pos).normalized()
+    if i>0 {
+        let linked = a.in_window() || (a.hop==36 && m.key(0)=='I') || (a.dash==9 && m.key(0)=='S')
+        let opening = (g.foe.motion.bound && a.swing==9 && key=='L') || (a.counter>0 && key=='J')
+        if !linked && !opening && !(m.key(0)=='K' && g.parries>0) { return Command {} }
+    }
+    if key=='V' && m.style==ASH && g.foe.windup!=13 { return Command {} }
+    if key=='K' && g.foe.windup!=4 { return Command {} }
+    if key=='C' && g.foe.windup!=8 { return Command {} }
+    if m.keys=="I" && g.foe.windup!=14 { return Command {} }
+    let c = Command { cut: key=='J', guard: key=='K', heavy: key=='L', roll: key=='S', jump: key=='I',
+        sweep: key=='U', kick: key=='O', thrust: key=='H', grab: key=='G', slip: key=='C', skill: key=='V' }
+    if c.roll || (c.jump && m.keys=="IO") { c.x = toward.x; c.z = toward.z }
+    c
+}
+
+fn Command.matches(c: Command, key: u8) -> bool {
+    match key {
+        'J' => c.cut
+        'K' => c.guard
+        'L' => c.heavy
+        'S' => c.roll
+        'H' => c.thrust
+        'U' => c.sweep
+        'I' => c.jump
+        'O' => c.kick
+        'G' => c.grab
+        'C' => c.slip
+        'V' => c.skill
+        _ => false
+    }
+}
+
+// A success needs the result of the technique. Entering the keys out
+// of range or connecting two unrelated single attacks doesn't count.
+fn Lesson.landed(m: Lesson, g: Duel) -> bool {
+    if m.keys=="I" { return g.foe.swing==12 && g.hero.height()>0.128 && g.hero.health==100 }
+    if m.keys=="K" { return g.parries>0 && g.cue=="steel" }
+    if m.keys=="S" { return g.hero.dash>0 }
+    if m.keys=="C" { return g.hero.counter>0 }
+    if g.bursts.is_empty() { return false }
+    let last = g.bursts[g.bursts.len()-1]
+    if last.born!=g.frame || !last.player || last.sparks { return false }
+    if m.keys=="V" || m.keys=="KL" || m.focus {
+        let expected = if m.keys=="V" { fighter(m.style).skill } else { fighter(m.style).finisher }
+        return last.art==expected && last.beat==expected.last_beat()
+    }
+    match m.keys {
+        "KJ" => g.parries>0 && g.message=="RIPOSTE"
+        "JJ" => g.foe.air>0 && g.hero.stage==2
+        "JJL" => last.slam
+        "HJJL" => last.art==.Moon
+        "GL" => last.art==.Throw
+        "CJ" => last.art==.Willow
+        "IJ" => last.art==.Crescent
+        "IL" => last.art==.Dive
+        "IO" => last.art==.FlyingKick
+        "SJ" => g.hero.rush
+        "L" => last.art==.Slash
+        "JU" => g.combo>=2 && last.art==.Sweep
+        "GU" => g.combo>=2 && last.art==.Sweep
+        "HU" => g.combo>=2 && last.art==.Sweep
+        "GH" => g.combo>=2 && last.art==.Thrust
+        "OH" => g.combo>=2 && last.art==.Thrust
+        _ => true
+    }
+}

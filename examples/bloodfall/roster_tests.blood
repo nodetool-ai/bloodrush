@@ -1,0 +1,341 @@
+namespace game2d.bloodfall
+
+test "all eight schools have a distinct power pair and seven unique rivals" {
+    for s in 0u64..FIGHTERS {
+        let f = fighter(s)
+        assert f.skill.skill() && f.finisher.finisher()
+        assert fighter_id(f.code)==s
+        assert !f.name.is_empty() && f.skill.recharge()>0
+        let m = Match { style: s, route: GAUNTLET }
+        let count = Vec.filled<u64>(FIGHTERS,0)
+        for i in 1u64..(m.rounds()+1) {
+            let other = m.rival(i)
+            assert other!=s && other<FIGHTERS && count[other]==0
+            assert fighter(other).skill!=f.skill && fighter(other).finisher!=f.finisher
+            count[other] = 1
+        }
+        let g = m.start(1)
+        for i in 1u64..FIGHTERS {
+            assert g.round==i && g.hero.style==s && g.foe.style==m.rival(i)
+            g.foe.health = 0
+            if i==m.rounds() { assert g.finished() }
+            else {
+                assert !g.finished()
+                g.end = 94
+                g.step(Command {})
+            }
+        }
+        let solo = Match { style: s, route: m.rival(1) }.start(1)
+        assert solo.focus==3 && !solo.finished()
+        solo.foe.health = 0
+        assert solo.finished()
+    }
+}
+
+fn demonstration(style: u64, code: str) -> Dojo {
+    let d = Dojo { stage: Duel.new() }
+    d.stage.hero.style = style
+    d.card.selected = lesson_id(code)
+    d.reset(true)
+    d
+}
+
+test "all fighter powers and focus reversals finish with the correct number of real contacts" {
+    for s in 0u64..FIGHTERS {
+        for code in ["V","ART","KL"] {
+            let d = demonstration(s,code)
+            let art = if code=="V" { fighter(s).skill } else { fighter(s).finisher }
+            for _ in 0..154 {
+                d.advance(Command {})
+                if d.card.success { break }
+            }
+            let result = if d.card.success { s } else { 100u64+s }
+            assert result==s
+            let g = d.stage
+            let expected = if art==.Ward { 1u64 } else { art.last_beat()+1 }
+            assert g.hits==expected && g.hero.health==100
+            assert g.hero.style==s && g.foe.style!=s
+            assert g.hero.art==art
+            if code=="V" { assert g.hero.recharge>0 }
+            else { assert g.focus==0 }
+            if code=="KL" || art==.Ward { assert g.parries==1 }
+            if art==.IceFang { assert g.foe.frost>35 }
+            if art==.Bell || art==.Sundown || art==.Tails { assert g.foe.down==DOWN_TIME }
+            if art==.Burial { assert g.foe.fall>0.71 && g.foe.air==7 }
+            if art==.Eruption { assert g.foe.air==31 }
+            if art==.Wing { assert g.hero.height()>0.69 }
+            if art==.Storm { assert g.foe.stun>=50 }
+            if art.ranged() { assert g.foe.wounds==0 && g.hero.cuts==0 }
+            let hits = g.hits
+            for _ in 0..88 { d.advance(Command {}) }
+            assert d.stage.hits==hits && d.stage.hero.free() && d.stage.foe.free()
+            if s==FOX { assert d.stage.flipped }
+        }
+    }
+}
+
+test "a whiff keeps all focus and cannot cause an automatic follow up" {
+    for style in 0u64..FIGHTERS {
+        for full in [true,false] {
+            let g = Match { style }.start(1)
+            g.training = true
+            g.focus = 3
+            g.hero.pos = v(-3.20,0.0,0.0)
+            g.foe.pos = v(3.20,0.0,0.0)
+            g.step(Command { heavy: full, skill: !full })
+            for _ in 0..89 { g.step(Command {}) }
+            let missed = g.focus==3 && g.bursts.is_empty() && g.hero.beat==0 && g.hits==0
+            let diagnostic = if missed { 0u64 } else { style*10+if full { 2u64 } else { 1u64 } }
+            assert diagnostic==0
+            assert g.hero.free() && g.hero.echo==0 && !g.flipped
+            if !full {
+                assert !g.can_act(Command { skill: true })
+                for _ in 0..99 { g.step(Command {}) }
+                assert g.can_act(Command { skill: true })
+            }
+        }
+    }
+}
+
+test "blade powers can be deflected and Earth Bell can be jumped" {
+    for style in 0u64..FIGHTERS {
+        let g = drill(style,SKILL_LESSON).setup()
+        if style==ASH {
+            g.hero.power(.Signature,false)
+            g.foe.technique(.Sweep,11)
+            for _ in 0..24 { g.step(Command {}) }
+            assert g.parries==0 && g.hero.down>0
+        } else {
+            for i in 0..83 {
+                if style==MONK && i==19 { g.foe.leave_ground(uniform(0.0)) }
+                if style!=MONK { g.foe.guard = 8 }
+                g.step(Command { skill: i==0 })
+            }
+            assert g.hits==0 && g.foe.health==g.foe.maximum && g.hero.echo==0
+            if style!=MONK { assert g.parries==0 && g.focus==0 && !g.flipped }
+        }
+    }
+}
+
+test "a hook pulls into throw range and a frozen defender can be cut" {
+    for style in [VIPER,WOLF] {
+        let d = demonstration(style,"V")
+        for _ in 0..100 {
+            d.advance(Command {})
+            if d.card.success { break }
+        }
+        let g = d.stage.clone()
+        for _ in 0..42 { if g.hero.free() { break }; g.step(Command {}) }
+        if style==VIPER {
+            assert g.hero.pos.sub(g.foe.pos).len_sq()<1.5*1.5
+            g.step(Command { grab: true })
+            for _ in 0..13 { g.step(Command {}) }
+            assert g.foe.motion.bound
+        } else {
+            assert g.foe.frost>12
+            g.step(Command { cut: true })
+            for _ in 0..12 { g.step(Command {}) }
+            assert g.hits==2 && g.foe.frost==0
+        }
+    }
+}
+
+test "the thrower is independent of the outfit on either side" {
+    for style in 0u64..FIGHTERS {
+        let d = demonstration(style,"GL")
+        if style!=RONIN { d.stage.foe.style = RONIN }
+        let peak: f64 = 0.0
+        for _ in 0..112 {
+            d.advance(Command {})
+            peak = std.f64.max(peak,d.stage.foe.height())
+            assert d.stage.hero.height()<0.001
+        }
+        assert peak>0.6 && d.stage.flipped && d.card.success
+        assert !d.stage.foe.motion.tumbling && !d.stage.hero.motion.tumbling
+    }
+}
+
+test "the roster wraps and never schedules a mirror match" {
+    let pick = Lineup { stage: Duel.new() }
+    pick.open(Match { route: GAUNTLET })
+    pick.choose(Command { z: -1.0 })
+    assert pick.choice.style==FOX
+    pick.choose(Command { z: -1.0 })
+    assert pick.choice.style==FOX
+    pick.choose(Command {})
+    pick.choose(Command { z: 1.0 })
+    assert pick.choice.style==RONIN
+    pick.choose(Command { x: 1.0 })
+    assert pick.choice.route==ASH
+    pick.choose(Command { z: 1.0 })
+    assert pick.choice.style==ASH && pick.choice.route==RONIN
+    for _ in 0u64..FIGHTERS {
+        let routes = Vec.filled<u64>(GAUNTLET+1,0)
+        for _ in 0u64..GAUNTLET {
+            pick.choose(Command {})
+            pick.choose(Command { x: -1.0 })
+            pick.pose()
+            assert pick.choice.style!=pick.choice.route && routes[pick.choice.route]==0
+            routes[pick.choice.route] = 1
+            assert pick.stage.hero.style==pick.choice.style && pick.stage.foe.style==pick.choice.rival(1)
+            assert pick.stage.hero.style!=pick.stage.foe.style && !pick.stage.hero.feet.is_empty()
+        }
+        pick.choose(Command { z: 1.0 })
+    }
+}
+
+test "all CPU fighters use both powers and signal the incoming attack" {
+    for s in 0u64..FIGHTERS {
+        let g = Match { style: (s+1)%FIGHTERS, route: s }.start(1)
+        let f = fighter(s)
+        let opening = false
+        let finish = false
+        for _ in 0..440 {
+            g.step(Command {})
+            if g.foe.art==f.skill && g.foe.recharge>0 {
+                if !opening { assert !g.threat().is_empty() }
+                opening = true
+            }
+            if g.foe.art==f.finisher && g.foe.windup>0 {
+                finish = true
+                assert g.spent && !g.threat().is_empty()
+                break
+            }
+        }
+        assert opening && finish
+    }
+}
+
+test "a buffered signature fires once when recharge completes after hit stop" {
+    let g = drill(WOLF,SKILL_LESSON).setup()
+    g.freeze = 12
+    g.hero.recharge = 4
+    let q = InputBuffer {}
+    for i in 0..16 {
+        let intent = q.read(g,if i==0 { controls(SKILL_KEY) } else { Command {} })
+        assert !intent.action()
+        g.step(intent)
+        if i<12 { assert g.hero.recharge==4 && q.ticks==8 }
+    }
+    let fire = q.read(g,Command {})
+    assert fire.skill && q.ticks==0
+    g.step(fire)
+    assert g.hero.art==.IceFang && g.hero.recharge>150
+    for _ in 0..39 { g.step(q.read(g,Command {})) }
+    assert g.hits==1 && g.foe.frost>0
+    for _ in 0..70 {
+        if g.foe.frost==1 {
+            let at = g.foe.motion.last_grip
+            g.step(Command {})
+            assert g.foe.frost==0 && g.foe.motion.reaction==0
+            assert g.foe.motion.last_grip.sub(at).len_sq()<0.013
+            break
+        }
+        g.step(Command {})
+    }
+    assert g.foe.frost==0 && g.foe.free()
+}
+
+test "soul siphon heals only for damage dealt and does not overheal" {
+    for hp in [7u64,200u64] {
+        for own in [61u64,98u64] {
+            let g = drill(VIPER,FOCUS_LESSON).setup()
+            g.hero.health = own
+            g.foe.health = hp
+            g.step(Command { heavy: true })
+            for _ in 0..29 { if g.hits==1 { break }; g.step(Command {}) }
+            assert g.hits==1 && g.focus==0
+            let heal = std.num.min(22u64,(hp-g.foe.health)/2)
+            assert g.hero.health==std.num.min(100u64,own+heal)
+        }
+    }
+}
+
+test "a fox crossing keeps both fighters in the courtyard even beside a corner" {
+    for side in [-1.0f64,1.0f64] {
+        for full in [false,true] {
+            let g = drill(FOX,if full { FOCUS_LESSON } else { SKILL_LESSON }).setup()
+            g.foe.pos = v(side*6.79,0.0,3.57)
+            g.hero.pos = g.foe.pos.sub(v(side*3.48,0.0,0.364))
+            g.hero.face(g.foe.pos)
+            g.foe.face(g.hero.pos)
+            for i in 0..103 {
+                g.step(Command { skill: i==0 && !full, heavy: i==0 && full })
+                let gap = g.foe.pos.sub(g.hero.pos)
+                assert gap.len_sq()>=1.409*1.409
+                for pos in [g.hero.pos,g.foe.pos] {
+                    assert std.f64.abs(pos.x)<=6.80001 && std.f64.abs(pos.z)<=3.60001
+                }
+            }
+            assert g.flipped && g.passage.age==0
+            assert g.hits==if full { 2u64 } else { 1u64 }
+        }
+    }
+}
+
+test "the first counter cue beats each power at close range and at its teaching distance" {
+    for s in 0u64..FIGHTERS {
+        for kind in [Power.Signature,Power.Finisher] {
+            for close in [false,true] {
+                let rival = fighter(s)
+                let g = Match { style: (s+1)%FIGHTERS, route: s }.start(1)
+                let dist = if close { 1.56 } else if kind==.Finisher { 3.72 } else { rival.skill.lesson_range() }
+                g.hero.pos = v(-dist*0.5,0.0,0.0)
+                g.foe.pos = v(dist*0.5,0.0,0.0)
+                g.hero.face(g.foe.pos)
+                g.foe.face(g.hero.pos)
+                g.training = true
+                g.idle_pose()
+                g.foe.power(kind,true)
+                let responded = false
+                let low = false
+                let replied = false
+                for _ in 0..87 {
+                    let hint = g.threat()
+                    let cmd = Command {}
+                    if !responded && !hint.is_empty() && hint!="GET READY" {
+                        cmd = Command { guard: hint=="K   DEFLECT", sweep: hint=="U   LOW REAP",
+                            slip: hint=="C   LOW SLIP", jump: hint=="I   JUMP" }
+                        assert cmd.action()
+                        low = cmd.jump
+                        responded = true
+                    }
+                    g.step(cmd)
+                    if g.hero.counter>0 || g.parries==1 || g.foe.down>0 || (low && g.hero.height()>0.85) { replied = true }
+                }
+                let success = responded && replied && g.hero.health==g.hero.maximum
+                let diagnostic = if success { 0u64 } else { (s+1)*100+(if close { 10u64 } else { 0u64 })+if kind==.Finisher { 2u64 } else { 1u64 } }
+                assert diagnostic==0
+            }
+        }
+    }
+}
+
+test "a fire wave travels down the original lane and the warning clears on a sidestep" {
+    let g = Match { style: FOX, route: CINDERS }.start(1)
+    g.training = true
+    g.foe.power(.Signature,true)
+    for _ in 0..42 { if g.foe.wave.radius>0.0 { break }; g.step(Command {}) }
+    let wave = g.foe.wave
+    assert wave.radius>0.0 && !g.threat().is_empty()
+    let side = v(-wave.axis.z,0.0,wave.axis.x)
+    for _ in 0..29 { g.step(Command { x: side.x, z: side.z }) }
+    assert g.foe.wave.radius==0.0 && g.threat().is_empty() && g.hero.health==100
+}
+
+test "the Fox uses the resolved hit distance when the defender runs into a pass" {
+    let g = Match { style: CINDERS, route: FOX }.start(1)
+    g.hero.pos = v(-0.74,0.0,0.0)
+    g.foe.pos = v(0.74,0.0,0.0)
+    g.training = true
+    g.hero.face(g.foe.pos)
+    g.foe.face(g.hero.pos)
+    g.idle_pose()
+    g.foe.power(.Signature,true)
+    for _ in 0..67 {
+        g.step(Command { x: 1.0 })
+        let d = g.hero.pos.sub(g.foe.pos)
+        assert d.len_sq()>=1.409*1.409
+    }
+    assert g.flipped && g.passage.age==0 && g.hero.health<100
+}

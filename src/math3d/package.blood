@@ -1,0 +1,5 @@
+Package {
+    name: "game2d.math3d"
+    version: "0.1.0"
+    deps: []
+}

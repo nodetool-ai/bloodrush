@@ -1,0 +1,157 @@
+namespace game2d.render3d
+
+/// Affine model transform. Store basis columns for composition and scaled axes.
+@derive(Eq, Show)
+pub struct Pose {
+    pub pos: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub x: game2d.math3d.Vec3 = game2d.math3d.Vec3 { x: 1.0 }
+    pub y: game2d.math3d.Vec3 = game2d.math3d.Vec3 { y: 1.0 }
+    pub z: game2d.math3d.Vec3 = game2d.math3d.Vec3 { z: 1.0 }
+}
+
+/// Local rotation in radians. Roll about Z, then pitch about X, then yaw about Y.
+pub fn Pose.at(pos: game2d.math3d.Vec3, yaw: f64, pitch: f64, roll: f64) -> Pose {
+    let a = std.f64.cos(yaw)
+    let b = std.f64.sin(yaw)
+    let c = std.f64.cos(pitch)
+    let d = std.f64.sin(pitch)
+    let e = std.f64.cos(roll)
+    let f = std.f64.sin(roll)
+    Pose {
+        pos
+        x: game2d.math3d.Vec3.new(a*e+b*d*f,c*f,-b*e+a*d*f)
+        y: game2d.math3d.Vec3.new(-a*f+b*d*e,c*e,b*f+a*d*e)
+        z: game2d.math3d.Vec3.new(b*c,-d,a*c)
+    }
+}
+
+pub fn Pose.scaled(p: Pose, size: game2d.math3d.Vec3) -> Pose {
+    Pose { pos: p.pos, x: p.x.scale(size.x), y: p.y.scale(size.y), z: p.z.scale(size.z) }
+}
+pub fn Pose.direction(p: Pose, v: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    p.x.scale(v.x).add(p.y.scale(v.y)).add(p.z.scale(v.z))
+}
+pub fn Pose.point(p: Pose, v: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    p.pos.add(p.direction(v))
+}
+pub fn Pose.child(p: Pose, local: Pose) -> Pose {
+    Pose { pos: p.point(local.pos), x: p.direction(local.x), y: p.direction(local.y), z: p.direction(local.z) }
+}
+
+@derive(Eq, Show)
+pub struct Instance {
+    pub mesh: Mesh
+    pub pose: Pose
+    /// Packed sRGB 0xRRGGBB.
+    pub color: u32
+    /// With ink3d folded cloth (layers 8 and 9, material 8), a value
+    /// from -1 to 0 supplies joint compression instead of light output.
+    pub emissive: f64 = 0.0
+    /// 0 plain, 1 meadow, 2 rock, 3 gold, 4 wood, 5 water,
+    /// 6 grass blades, 7 foliage, 8 cloth, 9 airborne particles.
+    /// Use 10 only for a solid unit cube with the rock material.
+    pub material: u32 = 0u32
+    /// Fade close foreground props with screen-door transparency. Zero disables it.
+    /// Only ink3d uses the negative range. Encode -(layer + 0.875 * wetness)
+    /// for outlined cloth or armor (1), skin (2), spray (3), a curved blade
+    /// (4), or a woven panel (5). Layer 6 uses wetness as brush strength.
+    /// Layer 7 adds a crest. Layers 8 and 9 are embroidered and plain
+    /// folded cloth, with +Y along the limb and +Z inside the joint.
+    /// Wetness is normalized from zero to one.
+    pub fade_near: f64 = 0.0
+}
+
+priv fn row(mut data: Vec<f32>, x: f64, y: f64, z: f64, w: f64) {
+    data.push(x.to_f32())
+    data.push(y.to_f32())
+    data.push(z.to_f32())
+    data.push(w.to_f32())
+}
+
+priv fn Instance.pack(i: Instance, mut data: Vec<f32>, hud: bool, opacity: f64) {
+    let p = i.pose.clone()
+    row(mut data,p.x.x,p.y.x,p.z.x,p.pos.x)
+    row(mut data,p.x.y,p.y.y,p.z.y,p.pos.y)
+    row(mut data,p.x.z,p.y.z,p.z.z,p.pos.z)
+    let c = i.color
+    row(mut data,((c >> 16u32) & 255u32).to_f64()/255.0,((c >> 8u32) & 255u32).to_f64()/255.0,
+        (c & 255u32).to_f64()/255.0,i.emissive)
+    row(mut data,i.mesh.first.to_f64(),i.mesh.count.to_f64(),if hud { 1.0 } else if i.material == 0u32 { 0.0 } else { 1.0+i.material.to_f64() },opacity)
+}
+
+/// Static objects can be batched once and copied into each frame. Group adjacent
+/// mesh references so the backend draws a single instanced call for each group.
+pub struct Scene {
+    pub objects: Vec<Instance> = []
+}
+
+pub fn Scene.batch(mut scene: Scene) -> Vec<f32> {
+    scene.objects.sort_by { a,b => a.mesh.first.cmp(b.mesh.first) }
+    let data = Vec.with_capacity<f32>(scene.objects.len()*20)
+    for i in scene.objects { i.pack(mut data,false,i.fade_near) }
+    data
+}
+
+/// Overlay coordinates are fractions of the viewport, origin at the top left.
+/// Append overlays after batching geometry so their painter order is preserved.
+pub fn Instance.overlay(i: Instance, mut data: Vec<f32>, opacity: f64) {
+    i.pack(mut data,true,opacity)
+}
+
+@derive(Eq, Show)
+pub struct Camera {
+    pub eye: game2d.math3d.Vec3
+    pub target: game2d.math3d.Vec3
+    pub fov_y: f64 = 0.9
+    pub near: f64 = 0.08
+    pub far: f64 = 220.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Sun {
+    /// World direction from the surface to the light.
+    pub direction: game2d.math3d.Vec3 = game2d.math3d.Vec3 { x: -0.55, y: 0.8, z: -0.23 }
+    pub center: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub radius: f64 = 24.0
+    pub fog: f64 = 0.016
+}
+
+/// Two column-major matrices, followed by eye/time, sun/fog and view direction/lens.
+pub fn Camera.uniforms(c: Camera, aspect: f64, light: Sun, time: f64) -> Vec<f32> {
+    let up = game2d.math3d.Vec3 { y: 1.0 }
+    let view = game2d.math3d.Mat4.look_at(c.eye,c.target,up)
+    let proj = game2d.math3d.Mat4.perspective(c.fov_y,aspect,c.near,c.far)
+    let dir = light.direction.normalized()
+    let r = light.radius
+    let sun_eye = light.center.add(dir.scale(r*2.0))
+    let sun_view = game2d.math3d.Mat4.look_at(sun_eye,light.center,up)
+    let ortho = game2d.math3d.Mat4.orthographic(-r,r,-r,r,0.01,r*4.0)
+    let data = Vec.with_capacity<f32>(44)
+    proj.mul(view).append(mut data)
+    ortho.mul(sun_view).append(mut data)
+    row(mut data,c.eye.x,c.eye.y,c.eye.z,time)
+    row(mut data,dir.x,dir.y,dir.z,light.fog)
+    row(mut data,-view.x.z,-view.y.z,-view.z.z,std.f64.tan(c.fov_y*0.5))
+    data
+}
+
+/// Optional local light appended after Camera.uniforms. A zero direction
+/// gives an omnidirectional point light. Angles are outer cone cosines.
+@derive(Eq, Show)
+pub struct Light {
+    pub position: game2d.math3d.Vec3
+    pub radius: f64
+    pub color: game2d.math3d.Vec3
+    pub intensity: f64 = 1.0
+    pub direction: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub cone: f64 = 0.7
+}
+
+pub fn Light.append(l: Light, mut data: Vec<f32>) -> bool {
+    if data.len() < 44 || data.len() >= 140 || (data.len()-44)%12 != 0 || l.radius <= 0.0 { return false }
+    let d = l.direction.normalized()
+    row(mut data,l.position.x,l.position.y,l.position.z,l.radius)
+    row(mut data,l.color.x,l.color.y,l.color.z,l.intensity)
+    row(mut data,d.x,d.y,d.z,l.cone)
+    true
+}

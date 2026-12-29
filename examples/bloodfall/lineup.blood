@@ -1,0 +1,64 @@
+namespace game2d.bloodfall
+
+// This display model owns a separate world. Browsing fighters cannot
+// consume a buffered strike, a recharge, or an active opponent's windup.
+struct Lineup {
+    stage: Duel
+    choice: Match = Match {}
+    shown: bool = false
+    direct: bool = false
+    last: Command = Command {}
+    repeat: u64 = 0
+}
+
+fn Lineup.open(mut m: Lineup, selection: Match) {
+    m.choice = selection
+    m.stage = m.choice.start(1)
+    m.last = Command {}
+    m.repeat = 0
+    m.direct = false
+    m.shown = true
+}
+
+fn Lineup.choose(mut m: Lineup, input: Command) {
+    if input.x==0.0 && input.z==0.0 { m.repeat = 0 }
+    else if m.repeat>0 && input.x==m.last.x && input.z==m.last.z {
+        m.repeat = dec(m.repeat)
+    } else {
+        let c = m.choice
+        if input.z!=0.0 {
+            c.style = (c.style+if input.z<0.0 { FIGHTERS-1 } else { 1u64 })%FIGHTERS
+            if c.style==c.route { c.route = m.choice.style }
+        } else {
+            let count = GAUNTLET+1
+            let step = if input.x<0.0 { count-1 } else { 1u64 }
+            c.route = (c.route+step)%count
+            if c.style==c.route { c.route = (c.route+step)%count }
+        }
+        m.choice = c
+        m.repeat = if input.x==m.last.x && input.z==m.last.z { 7u64 } else { 20u64 }
+        if c.style!=m.stage.hero.style {
+            let frame = m.stage.frame
+            m.stage = c.start(1)
+            m.stage.frame = frame
+        } else {
+            m.stage.route = c.route
+            m.stage.foe.style = c.rival(1)
+        }
+    }
+    m.last = input
+}
+
+fn Lineup.pose(mut m: Lineup) {
+    let time = m.stage.frame.to_f64()/60.0
+    let hero = m.stage.hero
+    let yaw = 2.71+0.173*sin(0.61*time)
+    let pos = v(0.0,0.0,-0.65)
+    hero.pos = pos
+    hero.yaw = yaw
+    m.stage.hero = move hero
+    m.stage.foe.pos = pos.add(v(-sin(yaw)*4.0,0.0,-cos(yaw)*4.0))
+    m.stage.tick = m.stage.tick+1
+    m.stage.frame = m.stage.frame+1
+    m.stage.idle_pose()
+}

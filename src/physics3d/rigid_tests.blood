@@ -1,0 +1,197 @@
+namespace game2d.physics3d
+
+priv fn ground_patch() -> Vec<Triangle> {
+    let a = v(-10.0,0.0,-10.0)
+    let b = v(-10.0,0.0,10.0)
+    let c = v(10.0,0.0,10.0)
+    let d = v(10.0,0.0,-10.0)
+    [Triangle { a,b,c },Triangle { a,b:c,c:d }]
+}
+
+test "rigid closest point covers triangle face, edges, vertex and degenerate meshes" {
+    let a = v(0.0,0.0,0.0)
+    let b = v(2.0,0.0,0.0)
+    let c = v(0.0,2.0,0.0)
+    let t = Triangle { a,b,c }
+    assert t.closest(v(0.5,0.5,3.0)) == v(0.5,0.5,0.0)
+    assert t.closest(v(2.0,2.0,-1.0)) == v(1.0,1.0,0.0)
+    assert t.closest(v(-1.0,-2.0,0.0)) == a
+    let edge = Triangle { a,b,c:a }
+    assert edge.closest(v(1.0,2.0,3.0)) == v(1.0,0.0,0.0)
+    let point = Triangle { a,b:a,c:a }
+    assert point.closest(c) == a
+}
+
+test "rigid off-center impulse spins a solid sphere about world z" {
+    let origin = v(0.0,0.0,0.0)
+    let a = RigidBody { center: origin, radius: 1.0, inverse_mass: 0.5 }
+    a.impulse(v(0.0,2.0,0.0),v(1.0,0.0,0.0))
+    assert a.velocity.y == 1.0 && a.spin == v(0.0,0.0,2.5)
+    let w = RigidWorld { gravity: origin, bodies: [move a] }
+    for _ in 0..60 { w.step() }
+    let dir = w.bodies[0].rotation.rotate(v(1.0,0.0,0.0))
+    assert dir.sub(v(std.f64.cos(2.5),std.f64.sin(2.5),0.0)).len_sq() < 1e-20
+    assert std.f64.abs(w.bodies[0].center.y-1.0) < 1e-12
+}
+
+test "rigid elastic spheres exchange velocity with one contact per tick" {
+    let w = RigidWorld {
+        gravity: v(0.0,0.0,0.0)
+        bodies: [
+            RigidBody { center: v(-0.5,0.0,0.0), radius: 0.5, velocity: v(4.0,0.0,0.0), bounce: 1.0 }
+            RigidBody { center: v(0.5,0.0,0.0), radius: 0.5, bounce: 1.0 }
+        ]
+    }
+    w.step()
+    assert w.contacts.len() == 1
+    assert !w.contacts[0].mesh && w.contacts[0].normal.x == -1.0
+    assert w.contacts[0].impulse == 4.0
+    assert w.bodies[0].velocity.x == 0.0 && w.bodies[1].velocity.x == 4.0
+    w.step()
+    assert w.contacts.is_empty()
+}
+
+test "rigid impact on mesh generates rolling friction across a seam" {
+    let w = RigidWorld {
+        triangles: ground_patch()
+        bodies: [RigidBody { center: v(-1.0,0.5,0.0), radius: 0.5, velocity: v(2.0,0.0,0.0), bounce: 0.0 }]
+    }
+    for _ in 0..90 { w.step() }
+    let a = w.bodies[0].clone()
+    assert a.center.x > 0.0 && std.f64.abs(a.center.y-0.5) < 1e-9
+    assert a.spin.z < 0.0 && std.f64.abs(a.velocity.x+0.5*a.spin.z) < 1e-9
+    assert w.contacts.len() == 1 && w.contacts[0].mesh && w.contacts[0].normal.y == 1.0
+    assert std.f64.abs(w.contacts[0].impulse-9.81/60.0) < 1e-9
+}
+
+test "rigid two-sided slope contact reflects along the face normal" {
+    let t = Triangle { a:v(-4.0,-4.0,-4.0), b:v(4.0,4.0,-4.0), c:v(0.0,0.0,4.0) }
+    for sign in [-1.0f64,1.0f64] {
+        let n = v(-sign,sign,0.0).normalized()
+        let w = RigidWorld {
+            gravity: v(0.0,0.0,0.0)
+            triangles: [t.clone()]
+            bodies: [RigidBody { center: n.scale(0.5), radius: 0.5, velocity: n.scale(-3.0), bounce: 1.0 }]
+        }
+        w.step()
+        assert w.contacts[0].normal.sub(n).len_sq() < 1e-18
+        assert w.bodies[0].velocity.sub(n.scale(3.0)).len_sq() < 1e-18
+    }
+}
+
+test "rigid anchored pendulum maintains length and replays after serialization" {
+    let anchor = v(0.0,2.0,0.0)
+    let w = RigidWorld {
+        bodies: [
+            RigidBody { center: anchor, radius: 0.1, inverse_mass: 0.0 }
+            RigidBody { center: v(1.0,2.0,0.0), radius: 0.25 }
+        ]
+        joints: [DistanceJoint { a: 0, b: 1, length: 1.0 },DistanceJoint { a: 0, b: 99, length: 0.0 }]
+    }
+    for _ in 0..20 { w.step() }
+    assert w.bodies[1].center.y < 1.95
+    let saved = std.json.encode(w)
+    let replay = std.json.decode<RigidWorld>(saved)?
+    for _ in 0..180 {
+        w.step()
+        replay.step()
+        assert w.bodies[0].center == anchor
+        assert std.f64.abs(w.bodies[1].center.sub(anchor).len_sq()-1.0) < 1e-10
+    }
+    assert replay == w
+}
+
+test "rigid box principal inertia follows rotation" {
+    let q = Rotation { xyz: v(0.0,0.0,std.f64.sqrt(0.5)), w: std.f64.sqrt(0.5) }
+    let b = RigidBody { center: v(0.0,0.0,0.0), half: v(2.0,1.0,1.0), rotation: q }
+    b.impulse(v(0.0,0.0,1.0),v(1.0,0.0,0.0))
+    assert b.spin.sub(v(0.0,-1.5,0.0)).len_sq() < 1e-18
+}
+
+test "rigid slender rotated boxes separate despite overlapping bounding spheres" {
+    let q = Rotation { xyz: v(0.0,std.f64.sin(0.4),0.0), w: std.f64.cos(0.4) }
+    let n = q.rotate(v(0.0,0.0,1.0))
+    let origin = v(0.0,0.0,0.0)
+    let h = v(2.0,0.5,0.2)
+    let w = RigidWorld {
+        gravity: origin
+        bodies: [
+            RigidBody { center: origin, half: h, rotation: q, bounce: 1.0 }
+            RigidBody { center: n.scale(0.45), half: h, rotation: q, bounce: 1.0 }
+        ]
+    }
+    w.step()
+    assert w.contacts.is_empty()
+    w.bodies[0].velocity = n.scale(4.0)
+    w.step()
+    assert w.contacts.len() == 1
+    assert w.contacts[0].normal.add(n).len_sq() < 1e-18
+    assert w.bodies[1].velocity.sub(n.scale(4.0)).len_sq() < 1e-18
+    assert w.bodies[0].spin.len_sq() < 1e-18
+}
+
+test "rigid ball on a box corner imparts spin in either insertion order" {
+    let origin = v(0.0,0.0,0.0)
+    let ball = RigidBody { center: v(-0.74,0.4,0.0), radius: 0.25, velocity: v(3.0,0.0,0.0), friction: 0.0 }
+    let box = RigidBody { center: origin, half: v(0.5,0.5,0.5) }
+    let a = RigidWorld { gravity: origin, bodies: [ball.clone(),box.clone()] }
+    let b = RigidWorld { gravity: origin, bodies: [move box,move ball] }
+    a.step()
+    b.step()
+    assert a.bodies[1].spin.z < -1.0
+    assert a.bodies[1] == b.bodies[0] && a.bodies[0] == b.bodies[1]
+    assert std.f64.abs(a.bodies[0].velocity.x+a.bodies[1].velocity.x-3.0) < 1e-10
+}
+
+test "rigid sphere embedded inside a rotated box escapes via nearest face" {
+    let q = Rotation { xyz: v(0.0,0.0,std.f64.sin(0.3)), w: std.f64.cos(0.3) }
+    let n = q.rotate(v(0.0,1.0,0.0))
+    let w = RigidWorld {
+        gravity: v(0.0,0.0,0.0)
+        bodies: [
+            RigidBody { center: n.scale(0.1), radius: 0.3 }
+            RigidBody { center: v(0.0,0.0,0.0), half: v(2.0,0.25,1.0), rotation: q, inverse_mass: 0.0 }
+        ]
+    }
+    w.step()
+    assert w.bodies[0].center.sub(n.scale(0.55)).len_sq() < 1e-18
+}
+
+test "rigid oriented crate falls onto a two-triangle seam and stays level" {
+    let q = Rotation { xyz: v(0.0,std.f64.sin(0.31),0.0), w: std.f64.cos(0.31) }
+    let w = RigidWorld {
+        triangles: ground_patch()
+        bodies: [RigidBody { center: v(0.0,2.0,0.0), half: v(0.5,0.3,0.4), rotation: q, bounce: 0.0 }]
+    }
+    for _ in 0..180 { w.step() }
+    assert std.f64.abs(w.bodies[0].center.y-0.3) < 1e-9
+    assert w.bodies[0].spin.len_sq() < 1e-12
+    assert w.contacts.len() == 2 && w.contacts[0].mesh
+}
+
+test "rigid inclined box corner striking flat mesh generates torque" {
+    let q = Rotation { xyz: v(0.0,0.0,std.f64.sin(0.16)), w: std.f64.cos(0.16) }
+    let w = RigidWorld {
+        triangles: ground_patch()
+        bodies: [RigidBody {
+            center: v(2.0,0.45,0.0), half: v(0.5,0.3,0.4), rotation: q
+            velocity: v(0.0,-3.0,0.0), friction: 0.0
+        }]
+    }
+    w.step()
+    assert w.contacts.len() > 0 && w.contacts[0].mesh
+    assert w.bodies[0].spin.z < 0.0
+}
+
+test "rigid crate straddling a diagonal lands level in both triangle orders" {
+    let patch = ground_patch()
+    let w = RigidWorld {
+        triangles: patch.clone()
+        bodies: [RigidBody { center: v(0.25,1.0,0.0), half: v(0.5,0.3,0.4), bounce: 0.0 }]
+    }
+    let reversed = w.clone()
+    reversed.triangles = [patch[1].clone(),patch[0].clone()]
+    for _ in 0..60 { w.step(); reversed.step() }
+    assert w.bodies[0].spin.len_sq() < 1e-12
+    assert w.bodies[0] == reversed.bodies[0]
+}

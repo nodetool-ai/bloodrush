@@ -1,0 +1,428 @@
+namespace game2d.bloodfall
+
+struct Options {
+    studio: StudioOptions = StudioOptions {}
+    record: str = ""
+    matchup: Match = Match {}
+    roster: bool = false
+    direct: bool = false
+    ticks: u64 = 0
+    capture: str = ""
+    portrait: str = ""
+    lesson: u64 = NO_LESSON
+    wav: str = ""
+    headless: bool = false
+    showcase: bool = false
+    mute: bool = false
+}
+
+fn options() -> Option<Options> needs { std.sys.Env } {
+    let a = std.os.args()
+    let o = Options {}
+    let route = false
+    let i: u64 = 0
+    while i < a.len() {
+        let arg = a[i]
+        i = i+1
+        if arg == "--headless" { o.headless = true }
+        else if arg=="--editor" { o.studio.editor = true }
+        else if arg=="--square" { o.studio.square = true }
+        else if arg=="--clean" { o.studio.clean = true }
+        else if arg=="--comments" { o.studio.comments = true }
+        else if arg=="--record" && i<a.len() { o.record = a[i].clone(); i = i+1 }
+        else if arg=="--replay" && i<a.len() {
+            if a[i].is_empty() { return .None }
+            o.studio.editor = true; o.studio.replay = a[i].clone(); i = i+1
+        }
+        else if arg=="--take" && i<a.len() { o.studio.editor = true; o.studio.take = a[i].clone(); i = i+1 }
+        else if arg=="--camera" && i<a.len() { o.studio.camera = a[i].clone(); i = i+1 }
+        else if arg=="--actions" && i<a.len() { o.studio.actions = a[i].clone(); i = i+1 }
+        else if arg=="--note" && i<a.len() { o.studio.note = a[i].clone(); i = i+1 }
+        else if arg=="--frame" && i<a.len() {
+            o.studio.frame = try { std.num.parse_u64(a[i])? } catch { _ => { return .None } }
+            if o.studio.frame==0 { return .None }
+            i = i+1
+        }
+        else if arg == "--showcase" { o.showcase = true }
+        else if arg == "--roster" { o.roster = true }
+        else if arg == "--fighter" && i<a.len() {
+            if o.direct { return .None }
+            o.matchup.style = fighter_id(a[i])
+            if o.matchup.style==FIGHTERS { return .None }
+            o.direct = true
+            i = i+1
+        }
+        else if arg=="--gauntlet" || arg=="--shrine" || arg=="--versus" {
+            if route { return .None }
+            route = true
+            if arg=="--versus" {
+                if i>=a.len() { return .None }
+                o.matchup.route = fighter_id(a[i])
+                if o.matchup.route==FIGHTERS { return .None }
+                i = i+1
+            } else if arg=="--gauntlet" { o.matchup.route = GAUNTLET }
+        }
+        else if arg == "--mute" { o.mute = true }
+        else if arg == "--capture" && i < a.len() { o.capture = a[i].clone(); i = i+1 }
+        else if arg == "--lesson" && i < a.len() {
+            o.lesson = lesson_id(a[i])
+            if o.lesson==NO_LESSON { return .None }
+            i = i+1
+        }
+        else if arg == "--portrait" && i < a.len() {
+            if a[i] != "hero" && a[i] != "foe" { return .None }
+            o.portrait = a[i].clone()
+            i = i+1
+        }
+        else if arg == "--wav" && i < a.len() { o.wav = a[i].clone(); i = i+1 }
+        else if arg == "--ticks" && i < a.len() {
+            o.ticks = try { std.num.parse_u64(a[i])? } catch {
+                std.Malformed => { return .None }
+                std.Overflow => { return .None }
+            }
+            i = i+1
+        } else { return .None }
+    }
+    if o.matchup.style==o.matchup.route { return .None }
+    if o.roster && (o.showcase || o.lesson!=NO_LESSON || !o.portrait.is_empty()) { return .None }
+    if route && o.lesson!=NO_LESSON { return .None }
+    if !route && (o.direct || o.roster) { o.matchup.route = GAUNTLET }
+    o.direct = o.direct || route
+    if !o.portrait.is_empty() && o.capture.is_empty() { return .None }
+    if o.lesson!=NO_LESSON && (o.showcase || !o.portrait.is_empty()) { return .None }
+    if !o.studio.valid(o) { return .None }
+    for path in [o.record.clone(),o.studio.replay.clone(),o.studio.actions.clone()] {
+        if !path.is_empty() && (path==o.capture || path==o.wav || path=="-") { return .None }
+    }
+    if (o.headless && !o.capture.is_empty()) || o.ticks > (if o.studio.editor { REPLAY_LIMIT } else { 10000u64 }) ||
+        (o.capture == "-" && o.ticks == 0 && !o.studio.editor) || (!o.wav.is_empty() && (o.mute || o.wav == o.capture || (!o.headless && o.capture.is_empty()))) { return .None }
+    .Some(move o)
+}
+
+fn axis(keys: u32, negative: u32, positive: u32) -> f64 {
+    let pos = if keys & positive != 0u32 { 1.0 } else { 0.0 }
+    pos - (if keys & negative != 0u32 { 1.0 } else { 0.0 })
+}
+
+fn controls(keys: u32) -> Command {
+    Command {
+        x: axis(keys,4u32 | 64u32,8u32 | 128u32)
+        z: axis(keys,16384u32,16u32 | 256u32)
+        cut: keys & (1073741824u32 | 512u32) != 0u32
+        guard: keys & (2147483648u32 | 32768u32) != 0u32
+        heavy: keys & (4194304u32 | 65536u32) != 0u32
+        thrust: keys & 8388608u32 != 0u32
+        slip: keys & 16777216u32 != 0u32
+        sweep: keys & 33554432u32 != 0u32
+        jump: keys & 67108864u32 != 0u32
+        kick: keys & 134217728u32 != 0u32
+        grab: keys & 268435456u32 != 0u32
+        skill: keys & SKILL_KEY != 0u32
+        roll: keys & 32u32 != 0u32
+    }
+}
+
+priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel, portrait: str, display: Display) -> bool needs { game2d.metal.Metal } {
+    let time = g.frame.to_f64()/60.0
+    let center = g.hero.pos.add(g.foe.pos).scale(0.5)
+    let square_view = display.square || display.review.square_preview!=0
+    let shot = if display.review.frame>0 { display.review.compose(g,square_view) } else { g.shot() }
+    let camera = shot.camera
+    if display.roster {
+        let st = g.hero.style
+        let lift = if st==CINDERS { 0.221 } else if st==ASH { 0.151 } else if st==HERON { 0.194 } else { 0.0 }
+        let x = if st==WOLF || st==FOX { -0.84 } else if st==VIPER { -0.304 } else { -0.622 }
+        camera.target = v(x,1.411+lift,-0.65)
+        camera.eye = v(x,1.305+lift,1.738)
+        camera.fov_y = 0.696
+        shot.roll = 0.0
+        center = g.hero.pos
+    } else if !portrait.is_empty() {
+        let subject = if portrait=="hero" { g.hero } else { g.foe }
+        let pose = subject.form(g.tick.to_f64()/60.0,g.end)
+        let focus = pose.chest.point(v(0.0,0.707,0.0))
+        camera.target = focus
+        // Keep the Heron's vertical guard outside the eyes. Frame each
+        // profile from the open side of its stance at a consistent distance.
+        let side = if subject.style==MONK { -1.019 } else if subject.style==2 { -0.91 } else if subject.style==1 { -1.08 } else { 1.18 }
+        camera.eye = focus.add(pose.hips.direction(v(side,-0.095,-std.f64.sqrt(5.74-side*side))))
+        camera.fov_y = 0.687
+        shot.roll = 0.0
+    }
+    if display.square && display.framed {
+        // Preserve the vertical action inside the square transport bars.
+        camera.fov_y = 2.0*std.f64.atan2(std.f64.tan(camera.fov_y*0.5)*1.32,1.0)
+    }
+    let sun = game2d.render3d.Sun { center, radius: 16.0, direction: v(-0.15,0.43,-0.87) }
+    let aspect = if square_view { 1.0 } else { 16.0/9.0 }
+    let uniforms = camera.uniforms(aspect,sun,time)
+    // Roll the projection, leaving the two shadow projections untouched.
+    for i in 0u64..4u64 {
+        let x = uniforms[i*4].to_f64()
+        let y = uniforms[i*4+1].to_f64()
+        uniforms[i*4] = (x*cos(shot.roll)-y*sin(shot.roll)/aspect).to_f32()
+        uniforms[i*4+1] = (y*cos(shot.roll)+x*sin(shot.roll)*aspect).to_f32()
+    }
+    for x in [-3.25f64,3.25] {
+        let light = game2d.render3d.Light { position: v(x,1.14,-4.3), radius: 6.0, color: v(1.0,0.24,0.037), intensity: 22.0+sin(time*8.0) }
+        let _ = light.append(mut uniforms)
+    }
+    let lane = game2d.render3d.Pose.at(center,g.orbit,0.0,0.0)
+    let key = game2d.render3d.Light { position: lane.point(v(-0.3,3.35,2.4)), radius: 8.0, color: v(0.97,0.85,0.74), intensity: 14.0 }
+    let _ = key.append(mut uniforms)
+    if display.roster {
+        let rim = game2d.render3d.Light { position: v(1.37,2.24,-1.89), radius: 4.7, color: v(0.512,0.784,1.0), intensity: 22.0 }
+        let _ = rim.append(mut uniforms)
+    }
+    if g.freeze > 0 {
+        // A reprieve on a clean evasion has no contact or wound.
+        let hue = v(0.126,0.63,1.0)
+        if g.hero.counter==0 && !g.bursts.is_empty() {
+            let last = g.bursts[g.bursts.len()-1]
+            hue = if last.art.powered() && !last.sparks { power_light(if last.player { g.hero.style } else { g.foe.style }) }
+                else if last.sparks || last.art.blunt() { v(1.0,0.51,0.16) } else { v(1.0,0.014,0.004) }
+        }
+        let burst = game2d.render3d.Light {
+            position: g.source.add(lane.direction(v(0.0,0.2,0.42))), radius: 3.2
+            color: hue
+            intensity: 1.65*g.freeze.to_f64()
+        }
+        let _ = burst.append(mut uniforms)
+    }
+    for i in 0u64..2u64 {
+        let blade = if i == 0 { g.hero } else { g.foe }
+        if blade.wave.radius>0.0 {
+            let projectile = game2d.render3d.Light { position: blade.wave.center(blade.art==.Bell), radius: 4.1,
+                color: power_light(blade.style), intensity: 14.0 }
+            let _ = projectile.append(mut uniforms)
+        } else if (blade.swing>4 && !blade.art.blunt()) || blade.dash>0 || (blade.art.powered() && blade.windup>0) {
+            let shine = game2d.render3d.Light {
+                position: mix3(blade.motion.last_grip,blade.motion.tip,0.448).add(lane.z.scale(0.34)), radius: 3.8
+                color: if blade.art.powered() { power_light(blade.style) } else if blade.art==.Moon { v(1.0,0.039,0.095) }
+                    else if i == 0 { v(0.065,0.58,1.0) } else { v(1.0,0.074,0.012) }
+                intensity: if blade.windup>0 { 4.5 } else { 9.0 }
+            }
+            let _ = shine.append(mut uniforms)
+        }
+    }
+    let data = world.clone()
+    let p = Painter { s: s.clone(), review: display.review.frame>0 }
+    if portrait!="foe" { p.swordsman(g.hero,true,g) }
+    if !display.roster && portrait!="hero" { p.swordsman(g.foe,false,g) }
+    p.weather(time,center)
+    if p.review && (!g.bursts.is_empty() || !g.spills.is_empty()) {
+        p.eye = camera.eye
+        for i in 0..2 {
+            let actor = if i==0 { g.hero } else { g.foe }
+            let chest = actor.form(g.tick.to_f64()/60.0,g.end).chest
+            p.anchors.push(chest.point(v(0.0,0.89,-0.09)).sub(p.eye))
+            p.anchors.push(chest.point(v(0.0,0.39,-0.04)).sub(p.eye))
+        }
+    }
+    p.screening = p.review
+    for spill in g.spills { p.spill(spill,g.tick) }
+    for burst in g.bursts {
+        p.screening = p.review && !burst.sparks
+        p.burst(burst,g.frame,camera.eye)
+        p.screening = false
+        p.shock(burst,g.freeze,g.frame,camera.eye)
+        p.power_impact(burst,g,camera.eye)
+    }
+    data.append_copy(p.scene.batch())
+    if portrait.is_empty() && display.review.frame==0 { hud(mut data,s.square,g,display) }
+    // Spend the near shadow map on the performers. The far map still covers
+    // the courtyard. Whole half-unit steps keep the texels from crawling.
+    let reach = 1.75+0.5*std.f64.sqrt(g.hero.pos.sub(g.foe.pos).len_sq())+0.5*std.f64.max(g.hero.height(),g.foe.height())
+    let radius = std.f64.min(9.0,0.5*std.f64.floor(2.0*reach+1.0))
+    let subject = center.add(v(0.0,1.05+0.25*(g.hero.height()+g.foe.height()),0.0))
+    if display.roster || !portrait.is_empty() {
+        radius = 1.75
+        subject = if portrait=="foe" { g.foe.pos } else { g.hero.pos }
+        subject.y = subject.y+1.05
+    }
+    let focus: Vec<f32> = [subject.x.to_f32(),subject.y.to_f32(),subject.z.to_f32(),radius.to_f32()]
+    game2d.metal.Metal.lacquer3d(b.vertices,data,uniforms,focus) == 0
+}
+
+fn run(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, Studio } {
+    let offline = o.headless || !o.capture.is_empty()
+    let stream = o.capture == "-"
+    let pilot = o.showcase || offline
+    let ready = !pilot
+    let paused = false
+    let guide = o.lesson!=NO_LESSON
+    let limit = if o.headless && o.ticks==0 { 10000u64 } else { o.ticks }
+    let g = o.matchup.start(1)
+    let lineup = Lineup { stage: Duel.new() }
+    if o.roster || (!o.direct && !pilot && !guide) {
+        let start = o.matchup
+        if !o.direct { start.route = GAUNTLET }
+        lineup.open(start)
+    }
+    let sound = Sound.new()
+    let dojo = Dojo { stage: o.matchup.start(1) }
+    let tutor = Sound.new()
+    let audible = (!offline || !o.wav.is_empty()) && !o.mute && !o.studio.editor
+    let muted = false
+    let record: Vec<f32> = []
+    if audible { sound.prepare() }
+    if o.lesson==MOVE_LIST { dojo.card.selected = SKILL_LESSON }
+    if o.lesson<NO_LESSON {
+        dojo.card.selected = o.lesson
+        dojo.reset(true)
+        if audible { tutor.prepare() }
+    }
+    let b = game2d.render3d.MeshBank {}
+    let s = Shapes.build(mut b)
+    let world: Vec<f32> = []
+    if !o.headless {
+        world = courtyard(s)
+        let w = if o.studio.square { 1080u64 } else { 1600u64 }
+        let h = if o.studio.square { 1080u64 } else { 900u64 }
+        if game2d.metal.Metal.open3d(w,h,o.capture) != 0 { return 1u8 }
+        game2d.metal.Metal.title("BLOODFALL    /    The Hollow Shrine")
+    }
+    defer game2d.metal.Metal.close()
+    if !offline { Studio.install() }
+    if o.studio.editor {
+        let status = review(o,o.studio,false,b,s,world)
+        return if status<0 { 1u8 } else { 0u8 }
+    }
+    let book = Recorder {tape: Tape.new(g.matchup())}
+    let buffer = InputBuffer {}
+    let n: u64 = 0
+    while true {
+        let keys = if offline { 0u32 } else { game2d.metal.Metal.poll_combat() }
+        if keys & 1u32 != 0u32 { break }
+        let request = if offline { 0u32 } else { Studio.request() }
+        if request!=0u32 && !guide {
+            let state = book.open(request,!lineup.shown,o.mute || muted,b,s,world)
+            if state==1 { break }
+            if state<0 { Studio.alert("Could not open that replay. Check the file and recording folder.") }
+            if !ready && !g.finished() { paused = true }
+            continue
+        }
+        let input = controls(keys).in_view(g.orbit)
+        if keys & 4096u32 != 0u32 { muted = !muted }
+        let entered = false
+        let lesson_audio = false
+        let browsing = lineup.shown && !guide
+        let before = lineup.choice
+        if guide {
+            if keys & 2097152u32!=0u32 {
+                if dojo.card.active && !lineup.direct { dojo.card.active = false }
+                else { guide = false; dojo.card.active = false; lineup.direct = false }
+                entered = true
+            } else { lesson_audio = dojo.update(keys) }
+        } else if lineup.shown {
+            if keys & ROSTER_KEY!=0u32 {
+                lineup.shown = false
+                entered = true
+            } else if keys & ENTER!=0u32 {
+                g = lineup.choice.start(1)
+                book = Recorder {tape: Tape.new(g.matchup())}
+                lineup.shown = false
+                entered = true
+                buffer = InputBuffer {}
+                ready = true
+                pilot = false
+                paused = false
+                if audible { sound.reset() }
+            } else {
+                lineup.choose(controls(keys))
+                if keys & 2097152u32!=0u32 || input.skill || input.heavy {
+                    guide = true
+                    dojo.stage.hero.style = lineup.choice.style
+                    dojo.card.selected = if input.heavy { FOCUS_LESSON } else { SKILL_LESSON }
+                    lineup.direct = input.skill || input.heavy
+                    if lineup.direct { dojo.reset(true); lesson_audio = true }
+                }
+            }
+        } else if keys & ROSTER_KEY!=0u32 {
+            lineup.open(g.matchup())
+        } else if keys & 2097152u32!=0u32 {
+            dojo.stage.hero.style = g.hero.style
+            guide = true
+        } else if keys & 2u32!=0u32 {
+            g = g.matchup().start(1)
+            book = Recorder {tape: Tape.new(g.matchup())}
+            if audible { sound.reset() }
+            buffer = InputBuffer {}
+            paused = false
+            ready = true
+            pilot = false
+        } else if keys & 2048u32!=0u32 && !ready && !g.finished() { paused = !paused }
+        if keys & 8192u32!=0u32 && !ready && !g.finished() { paused = true }
+        let portrait = lineup.shown && !guide
+        // Share the practice mixer with the gallery. Never advance or
+        // leak sounds from a paused fight underneath the selection screen.
+        if audible && (lesson_audio || (portrait && (!browsing || tutor.ids.is_empty()))) {
+            if tutor.ids.is_empty() { tutor.prepare() } else { tutor.reset() }
+        }
+        let held = paused || guide || lineup.shown || entered
+        if lineup.shown && (!guide || lineup.stage.hero.feet.is_empty()) { lineup.pose() }
+        if held && g.frame==0 && g.hero.feet.is_empty() { g.idle_pose() }
+        if !held && (input.action() || input.x != 0.0 || input.z != 0.0) { ready = false; pilot = false }
+        if ready || pilot || g.end>0 { buffer.ticks = 0 }
+        else if !held { input = buffer.read(g,input) }
+        if !held && (!offline || n < limit) {
+            let cmd = if pilot { g.pilot() } else { input }
+            if g.frame==0 { book.tape.primed = !g.hero.feet.is_empty() }
+            g.play_input(cmd,ready)
+            if !offline || !o.record.is_empty() {
+                book.tape.append(g,cmd,ready)
+                if !ready { book.engaged = true }
+            }
+        }
+        if audible {
+            if portrait { tutor.selection(lineup,before) }
+            let pcm = if dojo.card.active { tutor.render(dojo.stage,dojo.card.paused) }
+                else if portrait { tutor.render(lineup.stage,false) } else { sound.render(g,held) }
+            if !o.wav.is_empty() { record.append_copy(pcm) }
+            else if !muted { game2d.metal.Metal.audio(pcm) }
+        }
+        n = n+1
+        if !o.headless && (!offline || stream || n >= limit) {
+            let screen = Display { paused, ready, guide, card: dojo.card, reel: offline,
+                roster: lineup.shown && !dojo.card.active, preview: lineup.direct }
+            let stage = if dojo.card.active { dojo.stage } else if lineup.shown { lineup.stage } else { g }
+            if !present(b,s,world,stage,o.portrait,screen) { return 1u8 }
+        }
+        if (offline || limit>0) && n>=limit { break }
+        if o.headless && o.ticks==0 {
+            if o.roster || o.lesson==MOVE_LIST || (g.finished() && g.end>=90) { break }
+            if dojo.card.active && (dojo.stage.frame>=208 || (dojo.card.success && dojo.stage.frame>=dojo.last+64)) { break }
+        }
+    }
+    if !o.record.is_empty() && !save_tape(book.tape,o.record) { return 1u8 }
+    if !o.wav.is_empty() && !write_wave(mut record,o.wav) { return 1u8 }
+    if offline {
+        if o.roster || o.lesson==MOVE_LIST { return 0u8 }
+        if dojo.card.active {
+            let item = drill(dojo.stage.hero.style,dojo.card.selected)
+            std.sys.Stdio.eprintln("Bloodfall lesson=${item.code()} frames=${n} landed=${dojo.card.success} health=${dojo.stage.hero.health} foe=${dojo.stage.foe.health} fighter=${fighter(item.style).name} title=${item.name}")
+            if o.headless && o.ticks==0 && !dojo.card.success { return 1u8 }
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("Bloodfall frames=${g.frame} round=${g.round} health=${g.hero.health} foe=${g.foe.health} deflects=${g.parries} hits=${g.hits} fighter=${fighter(g.hero.style).code} opponent=${fighter(g.foe.style).code}")
+        if o.headless && o.ticks == 0 && (!g.finished() || g.hero.health == 0) { return 1u8 }
+    }
+    0u8
+}
+
+fn Duel.idle_pose(mut g: Duel) {
+    g.hero.track(g.hero.pos,g.foe.pos,g.tick,0)
+    g.foe.track(g.foe.pos,g.hero.pos,g.tick,0)
+    g.frame_duel()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, game2d.metal.Metal, Studio } {
+        let .Some(o) = options() else {
+            std.sys.Stdio.eprintln("bloodfall [--fighter ronin|ash|heron|cinders|wolf|monk|viper|fox] [--gauntlet | --shrine | --versus FIGHTER] [--roster | --showcase | --lesson LIST|KEYS] [--headless | --capture PNG [--portrait hero|foe]] [--ticks N] [--wav PATH] [--mute] [--record FILE]")
+            std.sys.Stdio.eprintln("bloodfall [--editor | --take wheel|steel|fox|frost|vault | --replay FILE] [--frame N | --note ID] [--camera NAME] [--comments] [--capture PNG|- [--clean] [--square] [--actions FILE --ticks N]]")
+            return 1u8
+        }
+        run(o)
+    }
+}

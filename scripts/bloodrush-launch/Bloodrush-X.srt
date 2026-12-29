@@ -1,0 +1,33 @@
+1
+00:00:00,060 --> 00:00:03,180
+Bloodrush is a game engine
+for AI coding agents.
+
+2
+00:00:03,410 --> 00:00:05,270
+I ask Codex for ice powers.
+
+3
+00:00:05,530 --> 00:00:08,340
+It writes in Blood,
+the same language as the engine.
+
+4
+00:00:08,610 --> 00:00:10,480
+Then I ask for a replay editor.
+
+5
+00:00:11,160 --> 00:00:12,980
+Rewind. Switch angles.
+
+6
+00:00:13,900 --> 00:00:14,600
+Same hit.
+
+7
+00:00:14,940 --> 00:00:16,480
+And… more blood.
+
+8
+00:00:17,890 --> 00:00:19,910
+Bloodrush. Prompt it. Play it.

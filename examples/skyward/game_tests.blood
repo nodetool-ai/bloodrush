@@ -1,0 +1,103 @@
+namespace game2d.skyward
+
+test "skyward pilot collects every crystal and replay reaches the same gate" {
+    let a = Game.new()
+    let b = Game.new()
+    let jumps: u64 = 0
+    for _ in 0u64..650u64 {
+        let input = a.pilot()
+        if input.jump { jumps = jumps + 1 }
+        a.step(input)
+        b.step(input)
+        if a.won { break }
+    }
+    assert a.won && a.tick == 476
+    assert a.score == 5 && a.falls == 0
+    assert jumps == 6
+    assert a == b
+    a.step(Input { x: 1.0, jump: true })
+    assert a == b
+    a.step(Input { restart: true })
+    assert a == Game.new()
+}
+
+test "skyward holding jump never double jumps but presses just before landing are buffered" {
+    let g = Game.new()
+    let held = Input { jump: true }
+    g.step(held)
+    assert !g.player.grounded && g.player.velocity.y > 0.0
+    for _ in 0u64..65u64 { g.step(held) }
+    assert g.player.grounded
+    g.step(Input {})
+    g.step(held)
+    for _ in 0u64..44u64 { g.step(Input {}) }
+    assert !g.player.grounded && g.player.velocity.y < 0.0
+    for _ in 0u64..8u64 { g.step(held) }
+    assert !g.player.grounded && g.player.velocity.y > 0.0
+}
+
+test "skyward ledge jumps work briefly and cannot be chained midair" {
+    let g = Game.new()
+    for _ in 0u64..60u64 {
+        g.step(Input { x: -1.0 })
+        if !g.player.grounded { break }
+    }
+    assert !g.player.grounded
+    let late = g.clone()
+    g.step(Input { jump: true })
+    assert g.player.velocity.y > 0.0
+    g.step(Input {})
+    let before = g.player.velocity.y
+    g.step(Input { jump: true })
+    assert g.player.velocity.y < before
+    for _ in 0u64..8u64 { late.step(Input {}) }
+    late.step(Input { jump: true })
+    assert late.player.velocity.y < 0.0
+}
+
+test "skyward falling returns to the last crystal and keeps its score" {
+    let g = Game.new()
+    for _ in 0u64..120u64 {
+        let input = g.pilot()
+        g.step(input)
+        if g.score == 1 { break }
+    }
+    assert g.score == 1
+    for _ in 0u64..120u64 {
+        g.step(Input { x: 1.0 })
+        if g.falls > 0 { break }
+    }
+    assert g.falls == 1 && g.player.grounded
+    assert g.player.feet == g.checkpoint && g.player.velocity == game2d.math3d.Vec3.zero()
+    g.step(Input {})
+    assert g.player.grounded && g.score == 1 && g.collected[0]
+}
+
+test "skyward closed gate points back to a missed crystal" {
+    let g = Game.new()
+    g.player.feet = g.gate
+    g.step(Input {})
+    assert !g.won && g.goal() == g.crystals[0]
+    for _ in 0u64..1200u64 {
+        let input = g.pilot()
+        g.step(input)
+        if g.won { break }
+    }
+    assert g.won && g.falls == 0
+}
+
+test "skyward tutorial and end screens produce finite overlay geometry" {
+    let square = game2d.render3d.Mesh { first: 0, count: 6 }
+    let g = Game.new()
+    for mode in 0..3 {
+        let data: Vec<f32> = []
+        g.won = mode == 2
+        g.tick = if g.won { 3720u64 } else { 0u64 }
+        hud(mut data,square,g,mode == 1,mode == 0)
+        assert data.len() > 0 && data.len() % 20 == 0
+        for f in data { assert std.f32.is_finite(f) }
+        for i in 0u64..(data.len()/20) {
+            assert data[i*20+18] == 1.0f32
+        }
+    }
+}

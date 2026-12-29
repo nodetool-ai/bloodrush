@@ -1,0 +1,74 @@
+namespace game2d.bloodfall
+
+// Sample a twisted, pleated garment on a cylinder. Each row specifies its
+// height, radius and fold depth. Duplicate the seam for continuous UVs.
+fn drape(a: f64, y: f64, radius: f64, depth: f64, folds: f64) -> game2d.math3d.Vec3 {
+    let wave = a*folds+1.6*y+0.38*sin(4.0*a-3.0*y)
+    let r = radius+depth*(cos(wave)-0.25*cos(2.0*wave)+0.29*sin(3.0*a))
+    v(r*cos(a),y+depth*0.49*sin(a*5.0+2.0*y),r*sin(a))
+}
+
+fn seam(mut b: game2d.render3d.MeshBank, point: game2d.math3d.Vec3, normal: game2d.math3d.Vec3, u: f64, t: f64) {
+    b.vertices.push(point.x.to_f32())
+    b.vertices.push(point.y.to_f32())
+    b.vertices.push(point.z.to_f32())
+    b.vertices.push(u.to_f32())
+    b.vertices.push(normal.x.to_f32())
+    b.vertices.push(normal.y.to_f32())
+    b.vertices.push(normal.z.to_f32())
+    b.vertices.push(t.to_f32())
+}
+
+fn garment(mut b: game2d.render3d.MeshBank, folds: f64, ys: [f64], radii: [f64], depths: [f64]) -> game2d.render3d.Mesh {
+    let first = b.start()
+    let sides = 80u64
+    for i in 0u64..sides {
+        for j in 1u64..ys.len() {
+            for corner in [0u64,1u64,3u64,0u64,3u64,2u64] {
+                let u = (i+corner/2).to_f64()/sides.to_f64()
+                let a = TAU*u
+                let k = j-1+corner%2
+                let lo = dec(k)
+                let hi = std.num.min(k+1,ys.len()-1)
+                let p = drape(a,ys[k],radii[k],depths[k],folds)
+                let across = drape(a+0.002,ys[k],radii[k],depths[k],folds).sub(drape(a-0.002,ys[k],radii[k],depths[k],folds))
+                let up = drape(a,ys[hi],radii[hi],depths[hi],folds).sub(drape(a,ys[lo],radii[lo],depths[lo],folds))
+                let normal = up.cross(across).normalized()
+                seam(mut b,p,normal,u,ys[k]+0.5)
+            }
+        }
+    }
+    b.finish(first)
+}
+
+// A bowed shoulder lame with turned-under ends, a bevel and a raised lip.
+// Local +X faces out. Rotate the opposite shoulder by half a turn.
+fn lame(mut b: game2d.render3d.MeshBank) -> game2d.render3d.Mesh {
+    let heights = [-0.5f64,-0.5,-0.42,-0.29,-0.23,0.1,0.42,0.5,0.5]
+    let widths = [0.83f64,1.04,1.08,1.08,1.02,0.997,0.94,0.91,0.78]
+    let grid: Vec<game2d.math3d.Vec3> = []
+    for j in 0u64..heights.len() {
+        for i in 0..37 {
+            let a = -1.32+2.64*i.to_f64()/36.0
+            grid.push(v(widths[j]*cos(a),heights[j]-0.23*cos(a),widths[j]*sin(a)))
+        }
+    }
+    let plain: Vec<f64> = []
+    weld(mut b,grid,37,false,true,0.72,plain)
+}
+
+// Build the ribs directly into the straw silhouette.
+fn kasa(mut b: game2d.render3d.MeshBank) -> game2d.render3d.Mesh {
+    let height = [-0.045f64,-0.065,-0.052,-0.038,0.014,0.117,0.18,0.184]
+    let radius = [0.0f64,0.5,0.525,0.515,0.391,0.217,0.073,0.0]
+    let grid: Vec<game2d.math3d.Vec3> = []
+    for j in 0u64..height.len() {
+        for i in 0..192 {
+            let a = TAU*i.to_f64()/192.0
+            let r = radius[j]
+            grid.push(v(r*cos(a),height[j]+r*(0.012*cos(48.0*a)+0.018*cos(3.0*a)),r*sin(a)))
+        }
+    }
+    let plain: Vec<f64> = []
+    weld(mut b,grid,192,true,false,0.57,plain)
+}

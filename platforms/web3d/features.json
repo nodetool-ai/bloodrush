@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "game": "Skyward",
+  "engine": "Bloodrush",
+  "target": "WebAssembly",
+  "requires": ["WebGL 2", "Web Audio for sound", "HTTP or HTTPS"],
+  "goal": "Collect five crystals across seven islands and reach the gate. Crystals set checkpoints.",
+  "features": ["60 Hz simulation", "rigid props", "instanced meshes", "directional shadows", "fog", "day cycle", "camera-relative movement", "stereo spatial audio", "automatic playthrough", "automatic pause on focus loss"],
+  "controls": [
+    {"action":"move","keys":["W","A","S","D","ArrowUp","ArrowLeft","ArrowDown","ArrowRight"],"touch":"#stick","gesture":"Drag from center in eight directions. Release to stop."},
+    {"action":"jump","keys":["Space"],"touch":"#jump","gesture":"Tap while moving or standing."},
+    {"action":"orbit left","keys":["Q"],"touch":"[aria-label='Orbit left']","gesture":"Hold"},
+    {"action":"orbit right","keys":["E"],"touch":"[aria-label='Orbit right']","gesture":"Hold"},
+    {"action":"watch run","button":"#watch","effect":"Restart with autopilot. Move or jump to take over."},
+    {"action":"restart","keys":["R"],"button":"#reset"},
+    {"action":"pause or resume","keys":["P"],"button":"#pause"},
+    {"action":"toggle sound","keys":["M"],"button":"#mute","effect":"Sound is enabled by default. Playback requires user interaction."}
+  ],
+  "layout": "Touch overlay for coarse pointers or devices without hover. Keyboard hints otherwise. Landscape recommended.",
+  "state": {"selector":"canvas[data-tick]","attributes":{"data-tick":"simulation tick","data-score":"crystals collected","data-won":"1 when complete, otherwise 0"}},
+  "nativeOnly": ["Metal effects", "ray tracing", "course editor", "external WAV stems"]
+}

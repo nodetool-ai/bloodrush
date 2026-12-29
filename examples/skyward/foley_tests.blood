@@ -1,0 +1,46 @@
+namespace game2d.skyward
+
+test "foley has finite headroom, signal energy and clean clip boundaries" {
+    for name in ["waterfall","wind","foliage","hum","step","jump","land","fall","crystal","bell","crate","ball","unlock","win","wing","bird"] {
+        let looping = name == "waterfall" || name == "wind" || name == "foliage" || name == "hum"
+        let samples = foley(name,0)
+        assert samples.len() > 0
+        let peak: f64 = 0.0
+        let power: f64 = 0.0
+        let mean: f64 = 0.0
+        let delta: f64 = 0.0
+        let prev = samples[0].to_f64()
+        for sample in samples {
+            assert std.f32.is_finite(sample)
+            let x = sample.to_f64()
+            let d = x-prev
+            delta = delta+d*d
+            mean = mean+x
+            prev = x
+            power = power+x*x
+            peak = std.f64.max(peak,std.f64.abs(x))
+        }
+        let n = samples.len().to_f64()
+        let rms = std.f64.sqrt(power/n)
+        let seam = std.f64.abs(samples[0].to_f64()-prev)
+        let motion = std.f64.sqrt(delta/n)
+        assert peak > 0.81 && peak < 0.83
+        assert rms > 0.045 && rms < 0.4
+        assert std.f64.abs(mean/n) < 0.002
+        if looping {
+            // The wrap is no sharper than an ordinary short noise transient.
+            assert seam < 4.0*motion && motion > 0.005
+            assert samples.len() >= 3*48000
+        } else {
+            assert samples[0] == 0.0f32 && prev == 0.0
+        }
+    }
+}
+
+test "foley variants vary reproducibly with no dependency on game state" {
+    let a = foley("step",0)
+    let b = foley("step",1)
+    assert a != b && a == foley("step",0)
+    assert b == foley("step",1)
+    assert foley("unknown",0).is_empty()
+}

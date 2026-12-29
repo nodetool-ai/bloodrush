@@ -1,0 +1,43 @@
+namespace game2d.render3d
+
+test "OBJ convex quad uses relative indices and generates flat normals" {
+    let bank = MeshBank {}
+    let cube = bank.cube()
+    let mesh = bank.obj("# plane\r\no Plane\r\nv\t0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvn 0 0 -1\nusemtl Blue\nf -4/1/1 -3/1/1 -2/-1/-1 -1/-1/-1 # quad")?
+    assert mesh.first == cube.count && mesh.count == 6
+    let start = mesh.first * 8
+    for i in 0u64..6 {
+        let n = start + i * 8 + 4
+        assert bank.vertices[n] == 0.0f32 && bank.vertices[n+1] == 0.0f32 && bank.vertices[n+2] == 1.0f32
+    }
+    assert bank.vertices[start + 3*8] == 0.0f32 && bank.vertices[start + 3*8 + 1] == 0.0f32
+    assert bank.vertices[start + 5*8] == 0.0f32 && bank.vertices[start + 5*8 + 1] == 1.0f32
+}
+
+test "OBJ accepts position, texture and normal index forms" {
+    let bank = MeshBank {}
+    let mesh = bank.obj("\nv 0 0 0\nv 1e0 0 0\nv 0 1 0\nvt 0 1\nvn 0 0 1\n\nf 1 2 3\nf 1/1 2/1 3/1\nf 1//1 2//1 3//1\n")?
+    assert mesh.first == 0 && mesh.count == 9
+}
+
+test "OBJ error leaves an existing bank unchanged even after a valid face" {
+    let bank = MeshBank {}
+    let _ = bank.cube()
+    let initial = bank.vertices.clone()
+    for bad in ["v 0 0", "v nan 0 0", "v 1e100 0 0", "f 1 2", "f 0 2 3", "f -4 2 3", "f 1 2 4",
+                "f 1 2/ 3", "f 1 2//1 3", "f 1/1 2 3", "f 1 2 2", "f 1 2 -9223372036854775808"] {
+        let source = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n$bad"
+        let line = try { let _ = bank.obj(source)?; 0u64 } catch { ObjError { line, .. } => line }
+        assert line == 5 && bank.vertices == initial
+    }
+}
+
+test "OBJ rejects empty meshes, concave polygons and excessive line lengths" {
+    let bank = MeshBank {}
+    let concave = "v 0 0 0\nv 2 0 0\nv 1 1 0\nv 2 2 0\nv 0 2 0\nf 1 2 3 4 5"
+    let star = "v 0 3 0\nv 2 -3 0\nv -3 1 0\nv 3 1 0\nv -2 -3 0\nf 1 2 3 4 5"
+    for source in ["# no mesh", concave, star, "x".repeat(16385)] {
+        let failed = try { let _ = bank.obj(source)?; false } catch { ObjError { .. } => true }
+        assert failed && bank.start() == 0
+    }
+}

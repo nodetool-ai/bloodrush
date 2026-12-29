@@ -1,0 +1,286 @@
+namespace game2d.bloodfall
+
+// The tape starts at Match.start(1). Frame 1 is the result of the first
+// input, including a possible ready pose. Store the command that actually
+// crossed the combat boundary after input buffering and camera rotation.
+// This covers a player taking over from the showcase pilot mid-round.
+const REPLAY_LIMIT: u64 = 36000
+const READY_POSE: u32 = 2u32
+
+@derive(Copy, std.Json)
+struct RecordedInput {
+    keys: u32
+    x: f64
+    z: f64
+    check: u32
+    combat: u32 = 0u32
+}
+
+@derive(std.Json)
+struct Tape {
+    version: u64 = 2
+    style: u64
+    route: u64
+    primed: bool = false
+    frames: Vec<RecordedInput> = []
+}
+
+fn Tape.new(m: Match) -> Tape { Tape { style: m.style, route: m.route } }
+
+fn Command.keys(c: Command) -> u32 {
+    let mask = 0u32
+    if c.roll { mask = mask|32u32 }
+    if c.cut { mask = mask|1073741824u32 }
+    if c.guard { mask = mask|2147483648u32 }
+    if c.heavy { mask = mask|4194304u32 }
+    if c.thrust { mask = mask|8388608u32 }
+    if c.slip { mask = mask|16777216u32 }
+    if c.sweep { mask = mask|33554432u32 }
+    if c.jump { mask = mask|67108864u32 }
+    if c.kick { mask = mask|134217728u32 }
+    if c.grab { mask = mask|268435456u32 }
+    if c.skill { mask = mask|SKILL_KEY }
+    mask
+}
+
+fn RecordedInput.command(r: RecordedInput) -> Command {
+    let input = controls(r.keys)
+    input.x = r.x
+    input.z = r.z
+    input
+}
+
+// A lightweight drift check for the motion, contacts and game state on
+// every tick. Use exact world coordinates, independent of the viewing rig.
+@overflow(wrap)
+priv fn fold_word(h: u32, x: u64) -> u32 {
+    let a = (x & 4294967295u64).to_u32()
+    ((h ^ a)*16777619u32 ^ (x>>32).to_u32())*16777619u32
+}
+
+priv fn fold_float(h: u32, x: f64) -> u32 {
+    fold_word(h,if x==0.0 { 0u64 } else { std.f64.to_bits(x) })
+}
+
+priv fn fold_vec(h: u32, p: game2d.math3d.Vec3) -> u32 {
+    fold_float(fold_float(fold_float(h,p.x),p.y),p.z)
+}
+
+priv fn fold_text(h: u32, text: str) -> u32 {
+    let bytes: [u8] = text
+    let value = fold_word(h,bytes.len())
+    for b in bytes { value = fold_word(value,b.to_u64()) }
+    value
+}
+
+// Compare the outcome of two performances even when their poses differ.
+// In particular, keep the command window, launch and stagger clocks here.
+// The full checksum below still verifies the actual poses on a tape.
+fn Duel.combat_check(g: Duel) -> u32 {
+    let h = 2166136261u32
+    for value in [g.frame,g.tick,g.round,g.route,g.freeze,g.end,g.cooldown,g.wait,g.attacks,
+        g.parries,g.hits,g.focus,g.combo,g.chain,g.wheel.age,g.passage.age] {
+        h = fold_word(h,value)
+    }
+    for i in 0..2 {
+        let b = if i==0 { g.hero } else { g.foe }
+        for value in [b.style,b.health,b.maximum,b.windup,b.swing,b.recovery,b.stun,b.guard,b.dash,
+            b.wounds,b.cuts,b.charge,b.stage,b.volley,b.link,b.hop,b.air,b.down,b.deflect,b.recharge,
+            b.beat,b.echo,b.frost,b.stagger,b.slip,b.counter] {
+            h = fold_word(h,value)
+        }
+        for flag in [b.heavy,b.reverse,b.vault,b.rush,b.motion.bound,b.motion.deflected] {
+            h = fold_word(h,if flag { 1u64 } else { 0u64 })
+        }
+        h = fold_text(h,"${b.art}")
+        h = fold_float(fold_float(h,b.yaw),b.fall)
+        for p in [b.pos,b.velocity,b.dodge,b.recoil,b.drift_step,b.wave.origin,b.wave.axis] { h = fold_vec(h,p) }
+        h = fold_float(h,b.wave.radius)
+    }
+    h
+}
+
+fn Duel.checksum(g: Duel) -> u32 {
+    let h = 2166136261u32
+    for value in [g.frame,g.tick,g.round,g.freeze,g.end,g.cooldown,g.wait,g.attacks,
+        g.parries,g.hits,g.focus,g.combo,g.chain,g.wheel.age,g.passage.age,g.bursts.len(),g.spills.len()] {
+        h = fold_word(h,value)
+    }
+    h = fold_float(h,g.orbit)
+    h = fold_vec(h,g.source)
+    h = fold_text(h,g.cue)
+    h = fold_text(h,g.message)
+    for i in 0..2 {
+        let b = if i==0 { g.hero } else { g.foe }
+        for value in [b.style,b.health,b.windup,b.swing,b.recovery,b.stun,b.guard,b.dash,b.wounds,
+            b.cuts,b.stage,b.hop,b.air,b.down,b.deflect,b.recharge,b.beat,b.frost,b.trail.len()] {
+            h = fold_word(h,value)
+        }
+        h = fold_text(h,"${b.art}")
+        h = fold_float(h,b.yaw)
+        h = fold_vec(h,b.pos)
+        h = fold_vec(h,b.velocity)
+        h = fold_vec(h,b.motion.tip)
+        h = fold_vec(h,b.motion.last_grip)
+        h = fold_vec(h,b.motion.crown)
+        for foot in b.feet { h = fold_vec(h,foot.ankle) }
+    }
+    for burst in g.bursts {
+        h = fold_word(h,burst.seed.to_u64())
+        h = fold_word(h,burst.age)
+        h = fold_vec(h,burst.origin)
+    }
+    h
+}
+
+fn Duel.play_input(mut g: Duel, cmd: Command, ready: bool) {
+    if ready {
+        g.frame = g.frame+1
+        g.tick = g.tick+1
+        g.idle_pose()
+    } else { g.step(cmd) }
+}
+
+fn Tape.append(mut t: Tape, g: Duel, cmd: Command, ready: bool) {
+    if t.frames.len()>=REPLAY_LIMIT || (g.finished() && g.end>180) { return }
+    let input = if ready { Command {} } else { cmd.primary() }
+    t.frames.push(RecordedInput { keys: if ready { READY_POSE } else { input.keys() },
+        x: input.x, z: input.z, check: g.checksum(), combat: g.combat_check() })
+}
+
+fn Tape.start(t: Tape) -> Duel {
+    let g = Match {style: t.style,route: t.route}.start(1)
+    // The v1 checks include joints. Replay those kinetics exactly, including
+    // the initial ready stance, so older notes and camera edits stay valid.
+    g.hero.motion.legacy = t.version==1
+    g.foe.motion.legacy = t.version==1
+    if t.primed { g.idle_pose() }
+    g
+}
+
+fn Tape.valid(t: Tape) -> bool {
+    if (t.version!=1 && t.version!=2) || t.style>=FIGHTERS || t.route>GAUNTLET || t.style==t.route ||
+        t.frames.is_empty() || t.frames.len()>REPLAY_LIMIT { return false }
+    for r in t.frames {
+        if !(std.f64.abs(r.x)<=32.0 && std.f64.abs(r.z)<=32.0) { return false }
+        if r.keys==READY_POSE {
+            if r.x!=0.0 || r.z!=0.0 { return false }
+        } else if r.command().primary().keys()!=r.keys { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+struct Moment {
+    frame: u64
+    name: str
+    kind: str
+}
+
+struct Playback {
+    stage: Duel
+    checkpoints: Vec<Duel> = []
+    moments: Vec<Moment> = []
+    identity: u32 = 0u32
+}
+
+// Only the index building pass reads the whole tape. Sequential playback
+// advances a single tick. A backward seek restores at most 59 ticks back.
+const CHECKPOINT: u64 = 60
+
+priv fn RecordedInput.matches(r: RecordedInput, g: Duel) -> bool {
+    g.checksum()==r.check && (g.hero.motion.legacy || g.combat_check()==r.combat)
+}
+
+fn Playback.index(t: Tape) -> Option<Playback> {
+    if !t.valid() { return .None }
+    let p = Playback { stage: t.start() }
+    let g = t.start()
+    let h = fold_word(fold_word(2166136261u32,t.style),t.route)
+    let engaged = false
+    for r in t.frames {
+        if g.frame%CHECKPOINT==0 { p.checkpoints.push(g.clone()) }
+        let hp = g.hero.health
+        let enemy = g.foe.health
+        let deflect = g.parries
+        let bound = g.foe.motion.bound
+        let round = g.round
+        let idle = r.keys==READY_POSE
+        if idle && engaged { return .None }
+        if !idle { engaged = true }
+        g.play_input(r.command(),idle)
+        if !r.matches(g) { return .None }
+        h = fold_word(fold_float(fold_float(fold_word(h,r.keys.to_u64()),r.x),r.z),r.check.to_u64())
+        let kind = if round!=g.round { "Round" } else if g.parries>deflect { "Parry" }
+            else if hp>g.hero.health || enemy>g.foe.health { if g.hero.health==0 || g.foe.health==0 { "KO" } else { "Hit" } }
+            else if !bound && g.foe.motion.bound { "Grab" } else if g.cue=="crash" { "Landing" } else { "" }
+        if !kind.is_empty() {
+            let name = if kind=="Round" { fighter(g.foe.style).name } else if kind=="Parry" { "DEFLECT" }
+                else if kind=="Landing" { "LANDING" } else if g.message.is_empty() { "CONTACT" } else { g.message.clone() }
+            p.moments.push(Moment { frame: g.frame, name: move name, kind: kind.clone() })
+        }
+    }
+    p.identity = h
+    .Some(move p)
+}
+
+fn Playback.seek(mut p: Playback, t: Tape, frame: u64) -> bool {
+    if frame==0 || frame>t.frames.len() { return false }
+    let base = ((frame-1)/CHECKPOINT)*CHECKPOINT
+    if p.stage.frame>frame || p.stage.frame<base {
+        p.stage = p.checkpoints[base/CHECKPOINT].clone()
+    }
+    while p.stage.frame<frame {
+        let r = t.frames[p.stage.frame]
+        p.stage.play_input(r.command(),r.keys==READY_POSE)
+    }
+    t.frames[frame-1].matches(p.stage)
+}
+
+// Short, reproducible takes from the same controls as the playable duel.
+// Nothing about the opponents or the impact frames is scripted.
+fn sample_tape(take: str) -> Tape {
+    let m = if take=="steel" { Match {style: WOLF, route: VIPER} }
+        else if take=="frost" { Match {style: WOLF, route: RONIN} }
+        else if take=="fox" { Match {style: FOX, route: CINDERS} }
+        else if take=="vault" { Match {style: CINDERS, route: RONIN} }
+        else { Match {style: VIPER, route: RONIN} }
+    let t = Tape.new(m)
+    let g = m.start(1)
+    let q = InputBuffer {}
+    let hold = if take=="fox" { 20u64 } else if take=="vault" { 14u64 } else { 18u64 }
+    for f in 0u64..180u64 {
+        let k = 0u32
+        if take=="fox" {
+            if f==20 { k = 128u32 }
+            if f==62 { k = 2147483648u32 }
+            if f==69 { k = 4194304u32 }
+        } else if take=="steel" || take=="vault" {
+            if f==hold { k = 160u32 }
+            if f==hold+5 { k = 1073741824u32 }
+            if take=="steel" {
+                if f==34 { k = 1073741824u32 }
+                if f==47 { k = 4194304u32 }
+                if f==113 { k = 2147483648u32 }
+            } else {
+                if f==77 { k = 67108864u32 }
+                if f==86 { k = 4194304u32 }
+                if f==117 { k = 1073741824u32 }
+            }
+        } else {
+            if f>=18 && f<27 { k = 128u32 }
+            if f==27 { k = SKILL_KEY }
+            if take=="frost" {
+                if f==70 { k = 1073741824u32 }
+                if f==82 { k = 33554432u32 }
+            } else {
+                if f==65 { k = 268435456u32 }
+                if f==82 { k = 4194304u32 }
+            }
+        }
+        let cmd = q.read(g,controls(k).in_view(g.orbit))
+        g.play_input(cmd,f<hold)
+        t.append(g,cmd,f<hold)
+    }
+    move t
+}

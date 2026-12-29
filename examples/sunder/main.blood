@@ -55,7 +55,7 @@ fn game(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio, game2d.metal.Metal 
     let initial = s.snapshot()?
     if !offline || !o.audio.is_empty() { soundtrack(mut s,root)? }
     if !o.headless {
-        if game2d.metal.Metal.open(1600,900,"$root/sunder.metal",o.capture) != 0 { return 1u8 }
+        if game2d.metal.Metal.open(1600,900,"$root/sunder.wgsl",o.capture) != 0 { return 1u8 }
         if !textures(root) { game2d.metal.Metal.close(); return 1u8 }
         game2d.metal.Metal.title("SUNDER    /    The Last Sky Serpent")
     }

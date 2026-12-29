@@ -1,0 +1,87 @@
+namespace game2d.bloodfall
+
+// The empty hand takes the near lapel. Keep the katana outside both
+// bodies, rock onto the back leg and drive through the front heel.
+fn Blade.bind_key(b: Blade, rest: Key) -> Key {
+    let wind = Key { shift: v(-0.109,-0.16,0.07), pelvis: 0.145,
+        torso: v(0.331,0.338,0.146), hands: v(0.433,-0.096,-0.293),
+        steel: v(1.49,0.584,0.78), loosen: 1.0, reach: v(-0.134,0.057,-0.402) }
+    let take = Key { shift: v(-0.041,-0.139,-0.159), pelvis: -0.348,
+        torso: v(-0.662,0.404,0.093), hands: v(0.585,-0.15,-0.14),
+        steel: v(2.093,0.431,1.467), loosen: 1.0, reach: v(0.116,0.065,-0.503) }
+    let tug = Key { shift: v(0.056,-0.223,-0.132), pelvis: -0.284,
+        torso: v(-0.423,0.269,-0.102), hands: v(0.552,-0.176,-0.19),
+        steel: v(1.803,0.214,1.009), loosen: 1.0, reach: v(0.119,0.106,-0.492) }
+    let push = Key { shift: v(-0.055,-0.112,-0.189), pelvis: -0.377,
+        torso: v(-0.751,0.414,0.083), hands: v(0.49,-0.281,0.084),
+        steel: v(1.472,0.293,1.236), loosen: 1.0, reach: v(0.036,-0.043,-0.721) }
+    if b.windup>0 { return b.motion.from.blend(wind,ease(1.0-b.windup.to_f64()/b.charge.to_f64())) }
+    let t = if b.swing>0 { 12.0-b.swing.to_f64() } else { 31.0-b.recovery.to_f64() }
+    let key = wind.blend(take,ease((t+4.0)/4.0))
+    key = key.blend(tug,ease(t/6.0))
+    key = key.blend(push,ease((t-6.0)/4.0))
+    key.blend(rest,ease((t-12.0)/14.0))
+}
+
+fn Blade.caught_key(b: Blade) -> Key {
+    let age = b.motion.reaction.to_f64()-1.0
+    let brace = Key { shift: v(-0.039,-0.213,-0.079), pelvis: 0.147,
+        torso: v(0.382,0.242,0.148), hands: v(0.409,-0.14,-0.225),
+        steel: v(1.27,0.348,0.516), loosen: 0.951, reach: v(-0.247,0.062,-0.429) }
+    let pull = b.motion.from.blend(brace,ease(age/6.0))
+    // As the lapel turns, carry a low left guard up past the other
+    // fighter's shoulder before opening the arms for balance.
+    let cross = ease((-b.motion.from.steel.x-0.09)/0.532)*ease(age/2.0)*ease((6.0-age)/3.0)
+    pull.steel.y = pull.steel.y+std.f64.max(0.0,1.378-pull.steel.y)*cross
+    let yield = ease((age-6.0)/4.0)
+    pull.shift.z = pull.shift.z+0.138*yield
+    pull.torso.y = pull.torso.y-0.322*yield
+    pull
+}
+
+// No damage until release. An airborne opponent, a sidestep or a whiff
+// never creates the paired poses or opens the follow-up window.
+fn Duel.catch_armor(mut g: Duel) {
+    g.hero.recoil = uniform(0.0)
+    g.foe.recoil = uniform(0.0)
+    g.foe.react(1.0,0.79,false)
+    g.foe.interrupt(20)
+    g.foe.motion.bound = true
+    g.cue = "armor"
+    g.flash = 11
+    g.message = "BIND"
+}
+
+fn Form.lapel(f: Form) -> game2d.math3d.Vec3 {
+    f.chest.point(v(0.154,0.456,-0.223*f.build))
+}
+
+// Sample the final torso including stance compression. The free hand
+// follows that surface during the pull, including on the release frame.
+fn Duel.hold_armor(mut g: Duel) {
+    let held = g.foe.motion.bound
+    let release = g.hero.swing==2 && g.hero.link>0
+    let approach = g.hero.swing>12 && g.hero.motion.range<1.88 && g.foe.hop+g.foe.air+g.foe.dash==0
+    if !held && !release && !approach { return }
+    let time = g.tick.to_f64()/60.0
+    let target = g.foe.form(time,0).lapel()
+    let grasp = if approach { ease((16.0-g.hero.swing.to_f64())/4.0) } else { 1.0 }
+    g.hero.grasp(target,time,grasp)
+    if held { g.source = target }
+}
+
+fn Blade.grasp(mut b: Blade, target: game2d.math3d.Vec3, time: f64, grasp: f64) {
+    let local = uniform(0.0)
+    for pass in 0..3 {
+        let actor = b.form(time,0)
+        let arm = target.sub(actor.socket(-1.0))
+        local = v(arm.dot(actor.hips.x),arm.y,arm.dot(actor.hips.z))
+        if grasp<1.0 || local.len_sq()<0.808*0.808 || pass==2 { break }
+        // An opponent coiling for a heavy strike leans farther away.
+        // Let the trunk follow the reach instead of stretching the arm.
+        let step = std.f64.min(std.f64.sqrt(local.len_sq())-0.797,0.074)
+        b.motion.key.shift = b.motion.key.shift.add(local.normalized().scale(step))
+    }
+    if local.len_sq()>0.81*0.81 { local = local.normalized().scale(0.81) }
+    b.motion.key.reach = mix3(b.motion.key.reach,local,grasp)
+}

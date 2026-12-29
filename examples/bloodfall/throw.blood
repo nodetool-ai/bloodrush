@@ -1,0 +1,258 @@
+namespace game2d.bloodfall
+
+// The two bodies share a clock and a horizontal reference frame during
+// the throw. Keep the original attack line through the exchange of sides.
+const TOSS: u64 = 36
+struct Wheel {
+    age: u64 = 0
+    start: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    axis: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    dist: f64 = 0.0
+    yaw: f64 = 0.0
+}
+
+fn Duel.begin_wheel(mut g: Duel) {
+    let line = g.foe.pos.sub(g.hero.pos)
+    g.wheel = Wheel { start: g.hero.pos, axis: line.normalized(), dist: std.f64.sqrt(line.len_sq()),
+        yaw: std.f64.atan2(-line.x,-line.z) }
+    g.hero.art = .Throw
+    g.hero.motion.from = g.hero.motion.key.clone()
+    g.foe.motion.from = g.foe.motion.key.clone()
+    g.hero.swing = 0
+    g.hero.recovery = TOSS
+    g.foe.motion.reaction = 0
+    g.foe.stun = TOSS
+    g.cue = "step"
+    g.source = g.hero.pos
+    g.message = "WHEEL THROW"
+    g.flash = TOSS
+}
+
+fn Duel.turn_wheel(mut g: Duel) {
+    g.wheel.age = g.wheel.age+1
+    let w = g.wheel
+    let t = w.age.to_f64()
+    let along = w.axis
+    let side = v(-along.z,0.0,along.x)
+    let step = ease(t/10.0)
+    let turn = ease((t-1.0)/16.0)
+    let load = ease((t-2.0)/10.0)
+    let pass = ease((t-9.0)/27.0)
+    let drop = ease((t-20.0)/16.0)
+    g.hero.motion.wheel = w.age
+    g.foe.motion.tumbling = true
+    g.foe.motion.wheel = w.age
+    g.hero.yaw = w.yaw-3.14159265*turn
+    g.foe.yaw = w.yaw+3.14159265*(1.0-ease((t-15.0)/16.0))
+    g.hero.pos = w.start.add(along.scale(0.364*step)).sub(side.scale(0.143*step))
+    let opening = ease((t-1.0)/4.0)*ease((14.0-t)/6.0)
+    let throw = w.dist+(1.094-w.dist)*load-2.728*pass+0.268*opening
+    g.foe.pos = w.start.add(along.scale(throw)).add(side.scale(0.718*load-0.861*drop))
+    // At a boundary shift the pair as a unit. Clamping one fighter to
+    // the wall would put the landing back underneath the throwing arm.
+    g.confine_pair()
+    if w.age==9 { g.cue = "lift"; g.source = g.foe.pos }
+    if w.age==14 { g.cue = "boot"; g.source = g.hero.pos; g.foe.motion.bound = false }
+    if w.age<TOSS { return }
+    // Damage is paid once, on landing. Start the regular get-up at its
+    // first ground contact rather than falling a second time.
+    let hit = g.hero.strike()
+    g.hero.motion.from = g.hero.motion.key.clone()
+    g.hero.motion.wheel = 0
+    g.hero.recovery = hit.recovery
+    g.foe.motion.wheel = 0
+    g.foe.motion.tumbling = false
+    g.foe.motion.blow = .Throw
+    g.foe.motion.above = 0.0
+    g.foe.motion.from = g.foe.motion.key.clone()
+    g.foe.health = if g.foe.health<=hit.damage { 0u64 } else { g.foe.health-hit.damage }
+    g.foe.stun = hit.stagger
+    g.foe.stagger = hit.stagger
+    g.foe.down = hit.stagger
+    g.foe.recoil = along.scale(-hit.push)
+    g.score(false)
+    g.freeze = hit.pause
+    g.cue = "crash"
+    g.source = g.foe.pos
+    g.bursts.push(Burst { born: g.frame, player: true, origin: g.foe.pos, dir: along.scale(-1.0),
+        art: .Throw, power: true, fatal: g.foe.health==0, seed: (g.tick%100000).to_u32()+57u32 })
+    g.flash = 26
+    g.flipped = !g.flipped
+    g.wheel = Wheel {}
+}
+
+fn Blade.pivot_key(b: Blade) -> Key {
+    let t = b.motion.wheel.to_f64()
+    let load = Key { shift: v(-0.109,-0.312,-0.048), pelvis: 0.372,
+        torso: v(0.379,0.516,0.193), hands: v(0.496,-0.146,-0.267),
+        steel: v(1.751,0.27,1.517), loosen: 1.0, reach: v(-0.231,-0.121,-0.423) }
+    let lift = Key { shift: v(-0.118,-0.209,-0.002), pelvis: 0.397,
+        torso: v(0.387,0.833,0.315), hands: v(0.409,-0.074,-0.264),
+        steel: v(1.581,0.074,1.281), loosen: 1.0, reach: v(-0.328,0.289,0.109) }
+    let cast = Key { shift: v(-0.052,-0.337,-0.169), pelvis: -0.083,
+        torso: v(-0.383,0.992,0.155), hands: v(0.55,-0.011,-0.068),
+        steel: v(2.391,-0.086,1.871), loosen: 1.0, reach: v(-0.138,-0.082,-0.641) }
+    let settle = Key { shift: v(0.029,-0.168,-0.062), pelvis: 0.143,
+        torso: v(-0.246,0.488,0.085), hands: v(0.467,-0.241,-0.299),
+        steel: v(1.613,0.14,1.283), loosen: 1.0, reach: v(-0.221,-0.317,-0.399) }
+    let k = b.motion.from.blend(load,ease(t/8.0))
+    if b.motion.legacy {
+        k = k.blend(lift,ease((t-7.0)/7.0))
+        k = k.blend(cast,ease((t-15.0)/8.0))
+    } else {
+        // Drive the legs 2-3 ticks earlier so the hero's extension causes
+        // takeoff, then lean open during the cast to keep the face clear.
+        lift.shift = v(-0.174,-0.028,0.062)
+        lift.torso.y = 0.846
+        lift.torso.z = -0.048
+        cast.shift = v(-0.135,-0.258,-0.082)
+        cast.torso = v(-0.46,0.72,0.085)
+        k = k.blend(lift,ease((t-3.5)/8.0))
+        k = k.blend(cast,ease((t-16.5)/8.5))
+        k.torso.z = k.torso.z-0.31*ease((t-15.5)/5.0)*ease((26.0-t)/6.0)
+    }
+    // Dip the right ear away from the rising shoulder plate. The
+    // left arm can then drive up past the outside of the brim.
+    k.torso.z = k.torso.z-0.254*ease((t-4.0)/4.0)*ease((14.0-t)/3.0)
+    k.shift.z = k.shift.z+0.021*ease((5.0-t)/2.0)+0.031*ease((t-4.0)/3.0)*ease((11.0-t)/4.0)
+    k.blend(settle,ease((t-24.0)/11.0))
+}
+
+fn Blade.tumble_key(b: Blade) -> Key {
+    let t = b.motion.wheel.to_f64()
+    let bent = Key { shift: v(-0.031,-0.159,-0.082), pelvis: 0.256,
+        torso: v(0.124,0.236,0.384), hands: v(0.482,-0.14,-0.237),
+        steel: v(2.162,0.281,1.404), loosen: 1.0, reach: v(-0.409,-0.131,-0.247) }
+    let tuck = Key { shift: v(0.0,0.0,0.0), pelvis: 0.107,
+        torso: v(-0.039,0.096,0.034), hands: v(0.535,-0.287,-0.231),
+        steel: v(1.493,-0.192,1.483), loosen: 1.0, reach: v(-0.481,-0.163,-0.358) }
+    let land = back_key()
+    if !b.motion.legacy {
+        land.shift.y = -0.71
+        land.torso = v(-0.04,-1.56,0.08)
+    }
+    let k = b.motion.from.blend(bent,ease(t/8.0))
+    k = k.blend(tuck,ease((t-8.0)/8.0))
+    let exit = ease((t-25.0)/10.0)
+    k = k.blend(land,exit)
+    // Keep the pelvic shift vertical while the facing frame inverts.
+    if b.motion.legacy {
+        k.shift.y = -0.159*ease(t/8.0)*(1.0-ease((t-8.0)/6.0))-0.66*ease((t-30.0)/6.0)
+            +b.motion.from.shift.y*(1.0-ease(t/8.0))
+    } else {
+        let crouch = -0.159*ease(t/5.0)+b.motion.from.shift.y*(1.0-ease(t/5.0))
+        k.shift.y = crouch*(1.0-wheel_rise(t))-0.71*wheel_descent(t)
+    }
+    k
+}
+
+// The first five ticks load the legs. Let the pelvis keep rising after
+// the caster straightens, then accelerate into the mat through contact.
+priv fn wheel_rise(t: f64) -> f64 { ease((t-5.0)/13.0) }
+
+priv fn wheel_descent(t: f64) -> f64 {
+    let u = std.f64.clamp((t-18.0)/(TOSS.to_f64()-18.0),0.0,1.0)
+    u*u*(1.6-0.6*u)
+}
+
+fn Blade.tumble_lift(b: Blade) -> f64 {
+    if !b.motion.legacy {
+        let t = b.motion.wheel.to_f64()
+        return 1.112*(wheel_rise(t)-wheel_descent(t))
+    }
+    let u = std.f64.clamp((b.motion.wheel.to_f64()-9.0)/27.0,0.0,1.0)
+    let rise = sin(3.14159265*ease((b.motion.wheel.to_f64()-12.0)/23.0))
+    5.68*u*(1.0-u)*ease(u*5.7)+0.371*rise
+}
+
+// Tilt the entire local skeleton about the hip center. Replacing only the
+// torso pitch would leave the legs, sword and scabbard hanging upright.
+fn Blade.tumble_frame(b: Blade) -> game2d.render3d.Pose {
+    let t = b.motion.wheel.to_f64()
+    let tilt = if b.motion.legacy {
+        (TAU-1.418)*ease((t-8.0)/25.0)+1.418*ease((t-25.0)/10.0)
+    } else {
+        (TAU-1.418)*ease((t-6.0)/22.0)+1.418*ease((t-25.0)/10.0)
+    }
+    let pivot = b.facing().pos.add(v(0.0,0.943,0.0))
+    let frame = game2d.render3d.Pose.at(pivot,b.motion.heading,-tilt,0.0)
+    frame.pos = pivot.sub(frame.y.scale(0.943))
+    if !b.motion.legacy {
+        // Keep the prescribed height in world space even when upside down.
+        let shift = b.motion.key.shift
+        frame.pos.y = frame.pos.y+shift.y-frame.direction(shift).y
+    }
+    frame
+}
+
+fn Blade.wheel_feet(mut b: Blade, tick: u64) {
+    let t = b.motion.wheel.to_f64()
+    let hero = !b.motion.tumbling
+    let frame = if hero { b.facing() } else { b.tumble_frame() }
+    let k = b.motion.key
+    let pelvis = frame.child(game2d.render3d.Pose.at(k.shift.add(v(0.0,0.943,0.0)),k.pelvis,-0.22*k.torso.y,0.261*k.torso.z))
+    for i in 0u64..2u64 {
+        let side = i.to_f64()*2.0-1.0
+        let s = b.feet[i].clone()
+        let old = s.ankle
+        if hero {
+            // Step inside with the lead boot. The rear leg sweeps around
+            // while that boot supports the turn. Replant before release.
+            let turn = ease((t-1.0)/16.0)
+            let start = b.yaw+3.14159265*turn
+            let facing = game2d.render3d.Pose.at(b.pos,start,0.0,0.0)
+            let first = facing.point(v(-0.299,0.092,-0.168))
+            if i==1 && t==1.0 { s.swing(6) }
+            if i==0 && t==5.0 { s.swing(10) }
+            if i==1 && t==15.0 { s.swing(7) }
+            if i==1 && t<14.0 {
+                if !s.planted { s.travel(first,start-1.48,0.092,tick) }
+                else { s.yaw = start-1.48-1.587*ease((t-6.0)/8.0) }
+            } else if !s.planted && s.step>0 {
+                let target = facing.point(v(-side*0.268,0.092,0.363*side))
+                s.travel(target,start-3.14159265+if i==0 { 0.531 } else { -0.162 },0.136,tick)
+                if i==0 && t>=5.0 {
+                    s.yaw = s.start_yaw+(wrap_angle(start-s.start_yaw)-2.61059)*ease((t-4.0)/10.0)
+                }
+            }
+        } else {
+            let front = i.to_f64()
+            let fold = ease((t-9.0)/10.0)
+            let local = v(side*0.288,0.216+0.391*fold+0.123*front,0.21-0.557*front-0.24*fold)
+            let tucked = frame.point(local)
+            let thrown = if b.motion.legacy {
+                b.facing().point(v(side*0.25,0.83+0.111*(1.0-front),-0.63+0.18*side))
+            } else {
+                b.facing().point(v(side*0.24,1.05+0.14*(1.0-front),-0.43+0.21*side))
+            }
+            let target = mix3(tucked,thrown,ease((t-26.0)/9.0))
+            let lift = ease((t-4.0+front)/8.0)
+            let pitch = -0.622*lift+(if b.motion.legacy { 1.317 } else { 1.52 })*ease((t-25.0)/9.0)
+            if lift>0.0 { s.fly(mix3(old,target,lift),b.motion.heading-0.397*side,pitch) }
+        }
+        let hip = pelvis.point(v(side*0.134,0.0,0.0))
+        let leg = s.ankle.sub(hip)
+        let reach = THIGH+SHIN-0.014
+        if leg.len_sq()>reach*reach {
+            s.fly(hip.add(leg.normalized().scale(reach)),s.yaw,s.pitch)
+        }
+        s.ankle.y = std.f64.max(sole_clearance(s.pitch),s.ankle.y)
+        s.velocity = s.ankle.sub(old)
+        b.feet[i] = move s
+    }
+}
+
+fn Form.throw_grip(victim: Form, t: f64) -> game2d.math3d.Vec3 {
+    let belt = victim.pelvis.point(v(0.021-0.182*ease((t-8.0)/4.0),0.083,-0.167))
+    mix3(victim.lapel(),belt,ease((t-3.0)/6.0))
+}
+
+fn Duel.hold_wheel(mut g: Duel) {
+    let t = g.wheel.age.to_f64()
+    let release = if g.hero.motion.legacy { 13.0 } else { 16.0 }
+    if t>release+7.0 { return }
+    let time = g.tick.to_f64()/60.0
+    let victim = g.foe.form(time,0)
+    let target = victim.throw_grip(t)
+    g.hero.grasp(target,time,ease((release+7.0-t)/7.0))
+}

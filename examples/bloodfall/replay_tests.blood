@@ -1,0 +1,93 @@
+namespace game2d.bloodfall
+
+test "replay round trips a whole showcase and seeks across rounds and hit stop" {
+    let t = Tape.new(Match {})
+    let g = Duel.new()
+    for _ in 0..1597 {
+        let cmd = g.pilot()
+        g.step(cmd)
+        t.append(g,cmd,false)
+    }
+    let text = std.json.encode(t)
+    let copy = try { std.json.decode<Tape>(text)? } catch { _ => { assert false; return } }
+    let .Some(p) = Playback.index(copy) else { assert false; return }
+    for f in [1597u64,1,599,637,619,60,61,62,60,841,1376,1597] {
+        assert p.seek(copy,f)
+        assert p.stage.frame==f
+    }
+    assert p.stage.round==3 && p.stage.parries==10 && p.stage.hits==23
+    assert p.stage.foe.health==0 && p.stage.hero.health==100
+    assert !p.seek(copy,0) && !p.seek(copy,1598)
+    assert p.stage.frame==1597
+}
+
+test "replay tape preserves buffered throws and rejects mismatched inputs and bad data" {
+    let t = sample_tape("wheel")
+    let .Some(p) = Playback.index(t) else { assert false; return }
+    assert p.seek(t,118)
+    assert p.stage.foe.health<120 && p.stage.hits==2
+    assert p.seek(t,99)
+    assert p.stage.wheel.age>0
+    assert p.seek(t,118) && p.stage.hits==2
+    t.frames[18].x = -1.0
+    assert Playback.index(t) is .None
+    t.frames[18].x = 1.0
+    t.frames[66].keys = 1u32
+    assert !t.valid()
+    t.frames[66].keys = 0u32
+    t.frames[100].z = 1.0e9
+    assert !t.valid()
+    assert !Tape.new(Match {}).valid()
+}
+
+test "replay ready stance survives the roster and all example tapes can seek in reverse" {
+    let m = Match {style: HERON,route: GAUNTLET}
+    let t = Tape.new(m)
+    let g = m.start(1)
+    g.idle_pose()
+    t.primed = true
+    for i in 0..160 {
+        let cmd = if i<26 { Command {} } else { g.pilot() }
+        g.play_input(cmd,i<26)
+        t.append(g,cmd,i<26)
+    }
+    assert Playback.index(t) is .Some(_)
+    for name in ["wheel","steel","frost","fox","vault"] {
+        let clip = sample_tape(name)
+        let .Some(p) = Playback.index(clip) else { assert false; return }
+        assert !p.moments.is_empty()
+        for i in 0u64..18u64 { assert p.seek(clip,180-10*i) }
+    }
+}
+
+test "v1 legacy and v2 recordings verify independently and share identical combat digests" {
+    let m = Match {style: VIPER,route: RONIN}
+    let modern = sample_tape("wheel")
+    assert modern.version==2 && modern.frames.len()==180
+    assert Playback.index(modern) is .Some(_)
+    let bad_combat = modern.clone()
+    bad_combat.frames[99].combat = bad_combat.frames[99].combat ^ 1u32
+    assert Playback.index(bad_combat) is .None
+
+    // Build an equivalent v1 recording (legacy motion, zero combat field)
+    // using the exact same recorded inputs and verify both compatibility
+    // and frame-for-frame combat parity with v2.
+    let legacy = Tape { version: 1, style: m.style, route: m.route }
+    let g = legacy.start()
+    assert g.hero.motion.legacy && g.foe.motion.legacy
+    let pose_diff: u64 = 0
+    for r in modern.frames {
+        let idle = r.keys==READY_POSE
+        g.play_input(r.command(),idle)
+        assert g.combat_check()==r.combat
+        let check = g.checksum()
+        if check!=r.check { pose_diff = pose_diff+1 }
+        legacy.frames.push(RecordedInput { keys: r.keys, x: r.x, z: r.z, check, combat: 0u32 })
+    }
+    assert pose_diff>50
+    let .Some(p1) = Playback.index(legacy) else { assert false; return }
+    assert p1.seek(legacy,118) && p1.stage.hero.motion.legacy && p1.stage.hits==2
+    let bad_v1 = legacy.clone()
+    bad_v1.frames[117].check = bad_v1.frames[117].check ^ 1u32
+    assert Playback.index(bad_v1) is .None
+}

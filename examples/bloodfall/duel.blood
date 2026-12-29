@@ -1,0 +1,704 @@
+namespace game2d.bloodfall
+
+@derive(Copy)
+struct Command {
+    x: f64 = 0.0
+    z: f64 = 0.0
+    cut: bool = false
+    heavy: bool = false
+    guard: bool = false
+    roll: bool = false
+    jump: bool = false
+    thrust: bool = false
+    sweep: bool = false
+    kick: bool = false
+    grab: bool = false
+    slip: bool = false
+    skill: bool = false
+}
+
+struct Blade {
+    pos: game2d.math3d.Vec3
+    yaw: f64 = 0.0
+    style: u64 = 0
+    art: Technique = .Slash
+    recharge: u64 = 0
+    beat: u64 = 0
+    echo: u64 = 0
+    frost: u64 = 0
+    wave: Wave = Wave {}
+    hop: u64 = 0
+    slip: u64 = 0
+    counter: u64 = 0
+    drift_step: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    down: u64 = 0
+    motion: Motion = Motion {}
+    drop: Drop = Drop {}
+    hat: LooseHat = LooseHat {}
+    gear: Harness = Harness {}
+    walking: bool = false
+    health: u64 = 100
+    maximum: u64 = 100
+    windup: u64 = 0
+    swing: u64 = 0
+    recovery: u64 = 0
+    guard: u64 = 0
+    dash: u64 = 0
+    dodge: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    stun: u64 = 0
+    heavy: bool = false
+    reverse: bool = false
+    wounds: u64 = 0
+    cuts: u64 = 0
+    charge: u64 = 0
+    stage: u64 = 0
+    volley: u64 = 0
+    deflect: u64 = 0
+    link: u64 = 0
+    air: u64 = 0
+    fall: f64 = 0.0
+    vault: bool = false
+    rush: bool = false
+    stagger: u64 = 0
+    recoil: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    velocity: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    trail: Vec<Edge> = []
+    drift: Vec<Ghost> = []
+    strips: Vec<Strip> = []
+    feet: Vec<Sole> = []
+}
+
+// During the short input buffer these timers run in parallel. A windup
+// or an automatic follow-up still has a whole swing ahead of it.
+fn Blade.ready_within(b: Blade, ticks: u64) -> bool {
+    b.health>0 && b.windup==0 && b.echo==0 && b.swing<=ticks && b.recovery<=ticks &&
+        b.guard<=ticks && b.dash<=ticks && b.stun<=ticks && b.hop<=ticks && b.down<=ticks && b.slip<=ticks
+}
+
+fn Blade.free(b: Blade) -> bool { b.ready_within(0) }
+
+fn Blade.face(mut b: Blade, target: game2d.math3d.Vec3) {
+    let d = b.pos.sub(target)
+    b.yaw = std.f64.atan2(d.x,d.z)
+}
+
+fn Blade.walk(mut b: Blade, direction: game2d.math3d.Vec3, speed: f64) {
+    if direction.len_sq() < 0.001 { return }
+    let run = direction.normalized()
+    let frame = b.facing()
+    // A lateral shuffle covers less ground than an open running stride.
+    let side = std.f64.abs(run.dot(frame.x))
+    let back = std.f64.max(0.0,run.dot(frame.z))
+    let pace = 1.0-0.329*side*side-0.179*back*back
+    b.pos = b.pos.add(run.scale(speed*pace))
+    b.walking = true
+}
+
+fn Blade.evade(mut b: Blade, direction: game2d.math3d.Vec3) {
+    b.art = .Slash
+    b.motion.from = b.motion.key.clone()
+    b.motion.reaction = 0
+    b.interrupt(0)
+    b.dash = 14
+    b.dodge = direction.normalized()
+}
+
+fn Blade.brace(mut b: Blade) {
+    b.motion.following = false
+    b.art = .Slash
+    b.motion.from = b.motion.key.clone()
+    b.motion.reaction = 0
+    b.guard = 11
+    b.recovery = 26
+}
+
+fn Blade.attack(mut b: Blade, heavy: bool, delay: u64) {
+    b.motion.following = false
+    b.echo = 0
+    b.wave = Wave {}
+    b.motion.passed = false
+    b.slip = 0
+    b.counter = 0
+    b.art = .Slash
+    b.beat = 0
+    b.motion.from = b.motion.key.clone()
+    b.motion.correction = uniform(0.0)
+    b.motion.heel = uniform(0.0)
+    b.motion.carry = ease((std.f64.sqrt(b.velocity.len_sq())-0.09)/0.146)
+    b.motion.reaction = 0
+    b.heavy = heavy
+    b.reverse = !b.reverse
+    b.volley = 0
+    b.charge = delay
+    b.windup = delay
+    b.stage = 1
+    b.link = 0
+    b.rush = false
+    b.vault = false
+    b.swing = 0
+    b.recovery = 0
+}
+
+fn dec(x: u64) -> u64 { if x > 0 { x-1 } else { 0u64 } }
+
+fn Blade.advance(mut b: Blade, aim: game2d.math3d.Vec3, distance: f64) -> bool {
+    // Track a circling opponent through the tell and commit to the
+    // cutting plane at release. A late sidestep can still beat the swing.
+    if (b.windup>0 || (b.hop>0 && b.swing==0)) && aim.len_sq()>0.0 {
+        let turn = wrap_angle(std.f64.atan2(-aim.x,-aim.z)-b.yaw)
+        let limit = if b.windup>4 { 0.058 } else { 0.021 }
+        b.yaw = b.yaw+std.f64.clamp(turn,-limit,limit)
+    }
+    b.advance_jump(aim,distance)
+    // The thaw already eased the held impact pose back into guard.
+    if b.frost==1 { b.motion.reaction = 0 }
+    b.frost = dec(b.frost)
+    b.slip = dec(b.slip)
+    b.counter = dec(b.counter)
+    b.down = dec(b.down)
+    b.air = dec(b.air)
+    b.deflect = dec(b.deflect)
+    b.link = dec(b.link)
+    b.pos = b.pos.add(b.recoil)
+    b.recoil = b.recoil.scale(0.74)
+    b.stun = dec(b.stun)
+    b.guard = dec(b.guard)
+    b.recovery = dec(b.recovery)
+    if b.recovery==0 { b.motion.following = false }
+    b.dash = dec(b.dash)
+    if b.dash > 0 { b.pos = b.pos.add(b.dodge.scale(0.055+0.235*sin(0.2244*b.dash.to_f64()))) }
+    b.swing = dec(b.swing)
+    let profile = b.strike()
+    if b.windup > 0 {
+        b.windup = b.windup-1
+        if b.windup == 0 {
+            b.swing = 15
+            b.recovery = profile.recovery
+            // A missed guard also has recovery. Only a released sword cut
+            // can carry its finishing pose past the active swing.
+            b.motion.following = !b.motion.legacy && !b.art.powered() && !b.art.blunt()
+        }
+    }
+    // Commit at the end of the tell. The cutting third of the katana
+    // should cross the target, without driving the hilt into their chest.
+    let travel = std.num.min(b.charge,profile.travel)
+    if b.swing>=12 || (b.windup>0 && b.windup<travel) {
+        let span = (travel+3).to_f64()
+        let phase = if b.windup>0 { (travel-b.windup).to_f64() } else { span-(b.swing-12).to_f64() }
+        let stride = profile.stride
+        let carry = if b.rush { 0.578*b.motion.carry } else { 0.0 }
+        let start = (phase-1.0)/span
+        let t = phase/span
+        let passed = (1.0-carry)*ease(start)+carry*start*(2.0-start)
+        let drive = (1.0-carry)*ease(t)+carry*t*(2.0-t)-passed
+        let angle = v(-sin(b.yaw),0.0,-cos(b.yaw))
+        let brake = std.f64.clamp(angle.dot(aim)*2.0,0.0,1.0)
+        let reach = std.f64.max(0.0,distance-profile.brake)
+        // Re-solve the remaining distance as the opponent moves. Even a
+        // short lunge decelerates through the last part of the cut.
+        let budget = std.f64.min(stride,reach/(1.0-passed))
+        b.pos = b.pos.add(angle.scale(brake*budget*drive))
+    }
+    if b.swing == 12 && b.slam() { b.fall = b.height(); b.air = SLAM_CRASH }
+    b.swing == 12
+}
+
+fn Blade.interrupt(mut b: Blade, ticks: u64) {
+    b.motion.following = false
+    b.echo = 0
+    b.wave = Wave {}
+    b.motion.passed = false
+    b.slip = 0
+    b.counter = 0
+    b.stun = ticks
+    b.frost = 0
+    b.stagger = ticks
+    b.link = 0
+    b.rush = false
+    b.vault = false
+    b.windup = 0
+    b.swing = 0
+    b.guard = 0
+    b.recovery = 0
+}
+
+struct Burst {
+    origin: game2d.math3d.Vec3
+    dir: game2d.math3d.Vec3
+    age: u64 = 0
+    born: u64 = 0
+    locus: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    samples: Vec<Emission> = []
+    exit: Vec<CastOff> = []
+    sweep: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    player: bool = false
+    seed: u32
+    sparks: bool = false
+    art: Technique = .Slash
+    beat: u64 = 0
+    fatal: bool = false
+    rear: bool = false
+    power: bool = false
+    rising: bool = false
+    slam: bool = false
+    landing: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+struct Duel {
+    hero: Blade
+    foe: Blade
+    round: u64 = 1
+    route: u64 = SHRINE
+    tick: u64 = 0
+    frame: u64 = 0
+    freeze: u64 = 0
+    end: u64 = 0
+    cooldown: u64 = 0
+    wait: u64 = 0
+    attacks: u64 = 0
+    parries: u64 = 0
+    hits: u64 = 0
+    focus: u64 = 0
+    combo: u64 = 0
+    chain: u64 = 0
+    bursts: Vec<Burst> = []
+    spills: Vec<Spill> = []
+    flash: u64 = 0
+    lift: f64 = 0.0
+    gap_y: f64 = 0.0
+    headroom: f64 = 0.0
+    lowline: f64 = 0.0
+    orbit: f64 = 0.0
+    yaw_speed: f64 = 0.0
+    zoom: f64 = 0.0
+    lens: f64 = 0.0
+    flipped: bool = false
+    training: bool = false
+    spent: bool = false
+    wheel: Wheel = Wheel {}
+    passage: Pass = Pass {}
+    message: str = ""
+    cue: str = ""
+    source: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+fn Duel.new() -> Duel { Match {}.start(1) }
+
+fn Duel.finished(g: Duel) -> bool {
+    g.hero.health == 0 || (g.foe.health == 0 && g.round == g.matchup().rounds())
+}
+
+// Short-lived kick and throw effects expire long before a campaign ends.
+// Count player hits at contact independently of the visible particles.
+fn Duel.score(mut g: Duel, spend: bool) {
+    g.hits = g.hits+1
+    g.combo = g.combo+1
+    g.chain = 74
+    if spend { g.focus = 0 }
+    else if g.combo%3==0 { g.focus = std.num.min(3u64,g.focus+1) }
+}
+
+fn Duel.impact(mut g: Duel, player: bool) {
+    let a = if player { g.hero.clone() } else { g.foe.clone() }
+    let b = if player { g.foe.clone() } else { g.hero.clone() }
+    let delta = b.pos.sub(a.pos)
+    let profile = a.strike()
+    let art = a.art
+    let blunt = art.blunt()
+    let low = a.art==.Sweep || a.art==.Bell
+    // Both feet have to clear a reap. A level thrust or kick goes under
+    // a high jump, but a downward cut can still catch a jumping fighter.
+    let above = b.height()-a.height()
+    let release = a.art==.Bind && b.motion.bound
+    if b.dash>0 || b.down>0 || (!release && !art.ranged() && delta.len_sq()>profile.reach*profile.reach) { return }
+    if low && above>0.128 { return }
+    if b.hop>0 && above>0.596 && !a.heavy && !art.ranged() { return }
+    let facing = delta.normalized().dot(v(-sin(a.yaw),0.0,-cos(a.yaw)))
+    let minimum = if a.art==.Thrust { 0.94 } else if blunt { 0.867 } else { 0.178 }
+    if !release && !art.ranged() && facing<minimum { return }
+    if b.ducking() && a.high_line() {
+        b.counter = 15
+        a.motion.passed = true
+        g.freeze = 4
+        g.flash = 19
+        g.message = "LOW SLIP"
+        g.cue = "slip"
+        g.source = b.pos.add(v(0.0,1.116,0.0))
+        if player { g.foe = move b; g.hero = move a }
+        else { g.hero = move b; g.foe = move a }
+        return
+    }
+    if a.art==.Bind && !b.motion.bound {
+        if player && a.swing==12 && b.hop+b.air==0 && b.height()==0.0 { g.catch_armor() }
+        return
+    }
+    b.motion.bound = false
+    let d = delta.normalized()
+    let pos = b.pos.add(v(0.0,1.27+b.height(),0.0))
+    let blocked = b.guard>0 && a.parryable()
+    let ward = blocked && b.art==.Ward
+    let volley = if ward { 0u64 } else { a.volley }
+    let powered = a.heavy || a.rush || low || blunt || art.skill()
+    let side = if a.art==.BloodArt || a.art==.Draw || a.art==.Sweep || a.stage==2 || (a.art==.Slash && !a.heavy && (a.rush || !a.reverse)) { -1.0 } else { 1.0 }
+    let lifts = (art==.Burial && a.beat==0) || art==.Eruption
+    if blocked {
+        if !art.ranged() { a.react(side,1.0,true) }
+        pos = a.pos.add(b.pos).scale(0.5).add(v(0.0,1.55,0.0))
+        if volley > 0 {
+            let clash = a.motion.from.clone()
+            a.attack(false,if g.round == 3 { 12u64 } else { 16u64 })
+            a.motion.from = move clash
+            a.volley = volley-1
+            a.face(b.pos)
+        } else if !art.ranged() { a.interrupt(45) }
+        b.deflect = 8
+        b.guard = 0
+        b.recovery = 0
+        if ward { b.echo = 5; b.recovery = 12 }
+        if !art.ranged() { a.recoil = d.scale(-0.109) }
+        if !player {
+            g.focus = std.num.min(3u64,g.focus+1)
+            g.parries = g.parries+1
+        } else { g.combo = 0 }
+        g.freeze = 5
+        g.message = if ward { "IRON WARD" } else if volley > 0 { "K   AGAIN" } else { "DEFLECT" }
+        g.cue = "steel"
+    } else {
+        let empowered = player && (art.finisher() || (a.stage==3 && g.focus==3))
+        let punish = b.stun>0 && a.stage==1
+        let level = std.num.min(g.round,3u64)
+        let damage = if player { profile.damage }
+            else if art.powered() { if art.finisher() { profile.damage*3/5 } else { profile.damage*4/5 } }
+            else if art!=.Slash { profile.damage+level-1 }
+            else if a.heavy { 18u64+level*4 } else { 9u64+level*3 }
+        if player {
+            // Scale only the linked katana cuts. The launcher's own stun
+            // cannot earn another riposte bonus on the descending cut.
+            if a.stage==2 { damage = damage*9/10 }
+            else if a.stage==3 {
+                if empowered { damage = FOCUS_DAMAGE*2/3 }
+                damage = damage+12
+            } else if punish && (art==.Slash || art==.BloodArt || (b.motion.deflected && !art.powered())) {
+                damage = damage+9
+            }
+            if a.art.follow() || a.art==.Kick || a.art==.Bind { a.link = 20 }
+            else if a.art==.Slash && !a.heavy && a.stage < 3 { a.link = 18 }
+            g.score(empowered)
+        } else { g.combo = 0 }
+        if !blunt {
+            b.wounds = b.wounds+1
+            a.cuts = a.cuts+1
+        }
+        if art==.Siphon {
+            let heal = std.num.min(22u64,std.num.min(damage,b.health)/2)
+            a.health = std.num.min(a.maximum,a.health+heal)
+        }
+        b.health = if damage >= b.health { 0u64 } else { b.health-damage }
+        // Later opponents commit to their heavy swings through light hits.
+        let breaks = low || blunt || art==.Moon || art==.Dive || art==.Willow || art.powered()
+        let armor = b.windup>0 && (b.art==.Sundown || (player && g.round>1 && b.heavy && g.classic()))
+        if b.health==0 || !armor || empowered || breaks {
+            let h = b.height()
+            b.react(side,if powered { 1.226 } else { 0.861 },false)
+            b.motion.blow = a.art
+            b.interrupt(profile.stagger)
+            if b.hop>0 || (b.air==0 && h>0.0) {
+                b.hop = 0
+                if h>0.0 { b.fall = h; b.air = 7 }
+            }
+            if art==.IceFang && b.health>0 { b.frost = profile.stagger }
+            if b.health>0 && (low || art==.Moon || art==.Sundown || (art==.Tails && a.beat>0)) {
+                b.down = DOWN_TIME
+                b.stun = DOWN_TIME
+                b.stagger = DOWN_TIME
+            }
+        }
+        let launch = (player && a.stage==2 && !a.heavy && b.stun>0) || lifts
+        if launch && b.health > 0 {
+            b.fall = 0.0
+            b.air = 31
+            b.stun = 31
+            b.stagger = 31
+        }
+        if a.slam() {
+            b.fall = b.height()
+            b.air = SLAM_CRASH
+            b.motion.slammed = !b.motion.legacy && b.health==0
+        }
+        b.recoil = d.scale(if a.stage==3 { 0.279 } else { profile.push })
+        if art==.FlyingKick || art==.Wing { a.drift_step = d.scale(if art==.Wing { -0.076 } else { -0.027 }) }
+        if b.health>0 && a.beat<art.last_beat() {
+            a.echo = if art==.Tails { PASS_TIME+1 } else { 5u64 }
+        }
+        if b.health>0 && a.beat==0 && (art==.Veil || art==.Tails) {
+            g.passage = Pass { age: 1, player }
+        }
+        g.freeze = if b.health == 0 { 10u64 } else { profile.pause }
+        g.message = if art!=.Slash { art.label() }
+            else if a.stage==3 { "SKY BREAK" }
+            else if launch && b.health>0 { "L   PURSUE" }
+            else if player && punish { "RIPOSTE" }
+            else if !player { "WOUNDED" } else { "" }
+        g.cue = if blunt { "kick" } else if b.health == 0 { "end" } else { "cut" }
+    }
+    g.flash = 26
+    g.source = pos
+    g.bursts.push(Burst { born: g.frame, player, origin: pos, dir: d, sparks: blocked, art,
+        beat: a.beat, fatal: b.health==0, power: powered, slam: a.slam(), rising: a.stage==2 || a.art==.Moon || a.art==.Willow || lifts, seed: (g.tick%100000).to_u32()+57u32 })
+    if player { g.hero = move a; g.foe = move b } else { g.foe = move a; g.hero = move b }
+}
+
+fn Blade.confine(mut b: Blade, center: game2d.math3d.Vec3) {
+    let offset = b.pos.sub(center)
+    if offset.len_sq() > 3.2*3.2 { b.pos = center.add(offset.normalized().scale(3.2)) }
+    b.pos.x = std.f64.clamp(b.pos.x,-6.8,6.8)
+    b.pos.z = std.f64.clamp(b.pos.z,-3.6,3.6)
+}
+
+// Preserve the separation of two bodies in contact at a wall. Move
+// the pair back inside together so a corner can't crush the stance.
+fn Duel.confine_pair(mut g: Duel) {
+    let mid = g.hero.pos.add(g.foe.pos).scale(0.5)
+    let start = g.foe.pos
+    g.foe.confine(mid)
+    g.hero.pos = g.hero.pos.add(g.foe.pos.sub(start))
+    let pivot = g.hero.pos
+    g.hero.confine(mid)
+    g.foe.pos = g.foe.pos.add(g.hero.pos.sub(pivot))
+}
+
+fn Duel.spacing(mut g: Duel, toward: game2d.math3d.Vec3) {
+    let center = g.hero.pos.add(g.foe.pos).scale(0.5)
+    g.hero.confine(center)
+    g.foe.confine(center)
+    let remaining = std.num.max(g.hero.down,g.foe.down).to_f64()
+    // Reserve room for the shoulders and hat as the victim rolls to a
+    // knee. A dash must stop outside that space, even at the boundary.
+    let low = ease(remaining/6.0)*ease((DOWN_TIME.to_f64()-remaining)/15.0)
+    let reach = 1.41+0.453*low
+    let gap = g.foe.pos.sub(g.hero.pos)
+    if gap.len_sq()>=reach*reach { return }
+    let shift = toward.scale(reach).sub(gap)
+    let weight = if g.foe.down>0 { 0.5+0.5*low } else { 0.5-0.5*low }
+    g.hero.pos = g.hero.pos.sub(shift.scale(weight))
+    g.foe.pos = g.foe.pos.add(shift.scale(1.0-weight))
+    g.confine_pair()
+}
+
+fn Duel.step(mut g: Duel, cmd: Command) {
+    let a = g.hero.pos
+    let b = g.foe.pos
+    let frozen = g.freeze > 0
+    let round = g.round
+    g.simulate(cmd.primary())
+    if !frozen { g.follow_lane() }
+    let high = std.f64.max(g.hero.height(),g.foe.height())
+    g.lift = g.lift+0.38*(high-g.lift)
+    let separation = std.f64.abs(g.hero.height()-g.foe.height())
+    g.gap_y = g.gap_y+0.38*(separation-g.gap_y)
+    g.zoom = g.zoom+0.31*(ease(g.flash.to_f64()/26.0)-g.zoom)
+    if !frozen && g.hero.air==0 { g.hero.fall = 0.0 }
+    if !frozen && g.foe.air==0 { g.foe.fall = 0.0 }
+    if !frozen {
+        for e in mut g.bursts {
+            if e.slam && e.age==SLAM_CRASH {
+                e.landing = if e.player { g.foe.pos } else { g.hero.pos }
+                g.source = e.landing
+                g.cue = "crash"
+            }
+        }
+    }
+    if g.round!=round {
+        g.hero.track(g.hero.pos,g.foe.pos,g.tick,0)
+        g.foe.track(g.foe.pos,g.hero.pos,g.tick,0)
+    } else if !frozen {
+        // A visible guard checks the approaching swing. A late guard
+        // still deflects on the contact tick without changing its timing.
+        g.hero.motion.checked = g.foe.guard>0 && g.hero.parryable()
+        g.foe.motion.checked = g.hero.guard>0 && g.foe.parryable()
+        let hero_target = g.foe.sightline()
+        let foe_target = g.hero.sightline()
+        // Establish both bodies before solving partner contact. Attach
+        // clothing and weapons to the final poses, including the lean
+        // of a grappling fighter and the ankle of a kicking fighter.
+        g.hero.pose(a,hero_target,g.tick,g.end)
+        g.foe.pose(b,foe_target,g.tick,g.end)
+        if g.hero.art==.Bind && g.hero.swing>=2 { g.hold_armor() }
+        if g.wheel.age>0 { g.hold_wheel() }
+        if g.hero.art.kicking() { g.hero.aim_heel(g.foe,g.tick) }
+        if g.foe.art.kicking() { g.foe.aim_heel(g.hero,g.tick) }
+        g.hero.clear_guard(g.foe,g.tick)
+        g.foe.clear_guard(g.hero,g.tick)
+        g.hero.equip(a,g.tick,g.end)
+        g.foe.equip(b,g.tick,g.end)
+        g.hero.lead_cut(g.foe,g.tick)
+        g.foe.lead_cut(g.hero,g.tick)
+        if g.freeze>0 {
+            for e in mut g.bursts {
+                if e.born!=g.frame { continue }
+                if e.player {
+                    meet_blades(mut g.hero,mut g.foe,e.sparks,g.tick)
+                    e.align(g.hero,g.foe,g.tick)
+                } else {
+                    meet_blades(mut g.foe,mut g.hero,e.sparks,g.tick)
+                    e.align(g.foe,g.hero,g.tick)
+                }
+                g.source = e.origin
+            }
+        }
+    }
+    let center = g.hero.pos.add(g.foe.pos).scale(0.5)
+    let low: f64 = 0.0
+    let view = v(sin(g.orbit),0.0,cos(g.orbit))
+    for point in [g.hero.motion.tip,g.foe.motion.tip] {
+        let reach = ease((point.sub(center).dot(view)-0.586)/0.861)
+        low = std.f64.max(low,reach*ease((0.991-point.y)/0.656))
+    }
+    g.lowline = g.lowline+(low-g.lowline)*(if low>g.lowline { 0.42 } else { 0.134 })
+    let room = std.f64.max(g.hero.high_guard(),g.foe.high_guard())
+    let approach = if room>g.headroom { 0.314 } else { 0.084 }
+    g.headroom = g.headroom+(room-g.headroom)*approach
+    g.frame_duel()
+    if !frozen {
+        let tick = g.tick
+        g.spills.retain { s => s.born+420>tick }
+        g.hero.trace(mut g.spills,g.bursts,tick,g.end)
+        g.foe.trace(mut g.spills,g.bursts,tick,g.end)
+    }
+    // Trace short emission paths, including held frames. Older particles
+    // are fully independent of the body after leaving the wound.
+    for e in mut g.bursts {
+        if e.sparks || e.art.blunt() || e.samples.len()>=32 { continue }
+        if !frozen && e.age<6 {
+            if e.player { e.follow_edge(g.hero,g.tick,g.frame) }
+            else { e.follow_edge(g.foe,g.tick,g.frame) }
+        }
+        let target = if e.player { g.foe.hit_frame(e,g.tick,g.end) } else { g.hero.hit_frame(e,g.tick,g.end) }
+        let sample = Emission { time: e.clock(g.frame), pos: target.point(e.locus) }
+        e.samples.push(sample)
+    }
+}
+
+fn Duel.can_act(g: Duel, input: Command) -> bool {
+    if g.freeze>0 || g.hero.health==0 || g.foe.health==0 { return false }
+    let cmd = input.primary()
+    if cmd.roll && g.cooldown>0 { return false }
+    if cmd.skill { return g.hero.free() && g.hero.recharge==0 }
+    if g.hero.free() { return true }
+    if g.hero.stun>0 || g.hero.down>0 || cmd.jump { return false }
+    if g.hero.slip>0 { return g.hero.counter>0 && cmd.cut }
+    if g.foe.motion.bound && g.hero.art==.Bind { return cmd.heavy }
+    if g.hero.hop>0 {
+        return g.hero.hop>=13 && g.hero.windup+g.hero.swing+g.hero.recovery==0 && (cmd.cut || cmd.heavy || cmd.kick)
+    }
+    if g.hero.dash > 0 && g.hero.dash <= 10 { return cmd.cut }
+    g.hero.chainable(cmd) || (cmd.roll && g.cooldown==0 && g.hero.in_window())
+}
+
+priv fn Duel.simulate(mut g: Duel, cmd: Command) {
+    g.cue = ""
+    g.frame = g.frame+1
+    if g.freeze > 0 { g.freeze = g.freeze-1; return }
+    g.tick = g.tick+1
+    g.hero.advance_reaction()
+    g.foe.advance_reaction()
+    for b in mut g.bursts { b.age = b.age+1 }
+    g.bursts.retain { b => (b.age < 40 || (!b.sparks && !b.art.blunt())) && b.age < 1800 }
+    g.flash = dec(g.flash)
+    if g.hero.health == 0 || g.foe.health == 0 {
+        g.hero.hop = dec(g.hero.hop)
+        g.foe.hop = dec(g.foe.hop)
+        g.hero.air = dec(g.hero.air)
+        g.foe.air = dec(g.foe.air)
+        g.hero.pos = g.hero.pos.add(g.hero.recoil)
+        g.foe.pos = g.foe.pos.add(g.foe.recoil)
+        let middle = g.hero.pos.add(g.foe.pos).scale(0.5)
+        g.hero.confine(middle)
+        g.foe.confine(middle)
+        g.hero.recoil = g.hero.recoil.scale(0.72)
+        g.foe.recoil = g.foe.recoil.scale(0.72)
+        g.hero.swing = dec(g.hero.swing)
+        g.foe.swing = dec(g.foe.swing)
+        g.hero.recovery = dec(g.hero.recovery)
+        g.foe.recovery = dec(g.foe.recovery)
+        if g.foe.down>DOWN_TIME-26 { g.foe.down = dec(g.foe.down) }
+        g.hero.windup = 0
+        g.foe.windup = 0
+        g.end = g.end+1
+        if g.end == 95 && !g.finished() { g.next_duel() }
+        return
+    }
+    g.wait = dec(g.wait)
+    g.cooldown = dec(g.cooldown)
+    // Both fighters spend one live tick even while Wheel Throw drives
+    // their poses. Count the activation tick after either side can cast.
+    defer {
+        g.hero.recharge = dec(g.hero.recharge)
+        g.foe.recharge = dec(g.foe.recharge)
+    }
+    g.chain = dec(g.chain)
+    if g.chain == 0 { g.combo = 0 }
+    if g.wheel.age>0 || (g.foe.motion.bound && g.hero.art==.Bind && cmd.heavy) {
+        if g.wheel.age==0 { g.begin_wheel() }
+        g.turn_wheel()
+        return
+    }
+    g.hero.respond(g.foe.pos)
+    g.foe.respond(g.hero.pos)
+    let passing = g.passage.age>0
+    let d = g.foe.pos.sub(g.hero.pos)
+    let dist = std.f64.sqrt(d.len_sq())
+    let toward = d.normalized()
+    let input = v(cmd.x,0.0,cmd.z)
+    if g.can_act(cmd) {
+        g.hero.face(g.foe.pos)
+        if cmd.roll && g.cooldown == 0 {
+            g.hero.evade(if input.len_sq()>0.01 { input } else { toward.scale(-1.0) })
+            g.cooldown = 43
+            g.cue = "dash"
+            g.source = g.hero.pos
+        } else if cmd.jump && g.hero.hop==0 {
+            g.hero.leave_ground(input)
+            if cmd.cut || cmd.heavy || cmd.kick { g.hero.air_attack(cmd) }
+        } else if cmd.skill {
+            g.hero.power(.Signature,false)
+        } else if cmd.slip {
+            g.hero.lower()
+        } else if cmd.guard {
+            g.hero.brace()
+        } else if cmd.cut || cmd.heavy || cmd.thrust || cmd.kick || cmd.sweep || cmd.grab {
+            if g.hero.counter>0 && cmd.cut {
+                g.hero.technique(.Willow,6)
+            } else if g.hero.art==.Slash && g.hero.chainable(cmd) && g.foe.air>0 && cmd.heavy {
+                g.hero.attack(true,7)
+                g.hero.rush = true
+                g.hero.stage = 3
+                g.hero.fall = 0.0
+                g.hero.air = 25
+                g.hero.vault = true
+            } else { g.hero.strike_command(cmd,g.focus) }
+        } else { g.hero.walk(input,fighter(g.hero.style).speed) }
+    }
+    if g.foe.free() && g.wait==0 && !g.training { g.opponent(toward,dist) }
+    let release = g.hero.advance(toward,dist)
+    let counter = g.foe.advance(toward.scale(-1.0),dist)
+    let hit = g.hero.send_wave(release,g.foe)
+    let enemy = g.foe.send_wave(counter,g.hero)
+    if g.hero.swing == 15 || g.foe.swing == 15 {
+        let art = if g.hero.swing == 15 { g.hero.art } else { g.foe.art }
+        g.cue = if art.blunt() { "boot" } else if art==.Thrust { "thrust" } else { "swing" }
+        g.source = if g.hero.swing == 15 { g.hero.pos } else { g.foe.pos }
+    }
+    if hit || (g.foe.motion.bound && g.hero.swing==2) { g.impact(true) }
+    if enemy && g.foe.health>0 && (g.foe.swing>0 || (g.foe.art.ranged() && g.foe.stun==0)) { g.impact(false) }
+    if passing { g.cross_lane() }
+    else {
+        g.spacing(toward)
+        // A step into the cut can temporarily overlap the two stances.
+        // Start the Fox's orbit from the resolved positions at impact.
+        if g.passage.age==1 {
+            let gap = g.hero.pos.sub(g.foe.pos)
+            g.passage.start = if g.passage.player { gap } else { gap.scale(-1.0) }
+        }
+    }
+}

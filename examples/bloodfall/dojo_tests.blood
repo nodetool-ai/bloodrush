@@ -1,0 +1,135 @@
+namespace game2d.bloodfall
+
+test "all move previews land through normal commands" {
+    let d = Dojo { stage: Duel.new() }
+    for i in 0u64..(2*ROWS) {
+        d.card.selected = i
+        d.reset(true)
+        assert lesson_id(lesson(i).code())==i
+        assert !lesson(i).sequence().is_empty()
+        for _ in 0..210 {
+            d.advance(Command {})
+            if d.card.success { break }
+        }
+        let solved = if d.card.success { i } else { 100u64+i }
+        assert solved==i
+        assert d.card.cursor==lesson(i).keys.len() && d.stage.hero.health==100
+    }
+}
+
+test "the move guide wraps, replays at half speed and resets an independent attempt" {
+    let d = Dojo { stage: Duel.new() }
+    d.select(Command { z: -1.0 })
+    assert d.card.selected==ROWS
+    d.select(Command {})
+    d.select(Command { z: -1.0 })
+    assert d.card.selected==2*ROWS-1
+    d.select(Command { x: -1.0 })
+    assert d.card.selected==ROWS-1
+    d.select(Command { z: 1.0 })
+    assert d.card.selected==0
+    assert d.update(ENTER) && d.card.demo
+    for _ in 0..42 { let _ = d.update(0u32) }
+    assert d.stage.frame==22
+    assert d.update(ENTER) && !d.card.demo
+    assert d.stage.frame==1 && d.stage.bursts.is_empty()
+    let _ = d.update(1073741824u32)
+    for _ in 0..11 { let _ = d.update(0u32) }
+    assert d.stage.frame==13 && d.card.success && d.stage.foe.wounds==1
+    let _ = d.update(2048u32)
+    let _ = d.update(1073741824u32)
+    assert d.card.paused && d.stage.frame==13
+    assert d.update(2u32) && !d.card.paused && !d.card.success
+    assert d.stage.frame==1 && d.stage.foe.wounds==0
+}
+
+test "all fighters can complete the displayed keys at full speed through the practice input buffer" {
+    for style in 0u64..FIGHTERS { verify_controls(style) }
+}
+
+fn verify_controls(style: u64) {
+    let d = Dojo { stage: Match { style }.start(1) }
+    for i in 0u64..(2*ROWS) {
+        d.card.selected = i
+        d.reset(false)
+        let item = drill(style,i)
+        for _ in 0..145 {
+            let cmd = item.coach(d.stage,d.card.cursor)
+            if cmd.action() && (d.card.cursor>0 || item.defense()) {
+                assert item.prompt(d.stage,d.card.cursor)=="NOW"
+            }
+            let keys = if !cmd.action() { 0u32 } else {
+                match item.key(d.card.cursor) {
+                    'J' => 1073741824u32
+                    'K' => 2147483648u32
+                    'L' => 4194304u32
+                    'H' => 8388608u32
+                    'U' => 33554432u32
+                    'I' => 67108864u32
+                    'O' => 134217728u32
+                    'G' => 268435456u32
+                    'S' => 32u32
+                    'C' => 16777216u32
+                    'V' => SKILL_KEY
+                    _ => 0u32
+                }
+            }
+            if cmd.x>0.0 { keys = keys | 128u32 }
+            let _ = d.update(keys)
+            if d.card.success { break }
+        }
+        let solved = if d.card.success { i } else { (style+1)*100+i }
+        assert solved==i
+        assert d.card.cursor==item.keys.len() && d.stage.hero.health==100
+    }
+}
+
+test "practice rejects unlinked hits and repeats a missed defensive cue" {
+    let d = Dojo { stage: Duel.new() }
+    d.card.selected = lesson_id("JU")
+    d.reset(false)
+    let _ = d.update(1073741824u32)
+    for _ in 0..39 { let _ = d.update(0u32) }
+    assert d.stage.hero.free() && !d.stage.hero.in_window()
+    let _ = d.update(33554432u32)
+    for _ in 0..24 { let _ = d.update(0u32) }
+    assert d.stage.combo==2 && !d.card.success
+    d.card.selected = 1
+    d.reset(false)
+    for _ in 0..99 { let _ = d.update(0u32) }
+    assert d.card.missed && d.stage.hero.health<100
+    for _ in 0..45 { let _ = d.update(0u32) }
+    assert !d.card.missed && d.stage.hero.health==100 && d.stage.foe.windup>0
+}
+
+test "a paused demonstration can step through impact in both directions" {
+    let d = Dojo { stage: Duel.new() }
+    for code in ["HJJL","GL","CJ"] {
+        d.card.selected = lesson_id(code)
+        d.reset(true)
+        assert !d.update(2048u32) && d.card.paused
+        assert !d.update(4u32) && d.stage.frame==1
+        for _ in 0..110 {
+            if d.card.success { break }
+            assert d.update(128u32)
+            let _ = d.update(0u32)
+        }
+        let at = d.stage.frame
+        let hit = d.stage.bursts[d.stage.bursts.len()-1].clone()
+        assert d.card.success && hit.born==at
+        let tip = d.stage.hero.motion.tip
+        let pivot = d.stage.foe.pos
+        let lens = d.stage.lens
+        assert d.update(64u32) && !d.card.success && d.stage.frame==at-1
+        assert !d.update(64u32) && d.stage.frame==at-1
+        assert d.update(8u32) && d.card.success && d.stage.frame==at
+        assert d.stage.hero.motion.tip.sub(tip).len_sq()<1e-14
+        assert d.stage.foe.pos.sub(pivot).len_sq()<1e-14 && d.stage.lens==lens
+        let now = d.stage.bursts[d.stage.bursts.len()-1]
+        assert now.origin.sub(hit.origin).len_sq()<1e-14 && hit.seed==now.seed
+        let _ = d.update(0u32)
+        assert d.card.paused && d.stage.frame==at
+        let _ = d.update(2048u32)
+        assert !d.card.paused && d.stage.frame==at+1
+    }
+}

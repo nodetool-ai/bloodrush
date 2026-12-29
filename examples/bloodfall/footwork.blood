@@ -1,0 +1,411 @@
+namespace game2d.bloodfall
+
+// The ankle is a world-space contact, independent of the facing transform.
+// During stance, neither the contact nor the boot yaw follows the root.
+struct Sole {
+    ankle: game2d.math3d.Vec3
+    yaw: f64
+    pitch: f64 = 0.0
+    start: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    start_yaw: f64 = 0.0
+    reverse: bool = false
+    goal: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    velocity: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    aim: f64 = 0.0
+    lift: f64 = 0.0
+    span: u64 = 0
+    step: u64 = 0
+    landing: u64 = 0
+    wet: f64 = 0.0
+    planted: bool = true
+}
+
+fn wrap_angle(a: f64) -> f64 {
+    std.f64.atan2(sin(a),cos(a))
+}
+
+// Drive torso motion from the actual step. Positive support means the
+// right leg carries the weight, positive turn brings the right hip forward.
+@derive(Copy)
+struct Balance {
+    support: f64 = 0.0
+    turn: f64 = 0.0
+    counter: f64 = 0.0
+    rise: f64 = 0.0
+    sway: f64 = 0.0
+}
+
+fn Sole.unloaded(s: Sole) -> f64 {
+    if s.planted || s.step==0 { return 0.0 }
+    sin(3.14159*s.step.to_f64()/s.span.to_f64())
+}
+
+fn Balance.transfer(mut gait: Balance, left: Sole, right: Sole, back: game2d.math3d.Vec3, stride: game2d.math3d.Vec3) {
+    let load = left.unloaded()-right.unloaded()
+    let split = left.ankle.sub(right.ankle)
+    let lead = left.velocity.sub(right.velocity)
+    let twist = split.add(lead.scale(1.48)).dot(back)/0.814
+    gait.support = gait.support+0.515*(load-gait.support)
+    gait.turn = gait.turn+0.517*(std.f64.clamp(twist,-1.0,1.0)-gait.turn)
+    gait.counter = gait.counter+0.343*(gait.turn-gait.counter)
+    // At a walk the pelvis rises over the support. In a sprint the bent
+    // leg takes the weight here and extends into the following flight.
+    let running = ease((std.f64.abs(stride.dot(back))-0.052)/0.022)
+    let rise = (2.0*load*load-1.0)*(0.036-0.081*running)
+    gait.rise = gait.rise+0.632*(rise-gait.rise)
+    gait.sway = gait.sway+0.372*(-23.0*gait.rise-gait.sway)
+}
+
+fn Blade.facing(b: Blade) -> game2d.render3d.Pose {
+    game2d.render3d.Pose.at(b.pos.add(b.motion.drag).add(v(0.0,b.height(),0.0)),if b.motion.active { b.motion.heading } else { b.yaw },0.0,0.0)
+}
+
+fn Blade.home(b: Blade, side: f64) -> Sole {
+    let frame = b.facing()
+    let pace = if b.slip>0 { 0.0 } else { b.motion.pace }
+    let x = side*(0.186-0.073*pace)
+    let wide = if side>0.0 && b.slip>8 { 0.221 } else { 0.0 }
+    let z = -side*0.287*(1.0-pace)-wide
+    let angle = if side>0.0 { -0.083 } else { 0.672 }
+    Sole { ankle: frame.point(v(x,0.092,z)), yaw: (if b.motion.active { b.motion.heading } else { b.yaw })+angle*(1.0-0.86*pace) }
+}
+
+fn Sole.plant(mut s: Sole, at: game2d.math3d.Vec3, yaw: f64, tick: u64) {
+    s.ankle = at
+    s.yaw = yaw
+    s.pitch = 0.0
+    s.landing = tick
+    s.step = 0
+    s.planted = true
+}
+
+fn Sole.swing(mut s: Sole, ticks: u64) {
+    s.start = s.ankle
+    s.start_yaw = s.yaw
+    s.aim = s.yaw
+    s.span = ticks
+    s.step = 1
+    s.planted = false
+}
+
+// Contacts on the curved outsole in boot_shape. With the heel raised,
+// support passes from the ball of the foot to the tip of the upturned toe.
+fn sole_clearance(pitch: f64) -> f64 {
+    let c = cos(pitch)
+    let s = sin(pitch)
+    let flat = 0.09*c+std.f64.max(0.102*s,-0.162*s)
+    let toe = std.f64.max(0.087816*c-0.201*s,0.076392*c-0.223*s)
+    0.002+std.f64.max(flat,toe)
+}
+
+fn Sole.pivot(s: Sole, takeoff: bool) -> game2d.math3d.Vec3 {
+    let toe = if takeoff { !s.reverse } else { s.reverse }
+    let axis = if toe { v(0.0,-0.087816,-0.201) } else { v(0.0,-0.09,0.102) }
+    let flat = if takeoff { game2d.render3d.Pose.at(s.start,s.start_yaw,0.0,0.0) }
+        else { game2d.render3d.Pose.at(s.goal,s.aim,0.0,0.0) }
+    let raised = game2d.render3d.Pose.at(uniform(0.0),s.yaw,s.pitch,0.0)
+    flat.point(axis).sub(raised.direction(axis))
+}
+
+fn Sole.travel(mut s: Sole, target: game2d.math3d.Vec3, yaw: f64, clearance: f64, tick: u64) {
+    let t = s.step.to_f64()/s.span.to_f64()
+    let h = sin(3.14159*t)
+    let q = ease(t)
+    // Commit the heel in the last third of flight. Retargeting all the
+    // way to touchdown makes a braking step reverse in mid air.
+    let change = if s.step==1 { 1.0 } else { ease((0.805-t)/0.49) }
+    s.goal = mix3(s.goal,target,change)
+    s.aim = s.aim+wrap_angle(yaw-s.aim)*change
+    if s.step==1 {
+        s.lift = clearance
+        let back = v(sin(s.aim),0.0,cos(s.aim))
+        s.reverse = s.goal.sub(s.start).dot(back)>0.139
+    }
+    let prior = ease((s.step-1).to_f64()/s.span.to_f64())
+    let remaining = (q-prior)/(1.0-prior)
+    let proposed = mix3(s.ankle,s.goal,remaining)
+    proposed.y = s.start.y*(1.0-q)+s.goal.y*q+s.lift*h*(1.0+0.151*cos(3.14159*t))
+    s.yaw = s.yaw+wrap_angle(s.aim-s.yaw)*remaining
+    let scale = 0.672*(s.lift/0.259)
+    let sign = if s.reverse { -1.0 } else { 1.0 }
+    s.pitch = -sign*h*(0.183+scale*cos(3.14159*t))
+    if s.start.y<0.097 && s.span>=8 && s.step<s.span {
+        if t<0.251 { proposed = mix3(proposed,s.pivot(true),ease((0.251-t)/0.162)) }
+        if t>0.817 { proposed = mix3(proposed,s.pivot(false),ease((t-0.817)/0.123)) }
+    }
+    let jump = proposed.sub(s.ankle)
+    let step = 0.225+std.f64.max(0.0,s.lift-0.1)*0.46
+    s.ankle = if jump.len_sq()>step*step { s.ankle.add(jump.normalized().scale(step)) } else { proposed }
+    if s.step>=s.span {
+        let landing = s.ankle
+        landing.y = 0.092
+        s.plant(landing,s.yaw,tick)
+        return
+    }
+    s.step = s.step+1
+}
+
+fn Blade.footwork(mut b: Blade, tick: u64, end: u64) {
+    let frame = b.facing()
+    let air = b.height()
+    let dash = sin(0.2244*b.dash.to_f64())
+    let approach = ((b.windup>0 && b.windup<=5) || b.swing>=12) && b.motion.reaction==0
+    let drift = frame.pos.sub(b.motion.last)
+    let hip = frame.point(b.motion.key.shift)
+    let travel = b.walking && drift.len_sq()>0.00006
+    let dir = if travel { b.motion.stride.normalized() } else { frame.z.scale(-1.0) }
+    let strafe = frame.x.dot(dir)
+    let lateral = std.f64.abs(strafe)>0.59
+    let sprint = b.motion.stride.len_sq()>0.004
+    let rush = b.rush && (b.windup>0 || b.swing>=12) && drift.len_sq()>0.004
+    let glide = b.dash>=4 || rush
+    let kick = b.art.kicking() && b.windup+b.swing>0 && b.motion.reaction==0
+    if b.feet.is_empty() {
+        let left = b.home(-1.0)
+        let right = b.home(1.0)
+        b.feet.push(left)
+        b.feet.push(right)
+    }
+    if b.motion.wheel>0 {
+        b.wheel_feet(tick)
+        return
+    }
+    // Start the step with the trailing leg. Running can briefly have both
+    // feet off the ground. A walk keeps the support leg locked until landing.
+    if travel && !b.motion.moving && b.feet[0].planted && b.feet[1].planted {
+        let trail = b.feet[0].ankle.sub(b.feet[1].ankle).dot(dir)
+        b.motion.lead = if lateral { if strafe>0.0 { 1u64 } else { 0u64 } }
+            else if trail<0.0 { 0u64 } else { 1u64 }
+    }
+    b.motion.moving = travel
+    let lead = b.motion.lead
+    for i in 0u64..2u64 {
+        let side = 2.0*i.to_f64()-1.0
+        let home = b.home(side)
+        let s = b.feet[i].clone()
+        let other = b.feet[1-i]
+        let target = home.ankle
+        let yaw = home.yaw
+        let clearance: f64 = 0.095
+        let ankle = s.ankle
+        if b.motion.slammed && end>0 {
+            b.slam_leg(mut s,frame,side,end)
+        } else if b.health==0 && end>3 && air<0.03 && (b.down==0 || end>7) {
+            let spill = ease((end.to_f64()-3.0)/21.0)
+            target = frame.point(v(side*(0.193+0.183*spill),0.097,-0.831-0.11*side))
+            s.ankle = mix3(ankle,target,spill*0.381)
+            s.yaw = s.yaw+wrap_angle(b.motion.heading-0.65*side-s.yaw)*0.3*spill
+            s.step = 0
+            s.pitch = 0.42*spill
+            s.ankle.y = 0.095+0.05*spill
+            s.planted = false
+        } else if b.down>0 {
+            b.falling_leg(mut s,frame,side,tick)
+        } else if b.slip>8 {
+            // End a running stride under the body before the hip folds
+            // over it. Still use a heel plant, never teleport a planted foot.
+            let start = b.slip==SLIP_TIME-1
+            let widen = start && side>0.0 && other.planted && ankle.sub(target).len_sq()>0.012
+            if widen || (!s.planted && (start || s.step==0)) { s.swing(6) }
+            if !s.planted { s.travel(target,yaw,0.038,tick) }
+        } else if kick {
+            b.kicking_leg(mut s,frame,side,tick)
+        } else if b.hop>0 && air>0.0 {
+            b.air_leg(mut s,frame,side)
+        } else if air>0.018 {
+            let tuck = ease(air/0.81)
+            let front = if side>0.0 { 1.0 } else { 0.0 }
+            let struck = b.motion.reaction>0 || (b.air>0 && !b.vault)
+            let swing = sin(0.142*b.motion.thrown.to_f64())
+            let z = if struck { 0.175+0.281*swing-(0.43+0.369*swing)*front } else { 0.623-1.071*front }
+            let fold = if struck { 0.037+0.061*swing+(0.151+0.074*swing)*front } else { 0.14+0.174*front }
+            let lifted = frame.point(v(side*0.223,0.09+fold,z))
+            s.ankle = mix3(home.ankle,lifted,tuck)
+            s.yaw = b.motion.heading-side*0.28*tuck
+            s.pitch = -(0.847-0.58*front)*tuck
+            s.planted = false
+            s.step = 0
+        } else if glide {
+            // A dash is one low bound. Drive off the rear leg, extend
+            // the front shin, and only plant once braking has begun.
+            let forward = if b.dash>0 { b.dodge } else { frame.z.scale(-1.0) }
+            let lead_leg = if std.f64.abs(forward.dot(frame.x))>0.65 {
+                side*forward.dot(frame.x)>0.0
+            } else { side*forward.dot(frame.z)<0.0 }
+            let speed = std.f64.min(1.0,std.f64.sqrt(drift.len_sq())/0.255)
+            if !s.planted || lead_leg || speed>0.425 {
+                let lead_z = if lead_leg { 0.38+0.08*(1.0-speed) } else { -0.399-0.196*speed }
+                let up = if lead_leg { 0.103+0.121*speed } else { 0.122+0.176*speed }
+                let dest = frame.point(v(0.162*side,up,-0.109*side)).add(forward.scale(lead_z))
+                let move_by = dest.sub(ankle)
+                let amount = std.f64.min(1.0,(0.127+0.218*speed)/std.f64.sqrt(std.f64.max(0.0001,move_by.len_sq())))
+                // Preserve momentum across a vault landing or a change
+                // from a sideways dash to a forward slash.
+                let change = move_by.scale(amount).sub(s.velocity)
+                let limit = 0.143
+                let impulse = if change.len_sq()>limit*limit { change.normalized().scale(limit) } else { change }
+                s.ankle = ankle.add(s.velocity).add(impulse)
+                s.pitch = if lead_leg { 0.223*speed } else { -0.813*speed }
+                s.yaw = s.yaw+0.36*wrap_angle(yaw-s.yaw)
+                s.planted = false
+                s.step = 0
+                if rush && lead_leg && !b.motion.legacy && b.swing>=12 && b.swing<=14 {
+                    // Finish the bound on the cut. The trailing toe can
+                    // still pass under the body after the point connects.
+                    let land = ease((15.0-b.swing.to_f64())/3.0)
+                    s.ankle.y = s.ankle.y+(0.092-s.ankle.y)*land
+                    s.pitch = s.pitch*(1.0-land)
+                    if b.swing==12 {
+                        let at = s.ankle
+                        s.plant(at,s.yaw,tick)
+                    }
+                }
+            }
+        } else if !s.planted && s.step==0 {
+            if s.ankle.y>0.193 {
+                s.swing(4)
+                s.travel(target,yaw,0.0,tick)
+            } else {
+                let at = s.ankle
+                at.y = 0.092
+                s.plant(at,s.yaw,tick)
+            }
+        } else {
+            if travel {
+                let span = if lateral { 9u64 } else if sprint { 15u64 } else { 16u64 }
+                let across = side*ankle.sub(frame.pos).dot(frame.x)
+                let pivot = lateral && across< -0.162 && (other.planted || other.step>=4)
+                let ready = i==lead && (other.planted || (sprint && other.step+1>=other.span))
+                if s.planted && (pivot || ready) {
+                    s.swing(span)
+                    b.motion.lead = 1-i
+                }
+                if !s.planted {
+                    let wait = (s.span-s.step).to_f64()+if lateral { 3.64 } else if sprint { 5.29 } else { 7.25 }
+                    let stance = if lateral { 0.241 } else { 0.135 }
+                    let offset = v(side*stance,0.092,-side*0.19*strafe)
+                    target = frame.point(offset).add(b.motion.stride.scale(wait))
+                    yaw = b.motion.heading-0.493*strafe-side*0.103
+                    clearance = if lateral { 0.127 } else if sprint { 0.293-0.081*std.f64.abs(strafe) } else { 0.136 }
+                }
+            } else if approach || b.dash>0 {
+                let forward = if b.dash>0 { b.dodge } else { frame.z.scale(-1.0) }
+                let leading = if forward.dot(frame.z)>0.0 { i==0 } else { i==1 }
+                let load = if b.dash>0 { 0.68+0.32*dash } else { 1.0 }
+                let lunge = !b.motion.legacy && b.dash==0 && !b.art.blunt()
+                let ahead = if lunge && leading && b.windup>0 {
+                    let frac = std.f64.min(1.0,b.windup.to_f64()/5.0)
+                    (if b.heavy { 0.44 } else { 0.24 })*frac
+                } else { 0.0 }
+                let width = if leading {
+                    if lunge { (if b.heavy { 0.64 } else { 0.51 })+ahead } else { 0.424 }
+                } else {
+                    if lunge { -0.52 } else { -0.427 }
+                }
+                target = frame.point(v(side*0.19,0.092,0.0)).add(forward.scale(width*load))
+                if leading {
+                    let duration = if b.dash>0 { 8u64 } else if b.windup>0 { b.windup+(if lunge { 4u64 } else { 3u64 }) } else { 4u64 }
+                    if s.planted && (b.windup>0 || b.dash>8) && target.sub(ankle).len_sq()>0.009 {
+                        s.swing(duration)
+                    }
+                } else if s.planted && target.sub(ankle).len_sq()>(if lunge { 0.42 } else { 0.178 }) {
+                    s.swing(7)
+                }
+                clearance = if leading { 0.117 } else { 0.179 }
+            } else {
+                let deflect_catch = b.motion.deflected && !b.motion.legacy && b.motion.reaction>0
+                if deflect_catch && side<0.0 {
+                    let t = b.motion.reaction.to_f64()
+                    let brace = ease(t/4.0)*ease((b.stagger.to_f64()-t)/11.0)
+                    target = target.add(frame.z.scale(0.32*brace)).sub(frame.x.scale(0.08*brace))
+                }
+                let offset = target.sub(ankle)
+                let pivot = std.f64.abs(wrap_angle(yaw-s.yaw))
+                let safe = other.planted
+                let hold = b.motion.following && b.recovery>0 && b.cut_age()<=b.cut_hold()
+                if hold && !b.motion.legacy && !b.art.blunt() {
+                    let base_z = if side>0.0 { if b.heavy { -0.64 } else { -0.51 } } else { 0.48 }
+                    target = frame.point(v(side*0.19,0.092,base_z))
+                }
+                let locked = hold || (side>0.0 && b.swing>5 && b.motion.reaction==0) ||
+                    (deflect_catch && side>0.0 && b.motion.reaction<9)
+                if s.planted && safe && !locked && (offset.len_sq()>0.024 || pivot>0.53) {
+                    s.swing(if b.motion.reaction>0 { 6u64 } else { 9u64 })
+                }
+                if b.motion.reaction>0 { target = target.add(b.velocity.scale(1.83)) }
+                if b.swing>5 && side>0.0 && !(hold && !b.motion.legacy && !b.art.blunt()) {
+                    let reach_z = if !b.motion.legacy && !b.art.blunt() {
+                        if b.heavy { 0.28 } else { 0.21 }
+                    } else { 0.16 }
+                    target = target.sub(frame.z.scale(reach_z))
+                }
+            }
+            if !s.planted { s.travel(target,yaw,clearance,tick) }
+        }
+        // Unweight a trailing toe at the edge of reach, even during a very
+        // fast dash cancel. Never pull a planted ankle across the ground.
+        if lateral && (s.landing==tick || !s.planted) {
+            let width = s.ankle.sub(frame.pos).dot(frame.x)*side
+            if width< -0.119 { s.ankle = s.ankle.add(frame.x.scale(side*std.f64.min(0.052,-0.119-width))) }
+        }
+        let root = hip.add(frame.x.scale(side*0.133))
+        let offset = s.ankle.sub(root)
+        offset.y = 0.0
+        let radius = if kick && side>0.0 { 1.051 }
+            else if b.motion.slammed { 0.952 }
+            else if b.health==0 { 0.711+0.241*ease((end.to_f64()-6.0)/13.0) }
+            else if b.down>0 { 0.952 }
+            else if !b.motion.legacy && !b.art.blunt() && (approach || (b.motion.following && b.recovery>0)) { 0.79 }
+            else { 0.711 }
+        if offset.len_sq()>radius*radius {
+            if s.planted {
+                // A forced toe-off still needs a complete stride. A short
+                // recovery here makes this foot plant twice in succession.
+                s.swing(if !travel { 6u64 } else if lateral { 9u64 } else { 14u64 })
+                b.motion.lead = 1-i
+            }
+            let h = std.f64.max(0.132,s.ankle.y)
+            s.ankle = root.add(offset.normalized().scale(radius))
+            s.ankle.y = h
+        }
+        if !s.planted && (kick || b.down>0 || b.hop>0 || b.motion.slammed) {
+            let k = b.motion.key
+            let pelvis = game2d.render3d.Pose.at(k.shift.add(v(0.0,0.943,0.0)),k.pelvis,-0.22*k.torso.y,0.261*k.torso.z)
+            let hip_joint = frame.point(pelvis.point(v(side*0.134,0.0,0.0)))
+            let leg = s.ankle.sub(hip_joint)
+            let reach = THIGH+SHIN-0.013
+            if leg.len_sq()>reach*reach { s.ankle = hip_joint.add(leg.normalized().scale(reach)) }
+        }
+        s.ankle.y = std.f64.max(s.ankle.y,sole_clearance(s.pitch))
+        s.velocity = if s.planted { uniform(0.0) } else { s.ankle.sub(ankle) }
+        b.feet[i] = move s
+    }
+    b.separate_boots(frame,tick)
+}
+
+// A late direction change can put the swinging boot in the path of a
+// planted one. Resolve on the free side, never by dragging the support.
+fn Blade.separate_boots(mut b: Blade, frame: game2d.render3d.Pose, tick: u64) {
+    let left = b.feet[0].ankle
+    let right = b.feet[1].ankle
+    let d = right.sub(left)
+    let planted_l = b.feet[0].planted && b.feet[0].landing!=tick
+    let planted_r = b.feet[1].planted && b.feet[1].landing!=tick
+    if d.len_sq()>=0.126 || (planted_l && planted_r) { return }
+    let fore = -frame.z.dot(d)
+    let side = frame.x.dot(d)
+    let width = 0.231
+    let clearance = 0.336
+    let crossing = std.f64.max(0.0,1.0-fore*fore/(clearance*clearance)-d.y*d.y/0.038)
+    let required = width*std.f64.sqrt(crossing)
+    if std.f64.abs(side)>=required { return }
+    let split = if planted_l { 0.0 } else if planted_r { 1.0 } else { 0.5 }
+    let move_by = frame.x.scale(required-side)
+    let depth = clearance*std.f64.sqrt(std.f64.max(0.0,1.0-side*side/(width*width)-d.y*d.y/0.038))
+    if side<0.026 && depth-std.f64.abs(fore)<required-side {
+        let sign = if fore<0.0 { -1.0 } else { 1.0 }
+        move_by = frame.z.scale(fore-sign*depth)
+    }
+    b.feet[0].ankle = left.sub(move_by.scale(split))
+    b.feet[1].ankle = right.add(move_by.scale(1.0-split))
+}

@@ -1,0 +1,285 @@
+namespace game2d.skyward
+
+// Build mono source material once, independently of listener and world state.
+// Layer amplitudes are relative. Spatial gains and impact energy belong to the mixer.
+priv struct Foley {
+    samples: Vec<f32>
+    rng: Scatter
+    tune: f64
+}
+
+priv const FOLEY_RATE: f64 = 48000.0
+priv const FOLEY_BLEND: u64 = 14400
+
+// An exponentially damped mode of a struck object. The second-order recurrence
+// computes a sinusoid from two previous samples without a per-sample trig call.
+priv fn Foley.mode(mut f: Foley, start: f64, hz: f64, decay: f64, gain: f64) {
+    let a = TAU*hz*f.tune/FOLEY_RATE
+    let r = std.f64.exp(-1.0/(decay*FOLEY_RATE))
+    let feedback = 2.0*r*cos(a)
+    let stop = std.num.min(f.samples.len(),((start+8.0*decay)*FOLEY_RATE).to_u64())
+    let x = 0.0
+    let y = gain*sin(a)*r
+    for i in (start*FOLEY_RATE).to_u64()..stop {
+        f.samples[i] = f.samples[i]+x.to_f32()
+        let next = feedback*y-r*r*x
+        x = y
+        y = next
+    }
+}
+
+// Difference of low passes with independent pole frequencies for each layer.
+// Zero decay is a sustained bed. Short layers stop after eight time constants.
+priv fn Foley.air(mut f: Foley, start: f64, attack: f64, decay: f64, low: f64, high: f64, gain: f64) {
+    let a = 1.0-std.f64.exp(-TAU*low/FOLEY_RATE)
+    let b = 1.0-std.f64.exp(-TAU*high/FOLEY_RATE)
+    let r = if decay > 0.0 { std.f64.exp(-1.0/(FOLEY_RATE*decay)) } else { 1.0 }
+    let stop = if decay > 0.0 { std.num.min(f.samples.len(),((start+attack+8.0*decay)*FOLEY_RATE).to_u64()) } else { f.samples.len() }
+    let bottom = 0.0
+    let top = 0.0
+    let band = 0.0
+    let level: f64 = 0.0
+    let rise = 1.0/std.f64.max(1.0,FOLEY_RATE*attack)
+    let volume = gain/std.f64.sqrt(b)
+    for i in (start*FOLEY_RATE).to_u64()..stop {
+        let n = f.rng.pick(-1.0,1.0)
+        bottom = bottom+a*(n-bottom)
+        top = top+b*(n-top)
+        // A second upper pole keeps wind and heavy impacts from hissing.
+        band = band+b*(top-bottom-band)
+        if level < 1.0 { level = std.f64.min(1.0,level+rise) }
+        else { volume = volume*r }
+        f.samples[i] = f.samples[i]+(band*volume*level).to_f32()
+    }
+}
+
+// Pitch relaxes as a membrane, a pocket of air, or a rubber shell loses tension.
+priv fn Foley.pressure(mut f: Foley, start: f64, from: f64, to: f64, decay: f64, gain: f64) {
+    let r = std.f64.exp(-1.0/(decay*FOLEY_RATE))
+    let sweep = r*r*r
+    let phase = 0.0
+    let bend = from-to
+    let volume = gain
+    let stop = std.num.min(f.samples.len(),((start+7.0*decay)*FOLEY_RATE).to_u64())
+    for i in (start*FOLEY_RATE).to_u64()..stop {
+        f.samples[i] = f.samples[i]+(sin(phase)*volume).to_f32()
+        phase = phase+TAU*(to+bend)*f.tune/FOLEY_RATE
+        volume = volume*r
+        bend = bend*sweep
+    }
+}
+
+// Granular close details sit above the continuous beds and foot impacts.
+priv fn Foley.rustle(mut f: Foley, start: f64, span: f64, count: u64, gain: f64) {
+    for _ in 0u64..count {
+        let t = f.rng.pick(0.0,1.0)
+        let high = f.rng.pick(3500.0,11900.0)
+        let decay = f.rng.pick(0.0015,0.011)
+        let level = gain*f.rng.pick(0.12,1.0)
+        f.air(start+span*t,0.0007,decay,high*0.31,high,level)
+    }
+}
+
+priv fn Foley.ambient(mut f: Foley, name: str) {
+    let seconds = f.samples.len().to_f64()/FOLEY_RATE
+    if name == "waterfall" {
+        // Turbulent body, spray, and brief rising bubble resonances.
+        f.air(0.0,0.0,0.0,38.0,223.0,1.24)
+        f.air(0.0,0.0,0.0,175.0,1210.0,0.75)
+        f.air(0.0,0.0,0.0,970.0,9200.0,0.31)
+        for _ in 0..98 {
+            let at = f.rng.pick(0.0,seconds)
+            let hz = f.rng.pick(420.0,2170.0)
+            let gain = f.rng.pick(0.05,0.37)
+            f.pressure(at,hz,hz*1.41,0.009,gain)
+        }
+    } else if name == "wind" {
+        f.air(0.0,0.0,0.0,42.0,138.0,0.98)
+        f.air(0.0,0.0,0.0,126.0,650.0,0.31)
+        f.air(0.0,0.0,0.0,655.0,4700.0,0.065)
+        for _ in 0..6 {
+            let at = f.rng.pick(0.0,seconds)
+            let cut = f.rng.pick(210.0,820.0)
+            f.air(at,0.48,0.66,92.0,cut,0.71)
+        }
+    } else if name == "foliage" {
+        f.air(0.0,0.0,0.0,270.0,2600.0,0.42)
+        f.rustle(0.0,seconds,190,0.34)
+        for _ in 0..11 {
+            let t = f.rng.pick(0.0,seconds)
+            f.air(t,0.13,0.19,1280.0,6200.0,0.39)
+            f.rustle(t,0.24,21,0.54)
+        }
+    } else {
+        f.air(0.0,0.0,0.0,67.0,220.0,0.43)
+        f.air(0.0,0.0,0.0,1000.0,3700.0,0.075)
+    }
+}
+
+priv fn Foley.body(mut f: Foley, name: str) {
+    if name == "land" || name == "step" || name == "jump" {
+        let heavy = name == "land"
+        let toe = f.rng.pick(0.018,0.047)
+        f.pressure(0.0,if heavy { 157.0 } else { 206.0 },if heavy { 53.0 } else { 89.0 },if heavy { 0.064 } else { 0.027 },0.72)
+        f.air(0.0,0.001,0.019,130.0,1390.0,0.95)
+        f.air(toe,0.007,0.024,280.0,3280.0,0.73)
+        f.rustle(0.001,0.083,19,0.48)
+        if heavy {
+            f.air(0.025,0.02,0.078,58.0,353.0,0.89)
+            f.rustle(0.05,0.17,28,0.33)
+        } else if name == "jump" {
+            f.air(0.019,0.056,0.092,120.0,776.0,1.10)
+            f.air(0.032,0.12,0.049,540.0,3500.0,0.56)
+        }
+    } else if name == "bird" {
+        // Breath noise under a short, continuously bending bird call.
+        for j in 0..2 {
+            let at = if j == 0 { 0.0 } else { 0.175 }
+            let length = f.rng.pick(0.083,0.146)
+            let base = f.rng.pick(1920.0,2430.0)
+            let phase = 0.0
+            let start = (at*FOLEY_RATE).to_u64()
+            let count = (length*FOLEY_RATE).to_u64()
+            f.air(at,0.012,0.027,2000.0,6000.0,0.09)
+            for i in 0u64..count {
+                let t = i.to_f64()/count.to_f64()
+                let bend = 830.0*sin(3.6*t)-540.0*t+53.0*sin(34.0*t)
+                let env = sin(TAU*0.5*t)
+                phase = phase+TAU*(base+bend)*f.tune/FOLEY_RATE
+                f.samples[start+i] = f.samples[start+i]+(env*env*(sin(phase)+0.13*sin(2.0*phase))).to_f32()
+            }
+        }
+    } else if name == "wing" {
+        for i in 0..3 {
+            let t = 0.136*i.to_f64()+f.rng.pick(0.0,0.008)
+            f.air(t,0.018,0.022,95.0,520.0,1.19)
+            f.air(t+0.013,0.016,0.026,520.0,3320.0,0.65)
+            f.rustle(t+0.009,0.04,6,0.28)
+        }
+    } else if name == "fall" {
+        f.air(0.0,0.24,0.148,264.0,3410.0,0.73)
+        f.air(0.042,0.28,0.108,57.0,515.0,1.29)
+        f.pressure(0.29,129.0,37.0,0.12,0.47)
+    } else if name == "crate" {
+        f.air(0.0,0.0004,0.008,340.0,5470.0,0.75)
+        f.mode(0.0,151.0,0.039,0.77)
+        f.mode(0.0,281.0,0.023,0.53)
+        f.mode(0.0,596.0,0.017,0.37)
+        f.mode(0.002,1731.0,0.012,0.16)
+        f.air(0.019,0.002,0.021,118.0,1410.0,0.34)
+    } else {
+        f.air(0.0,0.0007,0.008,310.0,2830.0,0.75)
+        f.pressure(0.0,253.0,96.0,0.055,0.91)
+        f.mode(0.001,417.0,0.032,0.21)
+    }
+}
+
+priv fn Foley.resonance(mut f: Foley, name: str) {
+    if name == "bell" {
+        // Brass shell modes, including a slightly split doublet for beating.
+        f.air(0.0,0.0004,0.012,410.0,6400.0,0.67)
+        f.mode(0.0,398.0,0.34,0.46)
+        f.mode(0.0,813.0,0.43,0.75)
+        f.mode(0.0,816.4,0.33,0.27)
+        f.mode(0.0,1129.0,0.27,0.34)
+        f.mode(0.0,1837.0,0.17,0.28)
+        f.mode(0.0,2960.0,0.11,0.15)
+    } else if name == "crystal" {
+        f.air(0.0,0.002,0.024,1600.0,7200.0,0.31)
+        f.mode(0.0,1371.0,0.137,0.46)
+        for _ in 0..8 {
+            let t = f.rng.pick(0.014,0.19)
+            let hz = f.rng.pick(2130.0,5700.0)
+            f.mode(t,hz,0.047,0.079)
+        }
+        f.mode(0.0,2253.0,0.098,0.35)
+        f.mode(0.0,3793.0,0.048,0.19)
+        f.air(0.01,0.035,0.057,220.0,1970.0,0.37)
+        f.pressure(0.005,377.0,790.0,0.021,0.38)
+    } else {
+        // Opening stone lock and a spreading cloud of short glass glints.
+        let win = name == "win"
+        let at = if win { 0.16 } else { 0.058 }
+        f.air(0.0,at,0.31,80.0,687.0,0.78)
+        f.pressure(at,142.0,44.0,0.19,0.64)
+        f.mode(at,247.0,0.35,0.25)
+        f.mode(at,611.0,0.26,0.18)
+        if win {
+            f.air(at,0.17,0.39,540.0,5300.0,0.41)
+        } else {
+            f.air(at,0.002,0.073,360.0,3510.0,0.57)
+            f.rustle(at,0.17,32,0.38)
+        }
+        let count: i64 = if win { 34 } else { 13 }
+        for _ in 0..count {
+            let t = at+f.rng.pick(0.0,if win { 0.81 } else { 0.28 })
+            let hz = f.rng.pick(1310.0,4930.0)
+            let gain = f.rng.pick(0.032,0.133)
+            f.mode(t,hz,0.089,gain)
+        }
+    }
+}
+
+// Crossfade the extra tail over the head with constant power. At wrap the
+// next sample is the actual successor in the noise process, not a fade to zero.
+priv fn Foley.finish(move f: Foley, frames: u64, hum: bool) -> Vec<f32> {
+    let looping = frames < f.samples.len()
+    let peak = 0.0001
+    let offset = 0.0
+    let output = Vec.with_capacity<f32>(frames)
+    for i in 0u64..frames {
+        let x = f.samples[i].to_f64()
+        if looping {
+            if i < FOLEY_BLEND {
+                let phase = TAU*0.25*i.to_f64()/FOLEY_BLEND.to_f64()
+                x = x*sin(phase)+f.samples[frames+i].to_f64()*cos(phase)
+            }
+            if hum {
+                // All partials and modulations close on whole cycles.
+                let a = TAU*i.to_f64()/frames.to_f64()
+                x = x+0.38*sin(329.0*a+0.92*sin(3.0*a))+0.14*sin(661.0*a)+0.07*sin(1621.0*a)
+            }
+        } else {
+            // Reject DC and subsonic thumps before tapering clip boundaries.
+            offset = offset+0.00235*(x-offset)
+            x = (x-offset)*std.f64.min(1.0,i.to_f64()/44.0)*std.f64.min(1.0,(frames-i-1).to_f64()/864.0)
+        }
+        peak = std.f64.max(peak,std.f64.abs(x))
+        output.push(x.to_f32())
+    }
+    let scale = (0.82/peak).to_f32()
+    for i in 0u64..frames { output[i] = output[i]*scale }
+    output
+}
+
+// 48 kHz mono. Use variants of short sounds to avoid repeating the same contact.
+fn foley(name: str, variant: u64) -> Vec<f32> {
+    let frames: u64 = match name {
+        "wind" => 288000
+        "waterfall" => 211200
+        "foliage" => 177600
+        "hum" => 192000
+        "step" => 11520
+        "jump" => 24480
+        "land" => 21600
+        "fall" => 48000
+        "bird" => 19200
+        "wing" => 23040
+        "bell" => 105600
+        "crate" => 12000
+        "ball" => 13920
+        "crystal" => 35520
+        "unlock" => 72000
+        "win" => 105600
+        _ => { return [] }
+    }
+    let looping = name == "wind" || name == "waterfall" || name == "foliage" || name == "hum"
+    let count = if looping { frames+FOLEY_BLEND } else { frames }
+    let rng = Scatter { state: (variant%65536).to_u32()*50287u32+137349u32 }
+    let tune = rng.pick(0.955,1.045)
+    let f = Foley { samples: Vec.filled<f32>(count,0.0f32), rng, tune }
+    if looping { f.ambient(name) }
+    else if name == "bell" || name == "crystal" || name == "unlock" || name == "win" { f.resonance(name) }
+    else { f.body(name) }
+    Foley.finish(move f,frames,name == "hum")
+}

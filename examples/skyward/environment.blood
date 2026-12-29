@@ -1,0 +1,172 @@
+namespace game2d.skyward
+
+// A small formation circles between the islands. Each wing has a shorter,
+// slower tip segment, lagging the upstroke at the shoulder.
+priv fn Painter.flock(mut p: Painter, origin: game2d.math3d.Vec3, t: f64) {
+    for i in 0..5 {
+        let j = i.to_f64()
+        let a = 0.32*t+j*0.21
+        let r = 6.3+1.18*cos(j*2.7)
+        let pos = origin.add(v(r*cos(a),0.66*sin(3.0*a)+0.4*sin(j*3.1),r*sin(a)))
+        p.root = game2d.render3d.Pose.at(pos,-a,0.0,0.24)
+        let hue = 0xfff8d7u32
+        let wave = 7.4*t-j*2.1
+        let flap = 0.06+0.21*sin(wave)
+        p.draw(p.s.rock,v(0.0,0.0,0.0),v(0.106,0.094,0.42),hue)
+        for side in [-1.0f64,1.0f64] {
+            let elbow = v(side*0.24,flap,0.0)
+            let tip = v(side*0.49,flap-0.084+0.13*sin(wave-1.1),-0.092)
+            p.link(p.s.box,v(0.0,0.0,0.05),elbow,0.042,0.13,hue)
+            p.link(p.s.box,elbow,tip,0.03,0.082,0x344354u32)
+        }
+    }
+    p.root = game2d.render3d.Pose {}
+}
+
+// Use a different repeat time for each leaf. Scale to zero at both ends
+// of the trajectory and fade the whole cluster with distance.
+priv fn Painter.breeze(mut p: Painter, center: game2d.math3d.Vec3, t: f64, amount: f64) {
+    p.material = 9u32
+    p.clearance = 2.7
+    for i in 0..28 {
+        let k = i.to_f64()
+        let phase = k*0.618+t*(0.204+0.047*cos(k))
+        let age = phase-std.f64.floor(phase)
+        let pos = center.add(v(age*3.6+1.6*sin(k*7.7)-0.37,3.0*(1.0-age)+0.22*sin(phase*11.0),
+            2.6*cos(k*8.34)+0.41*cos(phase*7.0)))
+        let size = sin(TAU*age*0.5)*amount
+        if i%3 == 0 {
+            p.put(p.s.gem,game2d.render3d.Pose { pos },uniform(size*0.053),0xffec9fu32,0.64)
+        } else {
+            p.turn(p.s.gem,pos,v(0.071,0.119,0.027).scale(size),
+                if i%2 == 0 { 0xff8062u32 } else { 0xffb193u32 },t+k,k+3.4*t,0.75*cos(phase*11.0))
+        }
+    }
+    p.material = 0u32
+    p.clearance = 0.0
+}
+
+fn environment(s: Shapes, g: Game, t: f64) -> Vec<f32> {
+    let p = Painter { s: s.clone() }
+    let eye = g.player.feet
+    for i in 0u64..g.islands.len() {
+        let tree = canopy(g.islands[i],i)
+        let distance = tree.sub(eye).len_sq()
+        if distance < 400.0 {
+            p.breeze(tree,t+i.to_f64(),std.f64.min(1.0,(400.0-distance)/200.0))
+        }
+    }
+    for i in 0..3 {
+        let j = i.to_f64()
+        let origin = v(if i%2 == 0 { 7.8 } else { -7.8 },4.1+j,-16.0-j*21.0)
+        if origin.sub(eye).len_sq() < 2401.0 { p.flock(origin,t+7.13*j) }
+    }
+    for i in 0u64..4u64 {
+        let distance = spring(i).pos.sub(eye).len_sq()
+        if distance < 1024.0 { p.spray(i,t,std.f64.min(1.0,(1024.0-distance)/340.0)) }
+    }
+    p.scene.batch()
+}
+
+// Share one transform between the masonry, falling water and spray.
+fn spring(i: u64) -> game2d.render3d.Pose {
+    let sign = if i%2 == 0 { 1.0 } else { -1.0 }
+    let j = i.to_f64()
+    return game2d.render3d.Pose.at(v(sign*(14.3+1.6*sin(j*4.2)),3.3+2.6*sin(j*3.9),-15.0-16.5*j),-sign*0.84,0.0,0.0)
+}
+
+fn Painter.aqueduct(mut p: Painter, i: u64, mut r: Scatter) {
+    p.root = spring(i)
+    let stone = 0x879ba0u32
+    let cap = 0xe9cea0u32
+    p.material = 2u32
+    p.draw(p.s.crown,v(0.0,-5.7,0.0),v(8.7,11.0,8.7),0x466278u32)
+    p.draw(p.s.pillar,v(0.0,-0.37,0.0),v(8.68,0.56,8.68),0x617680u32)
+    p.material = 1u32
+    p.draw(p.s.pillar,v(0.0,-0.105,0.0),v(8.62,0.22,8.62),0x539e5eu32)
+    for j in 0..15 {
+        let a = r.pick(0.0,TAU)
+        let x = cos(a)*3.94
+        if std.f64.abs(x) < 1.4 { continue }
+        let h = r.pick(2.4,6.9)
+        p.material = 2u32
+        p.draw(p.s.crown,v(x,-h*0.5,sin(a)*3.94),v(1.59,h,1.56),0x41586bu32)
+        p.material = 7u32
+        p.draw(p.s.rock,v(x,0.06,sin(a)*3.94),v(1.75,r.pick(0.6,1.52),1.77),0x327953u32)
+    }
+    // A chain of half arches with the outer bays broken at different heights.
+    p.material = 2u32
+    for side in [-1.0f64,1.0f64] {
+        let x = side*1.68
+        p.draw(p.s.pillar,v(x,1.67,0.0),v(0.79,3.34,0.88),stone)
+        p.draw(p.s.box,v(x,0.31,0.0),v(1.16,0.62,1.13),JADE)
+        p.draw(p.s.box,v(x,3.15,0.0),v(1.06,0.39,1.02),cap)
+        let h = r.pick(1.2,3.75)
+        p.draw(p.s.pillar,v(x*1.89,h*0.5,-1.46),v(0.71,h,0.84),stone)
+        for j in 0..3 {
+            p.draw(p.s.rock,v(x*1.89,h,0.24*j.to_f64()-1.69),v(0.82,0.33,0.59),0x548b51u32)
+        }
+    }
+    for j in 0..13 {
+        let a = (j.to_f64()-6.0)*TAU/26.0
+        let key = j == 6
+        if i%2 == 1 && j >= 4 && j < 8 { continue }
+        let size = if key { v(0.51,1.06,1.15) } else { v(0.447,0.65,0.9) }
+        p.turn(p.s.box,v(sin(a)*1.68,3.34+cos(a)*1.68,0.0),size,if key { cap } else { stone },0.0,0.0,-a)
+    }
+    p.material = 5u32
+    p.draw(p.s.box,v(0.0,0.032,0.32),v(2.09,0.096,7.92),0x41bdbcu32)
+    p.draw(p.s.curtain,v(0.0,0.0,0.0),uniform(1.0),0x51cfe0u32)
+    for j in 0..11 {
+        let lip = jet((j.to_f64()-5.0)*0.188,0.0)
+        p.draw(p.s.rock,lip,v(0.49,r.pick(0.17,0.37),0.66),0xe6ffffu32)
+    }
+    p.material = 0u32
+    p.root = game2d.render3d.Pose {}
+}
+
+priv fn Painter.spray(mut p: Painter, i: u64, t: f64, amount: f64) {
+    p.root = spring(i)
+    p.material = 9u32
+    for j in 0..45 {
+        let k = j.to_f64()
+        let phase = k*0.618+t*(0.6+0.19*sin(k))
+        let dt = phase-std.f64.floor(phase)
+        let pos = v(1.19*cos(11.02*k)*(1.0+dt),0.11+dt*(0.39-11.0*dt),4.4+dt*(2.11+0.66*sin(k)))
+        let scale = amount*sin(3.14*dt)
+        p.put(p.s.gem,game2d.render3d.Pose { pos },v(0.11,0.15+0.41*dt,0.11).scale(scale),0xddffffu32,0.28)
+    }
+    p.material = 0u32
+    p.root = game2d.render3d.Pose {}
+}
+
+test "skyward breeze and spray animate deterministically and disappear beyond range" {
+    let b = game2d.render3d.MeshBank {}
+    let s = Shapes.build(mut b)
+    let g = Game.new()
+    let a = environment(s,g,0.25)
+    assert a.len() > 0 && a.len()%20 == 0
+    assert a == environment(s,g,0.25)
+    assert a != environment(s,g,0.35)
+    for value in a { assert std.f32.is_finite(value) }
+    g.player.feet = v(200.0,0.0,0.0)
+    assert environment(s,g,0.25).len() == 0
+}
+
+test "skyward terrain batches stay within mesh and instance budgets" {
+    let b = game2d.render3d.MeshBank {}
+    let s = Shapes.build(mut b)
+    let data = landscape(s,Game.new())
+    let count = data.len()/20
+    assert count < 100000 && count > 0
+    let blades: u64 = 0
+    let vertices: u64 = 0
+    for i in 0u64..count {
+        let start = data[i*20+16].to_u64()
+        let n = data[i*20+17].to_u64()
+        assert start+n <= b.start() && n%3 == 0 && n > 0
+        if start == s.tuft.first { blades = blades+n/3 }
+        vertices = vertices+n
+    }
+    assert blades > 10000 && vertices < 12000000
+}

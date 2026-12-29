@@ -1,0 +1,81 @@
+namespace game2d.bloodfall
+
+// Each strike stores one seed and a launch frame. Reconstruct the same
+// ballistic sheet and individual drops on any frame, including still captures.
+fn Painter.burst(mut p: Painter, b: Burst, frame: u64, eye: game2d.math3d.Vec3) {
+    if p.review && b.art==.Throw {
+        // The fall kicks a low sheet outwards along the landing vector.
+        // Ticks continue partially through hit-stop, just like blade spray.
+        let age = (b.clock(frame)+1.4)/60.0
+        let now = (age*60.0).to_u64()
+        let pos = v(b.landing.x,0.067,b.landing.z)
+        let fade = ease((40.0-b.age.to_f64())/12.0)
+        for j in 0u64..2u64 {
+            let spill = Spill { born: 0, seed: b.seed+101u32+j.to_u32(), origin: pos,
+                velocity: b.dir.scale(1.34+j.to_f64()*0.49), force: (0.94+0.14*j.to_f64())*fade }
+            p.spill(spill,now)
+        }
+        p.pool(b,age+0.11,1.12*fade)
+        return
+    }
+    if b.art.blunt() { return }
+    let ticks = b.clock(frame)
+    if !b.sparks {
+        let age = (ticks+1.23)/60.0
+        let size: f64 = if b.fatal { 1.275 } else if b.power { 1.129 } else { 1.0 }
+        if p.review { size = size*1.103 }
+        p.material = 0u32
+        p.layer = 3.0
+        p.jets(b,age,size)
+        p.cast_off(b,ticks,size)
+        p.spatter(b,age,size)
+        p.pool(b,age,size)
+        return
+    }
+    if ticks>=28.0 { return }
+    let r = Scatter { state: b.seed }
+    p.material = 0u32
+    let fan = v(-b.dir.z,0.0,b.dir.x)
+    for i in 0..59 {
+        let t = ticks/60.0-r.pick(0.0,0.079)
+        let velocity = b.dir.scale(r.pick(-6.3,6.6)).add(fan.scale(r.pick(-2.2,2.2))).add(v(0.0,r.pick(-2.6,6.9),0.0))
+        if t<=0.0 || t>=0.37 { continue }
+        let pos = ballistics(b.origin,velocity,t)
+        let hot = ease(1.0-t/0.37)
+        let tail = ballistics(b.origin,velocity,std.f64.max(0.0,t-0.032*hot))
+        if pos.y>0.0 {
+            p.streak(pos,tail,0.021*hot,0xff8419u32,2.1*hot)
+            let core = mix3(tail,pos,0.58)
+            p.streak(core,pos,0.029*hot,if t<0.121 { LIGHT } else { 0xff9521u32 },4.1*hot)
+        }
+    }
+    if ticks<7.0 {
+        let flash = 1.0-ticks/7.0
+        let axis = impact_frame(b.origin,eye).x.scale(1.29*flash)
+        p.streak(b.origin.sub(axis),b.origin.add(axis),0.034*flash,LIGHT,6.0)
+        p.glow(p.s.gem,b.origin,uniform(0.19*flash),LIGHT,7.0)
+    }
+}
+
+fn Painter.weather(mut p: Painter, t: f64, center: game2d.math3d.Vec3) {
+    let r = Scatter { state: 873982u32 }
+    for i in 0..375 {
+        let x = r.pick(-7.0,7.0)
+        let z = r.pick(-8.0,3.8)
+        let phase = r.pick(0.0,1.0)+t*r.pick(1.29,2.03)
+        let y = 6.0*(1.0-phase+std.f64.floor(phase))
+        let pos = center.add(v(x+y*0.21,y,z))
+        p.turn(p.s.box,pos,v(0.003,0.19,0.003),0x89787bu32,0.0,0.0,-0.21)
+        if y < 0.38 { p.draw(p.s.ring,v(pos.x,0.009,pos.z),v(0.23-y*0.48,0.003,0.23-y*0.48),0x9c6c56u32) }
+    }
+    p.material = 9u32
+    for i in 0..150 {
+        let u = r.pick(0.0,1.0)+t*r.pick(0.09,0.23)
+        let age = u-std.f64.floor(u)
+        let a = r.pick(0.0,6.29)+t*3.0
+        let pos = v(r.pick(-10.0,7.0)+5.0*age+0.22*sin(a),5.8*(1.0-age),r.pick(-9.0,2.5))
+        if i%5 == 0 { p.glow(p.s.gem,pos,uniform(0.024),0xff8a26u32,3.8) }
+        else { p.turn(p.s.rock,pos,v(0.095,0.018,0.056),if i%3 == 0 { 0xf65918u32 } else { RED },a,a*0.79,a*1.2) }
+    }
+    p.material = 0u32
+}

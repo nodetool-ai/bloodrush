@@ -570,14 +570,25 @@ test "gfx visual richness: Ember Leap renders multi-color textured sprites (>20 
     assert gpu_rep.triangles == tris.len()
 }
 
-test "gfx guard: zero external PNG/image/audio asset files in src, examples, or tests" {
+test "gfx guard: only Sunder's bundled images and audio are allowed in src, examples, or tests" {
     provide { std.sys.Host } {
         let files: Vec<str> = []
         gfx_collect_all_files("src", mut files)?
         gfx_collect_all_files("examples", mut files)?
         gfx_collect_all_files("tests", mut files)?
-        assert files.len() > 0u64
+        // Sunder loads these files in paint.blood and sound.blood. Keep the
+        // check strict for new files, including those in Sunder's asset folder.
+        let bundled: Vec<str> = [
+            "examples/sunder/assets/sky.png"
+            "examples/sunder/assets/head.png"
+            "examples/sunder/assets/scale.png"
+            "examples/sunder/assets/blade.png"
+            "examples/sunder/assets/type.png"
+            "examples/sunder/assets/flight.wav"
+        ]
+        for path in bundled { assert files.contains(path) }
         for path in files {
+            if bundled.contains(path) { continue }
             assert !ends_with(path, ".png")
             assert !ends_with(path, ".PNG")
             assert !ends_with(path, ".jpg")

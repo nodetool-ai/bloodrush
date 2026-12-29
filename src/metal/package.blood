@@ -4,16 +4,31 @@ Package {
     deps: [
         Dep { name: "game2d.gpu", allow_ffi: true }
         Dep { name: "game2d.render2d" }
+        Dep { name: "game2d.render3d" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
     ffi: Ffi {
         symbols: ["g2_*"]
-        linux: Link { c_sources: ["unsupported.c"] }
-        windows: Link { c_sources: ["unsupported.c"] }
+        linux: Link {
+            c_sources: ["effects.c"]
+            include_dirs: ["vendor/wgpu-native/include"]
+            lib_dirs: ["vendor/wgpu-native/lib"]
+            libs: ["wgpu_native", "SDL3", "z", "m"]
+        }
+        windows: Link {
+            c_sources: ["effects.c"]
+            include_dirs: ["vendor/wgpu-native/include"]
+            lib_dirs: ["vendor/wgpu-native/lib"]
+            libs: ["wgpu_native", "SDL3", "zlib"]
+        }
         macos: Link {
             c_sources: ["effects.m"]
-            c_flags: ["-fobjc-arc"]
-            frameworks: ["Cocoa", "Metal", "QuartzCore", "AVFoundation"]
+            c_flags: ["-fobjc-arc", "-I/opt/homebrew/include"]
+            include_dirs: ["vendor/wgpu-native/include"]
+            lib_dirs: ["vendor/wgpu-native/lib"]
+            libs: ["wgpu_native", "SDL3", "z"]
+            ld_flags: ["-L/opt/homebrew/lib"]
+            frameworks: ["Cocoa", "QuartzCore"]
         }
     }
 }

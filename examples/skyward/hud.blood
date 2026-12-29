@@ -1,0 +1,216 @@
+namespace game2d.skyward
+
+// Design in a 1600 x 900 canvas. The renderer accepts fractions of the viewport.
+const HUD_INK: u32 = 0x102838u32
+const HUD_PAPER: u32 = 0xfff9e9u32
+const HUD_GOLD: u32 = 0xffd275u32
+
+@derive(Copy)
+struct Hud {
+    square: game2d.render3d.Mesh
+}
+
+priv fn hud_point(x: f64, y: f64) -> game2d.math3d.Vec3 {
+    game2d.math3d.Vec3.new(x / 1600.0, y / 900.0, 0.0)
+}
+
+fn Hud.rect(h: Hud, mut d: Vec<f32>, x: f64, y: f64, w: f64, height: f64, color: u32, alpha: f64) {
+    let pose = game2d.render3d.Pose { pos: hud_point(x,y), x: hud_point(w,0.0), y: hud_point(0.0,height) }
+    let item = game2d.render3d.Instance { mesh: h.square, pose, color }
+    item.overlay(mut d,alpha)
+}
+
+// Map the square's first triangle (-.5,-.5), (.5,-.5), (.5,.5) to a facet.
+priv fn Hud.facet(h: Hud, mut d: Vec<f32>, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, color: u32, alpha: f64) {
+    let pose = game2d.render3d.Pose {
+        pos: hud_point((ax+cx)*0.5,(ay+cy)*0.5), x: hud_point(bx-ax,by-ay), y: hud_point(cx-bx,cy-by)
+    }
+    let item = game2d.render3d.Instance { mesh: game2d.render3d.Mesh { first: h.square.first, count: 3 }, pose, color }
+    item.overlay(mut d,alpha)
+}
+
+priv fn Hud.stroke(h: Hud, mut d: Vec<f32>, x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32) {
+    let dx = x2-x
+    let dy = y2-y
+    let k = width / std.f64.sqrt(dx*dx+dy*dy)
+    let pose = game2d.render3d.Pose {
+        pos: hud_point((x+x2)*0.5,(y+y2)*0.5)
+        x: hud_point(dx*(1.0+k),dy*(1.0+k))
+        y: hud_point(-dy*k,dx*k)
+    }
+    let item = game2d.render3d.Instance { mesh: h.square, pose, color }
+    item.overlay(mut d,1.0)
+}
+
+// Glyphs are polylines, with pairs of digits giving points on a 6 x 8 grid.
+// Spaces lift the pen to start a new stroke.
+priv fn hud_glyph(c: u8) -> str {
+    match c {
+        'X' => "0068 6008"
+        'N' => "08006860"
+        'F' => "080060 0454"
+        'Z' => "00600868"
+        '-' => "1454"
+        '.' => "3738"
+        '+' => "0464 3137"
+        'A' => "083068 1555"
+        'B' => "08005061635404 5465675808"
+        'C' => "6150100107185867"
+        'D' => "08004062664808"
+        'E' => "60000868 0454"
+        'G' => "61501001071858676434"
+        'H' => "0008 0464 6068"
+        'I' => "103050 3038 1858"
+        'J' => "106067581807"
+        'K' => "0008 0560 2468"
+        'L' => "000868"
+        'M' => "0800346068"
+        'O' => "011050616758180701"
+        'P' => "08005061635404"
+        'Q' => "011050616658180701 4568"
+        'R' => "08005061635404 3468"
+        'S' => "615010010314546567581807"
+        'T' => "0060 3038"
+        'U' => "000718586760"
+        'V' => "003860"
+        'W' => "0018345860"
+        'Y' => "003460 3438"
+        '0' => "022040626648280602"
+        '1' => "123038 1858"
+        '2' => "011050616353050868"
+        '3' => "01105061635424 546567581807"
+        '4' => "5058 500565"
+        '5' => "600003536467581807"
+        '6' => "60100107185867655414"
+        '7' => "006028"
+        '8' => "011050616354140301 1405071858676554"
+        '9' => "6761501001031464 675808"
+        ':' => "3233 3637"
+        _ => ""
+    }
+}
+
+fn Hud.label(h: Hud, mut d: Vec<f32>, text: str, x: f64, y: f64, height: f64, color: u32) {
+    let s = height/8.0
+    let bytes: [u8] = text
+    let left = x - (bytes.len().to_f64()*9.0-3.0)*s*0.5
+    for ch in bytes {
+        let path = hud_glyph(ch)
+        let points: [u8] = path
+        let i: u64 = 0
+        let down = false
+        let px = 0.0
+        let py = 0.0
+        while i < points.len() {
+            if points[i] == ' ' {
+                down = false
+                i = i+1
+                continue
+            }
+            let nx = left + (points[i]-'0').to_f64()*s
+            let ny = y + ((points[i+1]-'0').to_f64()-4.0)*s
+            if down { h.stroke(mut d,px,py,nx,ny,s*1.1,color) }
+            px = nx
+            py = ny
+            down = true
+            i = i+2
+        }
+        left = left + 9.0*s
+    }
+}
+
+// Clipped corners maintain an even opacity across the entire backing.
+fn Hud.plate(h: Hud, mut d: Vec<f32>, x: f64, y: f64, w: f64, height: f64, cut: f64, color: u32, alpha: f64) {
+    h.rect(mut d,x,y,w-2.0*cut,height,color,alpha)
+    for sign in [-1.0f64,1.0f64] {
+        let edge = x + sign*w*0.5
+        let inner = edge - sign*cut
+        h.rect(mut d,(inner+edge)*0.5,y,cut,height-2.0*cut,color,alpha)
+        for side in [-1.0f64,1.0f64] {
+            let outer = y + side*height*0.5
+            let mid = outer - side*cut
+            h.facet(mut d,inner,outer,inner,mid,edge,mid,color,alpha)
+        }
+    }
+}
+
+priv fn Hud.gem(h: Hud, mut d: Vec<f32>, x: f64, y: f64, s: f64, filled: bool) {
+    let w = s*0.68
+    if filled {
+        h.facet(mut d,x-w,y,x,y-s,x,y,0xfff6b6u32,1.0)
+        h.facet(mut d,x,y,x,y-s,x+w,y,0xffd452u32,1.0)
+        h.facet(mut d,x-w,y,x,y+s,x,y,0xffb835u32,1.0)
+        h.facet(mut d,x,y,x,y+s,x+w,y,0xf0851du32,1.0)
+    } else {
+        for sign in [-1.0f64,1.0f64] {
+            h.stroke(mut d,x+sign*w,y,x,y-s,2.1,0xc0dcdau32)
+            h.stroke(mut d,x+sign*w,y,x,y+s,2.1,0x8db4bdu32)
+        }
+    }
+}
+
+priv fn Hud.wings(h: Hud, mut d: Vec<f32>, x: f64, y: f64, scale: f64) {
+    h.gem(mut d,x,y,12.0*scale,true)
+    for side in [-1.0f64,1.0f64] {
+        let s = scale*side
+        h.facet(mut d,x+s*7.0,y-scale*6.0,x+s*10.0,y+scale,x+s*30.0,y-scale*13.0,HUD_PAPER,1.0)
+        h.facet(mut d,x+s*10.0,y+scale*4.0,x+s*6.0,y+scale*10.0,x+s*24.0,y-scale*3.0,HUD_GOLD,1.0)
+    }
+}
+
+fn hud_two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn Hud.clock(h: Hud, mut d: Vec<f32>, tick: u64) {
+    let time = "${hud_two(tick / 3600)}:${hud_two((tick / 60) % 60)}"
+    let extra = (time.len()-5).to_f64()*24.75
+    h.plate(mut d,1468.0-extra*0.5,62.0,194.0+extra,56.0,11.0,HUD_INK,0.79)
+    let x = 1405.0-extra
+    let y = 64.0
+    let tau = 6.283185307179586
+    for i in 0u64..16u64 {
+        let a = tau*i.to_f64()/16.0
+        let b = tau*(i+1).to_f64()/16.0
+        h.stroke(mut d,x+12.0*std.f64.cos(a),y+12.0*std.f64.sin(a),x+12.0*std.f64.cos(b),y+12.0*std.f64.sin(b),2.3,HUD_GOLD)
+    }
+    h.rect(mut d,x,y-17.0,9.0,3.0,HUD_GOLD,1.0)
+    let angle = tau*(tick % 3600).to_f64()/3600.0
+    h.stroke(mut d,x,y,x+7.5*std.f64.sin(angle),y-7.5*std.f64.cos(angle),2.6,HUD_GOLD)
+    h.label(mut d,time,1491.0-extra*0.5,62.0,22.0,HUD_PAPER)
+}
+
+priv fn Hud.key(h: Hud, mut d: Vec<f32>, text: str, x: f64, y: f64) {
+    h.plate(mut d,x,y,18.0*text.len().to_f64()+18.0,34.0,5.0,HUD_PAPER,1.0)
+    h.label(mut d,text,x,y,16.0,HUD_INK)
+}
+
+priv fn hud(mut data: Vec<f32>, square: game2d.render3d.Mesh, g: Game, paused: bool, hints: bool) {
+    let h = Hud { square }
+    let width = 111.0+33.0*g.collected.len().to_f64()
+    h.plate(mut data,35.0+width*0.5,62.0,width,56.0,11.0,HUD_INK,0.79)
+    h.wings(mut data,81.0,63.0,1.0)
+    if !g.collected.is_empty() { h.rect(mut data,124.0,62.0,1.5,30.0,HUD_PAPER,0.35) }
+    for i in 0u64..g.collected.len() {
+        h.gem(mut data,152.0+33.0*i.to_f64(),62.0,14.0,g.collected[i])
+    }
+    h.clock(mut data,g.tick)
+    if paused || g.won {
+        h.rect(mut data,800.0,450.0,1600.0,900.0,0x061927u32,0.65)
+        h.wings(mut data,800.0,334.0,2.2)
+        h.label(mut data,"SKYWARD",800.0,393.0,19.0,HUD_GOLD)
+        h.label(mut data,if g.won { "GATE REACHED" } else { "PAUSED" },800.0,465.0,44.0,HUD_PAPER)
+        h.key(mut data,if g.won { "R" } else { "P" },733.0,560.0)
+        h.label(mut data,if g.won { "REPLAY" } else { "RESUME" },827.0,560.0,17.0,HUD_PAPER)
+    } else if g.score < g.crystals.len() && g.gate.sub(g.player.feet).len_sq() < 36.0 {
+        h.plate(mut data,800.0,830.0,534.0,66.0,13.0,HUD_INK,0.83)
+        h.label(mut data,"COLLECT ALL CRYSTALS",800.0,830.0,20.0,HUD_GOLD)
+    } else if hints {
+        h.plate(mut data,800.0,830.0,668.0,66.0,13.0,HUD_INK,0.83)
+        h.key(mut data,"WASD",531.0,830.0)
+        h.label(mut data,"MOVE",628.0,830.0,17.0,HUD_PAPER)
+        h.key(mut data,"SPACE",753.0,830.0)
+        h.label(mut data,"JUMP",860.0,830.0,17.0,HUD_PAPER)
+        h.key(mut data,"Q",950.0,830.0)
+        h.key(mut data,"E",991.0,830.0)
+        h.label(mut data,"ORBIT",1070.0,830.0,17.0,HUD_PAPER)
+    }
+}

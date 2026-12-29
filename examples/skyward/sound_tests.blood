@@ -1,0 +1,36 @@
+namespace game2d.skyward
+
+test "Skyward sound resets sample-exactly and pause freezes the mix" {
+    provide { std.sys.Host } {
+        let s = Soundscape.new()
+        assert s.prepare(Options {})
+        let g = Game.new()
+        let props = RigidProps.new(g)
+        let motion = MotionState {}
+        let camera = Follow {}.camera()
+        s.reset(g)
+        let a = s.render(g,props,motion,camera,Listening {})
+        assert a.len() == 1600 && s.peak > 0.0 && s.peak <= 0.961
+        let _ = s.render(g,props,motion,camera,Listening { paused: true })
+        let silence = s.render(g,props,motion,camera,Listening { paused: true })
+        assert s.ticks == 1
+        for x in silence { assert x == 0.0f32 }
+        s.reset(g)
+        assert s.render(g,props,motion,camera,Listening {}) == a
+        s.controls(8388608u32 | 4096u32 | 16777216u32)
+        assert s.panel && s.muted && !s.mix.binaural
+        s.controls(33554432u32)
+        assert s.levels[0] == 0.75
+        let _ = s.render(g,props,motion,camera,Listening {})
+        let muted = s.render(g,props,motion,camera,Listening {})
+        assert muted == silence && s.ticks == 3
+        // Friction and resting contacts should not retrigger a body.
+        props.world.contacts.push(game2d.physics3d.RigidContact {
+            a: 4, b: 0, mesh: true, point: props.cargo, normal: v(0.0,1.0,0.0), impulse: 2.0
+        })
+        let count = s.mix.voice_count()
+        s.contacts(props)
+        s.contacts(props)
+        assert s.mix.voice_count() == count+1
+    }
+}

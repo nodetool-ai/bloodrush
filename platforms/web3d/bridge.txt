@@ -1,0 +1,90 @@
+namespace game2d.skyward
+
+struct Browser {
+    g: Game
+    camera: Follow
+    props: RigidProps
+    shapes: Shapes
+    world: Vec<f32>
+    audio: Soundscape
+    motion: MotionState = MotionState {}
+    time: f64 = 0.0
+    started: bool = false
+    pilot: bool = false
+}
+
+@export("web3d_new")
+pub fn init(mut out: [f32]) -> u64 {
+    let bank = game2d.render3d.MeshBank {}
+    let shapes = Shapes.build(mut bank)
+    if bank.vertices.len()+1 > out.len() { return 0u64 }
+    out[0] = bank.vertices.len().to_f32()
+    for i in 0..bank.vertices.len() { out[i+1] = bank.vertices[i] }
+    let g = Game.new()
+    let audio = Soundscape.new()
+    if !audio.prepare() { return 0u64 }
+    audio.reset(g)
+    let world = landscape(shapes,g)
+    let props = RigidProps.new(g)
+    let camera = Follow { focus: g.checkpoint }
+    std.hot.box_new_shared(Browser { camera, props: move props, world: move world, shapes: move shapes, audio: move audio, g: move g })
+}
+
+@export("web3d_step")
+pub fn step(h: u64, keys: u32, mut out: [f32]) -> u32 {
+    if out.len() < 1610 { return 0u32 }
+    std.hot.try_with_box_mut<Browser,u32>(h,{ mut s =>
+        if keys & 2u32 != 0u32 {
+            s.g = Game.new()
+            s.props = RigidProps.new(s.g)
+            s.motion = MotionState {}
+            s.camera = Follow { focus: s.g.checkpoint }
+            s.audio.reset(s.g)
+            s.time = 0.0
+            s.pilot = keys & 1u32 != 0u32
+            s.started = s.pilot
+        }
+        let paused = keys & 2048u32 != 0u32
+        if !paused && !s.g.won {
+            s.time = s.time+game2d.types.FIXED_DT
+            s.camera.yaw = s.camera.yaw+0.039*axis(keys,65536u32,32768u32)
+            let input = controls(keys,s.camera.yaw)
+            if input.jump || input.x != 0.0 || input.z != 0.0 { s.started = true; s.pilot = false }
+            if s.started {
+                let falls = s.g.falls
+                let command = if s.pilot { s.g.pilot() } else { input }
+                s.g.step(command)
+                s.props.step(s.g)
+                let reset = falls != s.g.falls
+                s.camera.update(s.g,reset)
+                s.motion.update(s.g,reset)
+            }
+        }
+        let samples = s.audio.render(s.g,s.props,s.motion,s.camera.camera(),Listening { paused })
+        for i in 0u64..1600u64 { out[i] = samples[i] }
+        out[1600] = s.g.tick.to_f32()
+        out[1601] = s.g.score.to_f32()
+        out[1602] = s.g.falls.to_f32()
+        out[1603] = if s.g.won { 1.0f32 } else { 0.0f32 }
+        1u32
+    }) ?? 0u32
+}
+
+@export("web3d_frame")
+pub fn frame(h: u64, paused: bool, mut out: [f32]) -> u32 {
+    std.hot.try_with_box<Browser,u32>(h,{ s =>
+        let day = 0.5-0.5*cos(s.time*0.074)
+        let sun = game2d.render3d.Sun { center: s.camera.focus.add(v(0.0,0.0,-6.0)), radius: 22.0,
+            direction: v(-0.57,0.87-0.42*day,0.34+0.20*day), fog: 0.015+0.004*day }
+        let uniforms = s.camera.camera().uniforms(16.0/9.0,sun,s.time)
+        let data = s.world.clone()
+        data.append_copy(actors(s.shapes,s.g,s.time,s.motion))
+        data.append_copy(s.props.draw(s.shapes))
+        data.append_copy(environment(s.shapes,s.g,s.time))
+        hud(mut data,s.shapes.square,s.g,paused,false)
+        if data.len()+44 > out.len() { return 0u32 }
+        for i in 0..uniforms.len() { out[i] = uniforms[i] }
+        for i in 0..data.len() { out[i+44] = data[i] }
+        data.len().to_u32()
+    }) ?? 0u32
+}

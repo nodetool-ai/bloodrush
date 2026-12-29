@@ -1,0 +1,637 @@
+namespace game2d.bloodfall
+
+// The defeat and recovery clocks also trigger the armor, spray and audio.
+const BODY_CONTACT: u64 = 26
+const SLAM_CRASH: u64 = 7
+const FLICK_START: u64 = 42
+const FLICK_TICKS: u64 = 8
+
+// A slam lands on the hips. The shoulders and armor arrive two ticks later.
+fn Blade.body_contact(b: Blade) -> u64 {
+    if b.motion.slammed { SLAM_CRASH+2 } else { BODY_CONTACT }
+}
+
+// Key poses are in the fighter's facing frame. Keep the two palms on one
+// hilt. shift moves the pelvis, torso is (twist, forward pitch, bank),
+// hands is relative to the shoulder center and steel is (azimuth, elevation,
+// rotation about the blade). Distances are in world units, angles in radians.
+struct Key {
+    shift: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pelvis: f64 = 0.21
+    torso: game2d.math3d.Vec3 = game2d.math3d.Vec3 { x: 0.32, y: 0.13 }
+    hands: game2d.math3d.Vec3 = game2d.math3d.Vec3 { y: -0.24, z: -0.457 }
+    steel: game2d.math3d.Vec3 = game2d.math3d.Vec3 { y: 0.326 }
+    // At full extension the left hand can leave the grip. Its target is
+    // an offset from the shoulder in the fighter's facing frame.
+    loosen: f64 = 0.0
+    reach: game2d.math3d.Vec3 = game2d.math3d.Vec3 { x: -0.293, y: -0.337, z: -0.299 }
+}
+
+fn mix3(a: game2d.math3d.Vec3, b: game2d.math3d.Vec3, t: f64) -> game2d.math3d.Vec3 {
+    a.add(b.sub(a).scale(t))
+}
+
+fn Key.blend(k: Key, z: Key, t: f64) -> Key {
+    // Roll about the long axis always takes the nearer route. Elevation
+    // stays unwrapped, so an overhead cut still travels above the head.
+    let steel = mix3(k.steel,z.steel,t)
+    steel.z = k.steel.z+wrap_angle(z.steel.z-k.steel.z)*t
+    Key { shift: mix3(k.shift,z.shift,t), pelvis: k.pelvis+(z.pelvis-k.pelvis)*t,
+        torso: mix3(k.torso,z.torso,t), hands: mix3(k.hands,z.hands,t),
+        loosen: k.loosen+(z.loosen-k.loosen)*t, reach: mix3(k.reach,z.reach,t), steel }
+}
+
+// Power originates in the hips. Shoulders uncurl next, and the hands
+// accelerate last. Advance the sword fastest at contact, carrying the
+// tangent of its arc across the hit-stop.
+struct Cut {
+    coil: Key
+    contact: Key
+    finish: Key
+}
+
+fn Blade.cut_keys(b: Blade) -> Cut {
+    if b.art!=.Slash { return b.special_keys() }
+    if b.heavy {
+        // Two-handed overhead cut. Sky Break folds farther on the way down.
+        let leap = if b.stage==3 { 1.0 } else { 0.0 }
+        return Cut {
+            coil: Key { shift: v(-0.066,-0.171,0.135), pelvis: -0.15,
+                torso: v(-0.572,0.047,-0.103), hands: v(0.392,0.324,-0.443),
+                steel: v(-0.659,2.42+0.29*leap,-0.24) }
+            contact: Key { shift: v(0.044,-0.116,-0.132), pelvis: 0.372,
+                torso: v(0.452,0.37,0.048), hands: v(0.002,0.016,-0.658),
+                steel: v(-0.013,0.073-0.09*leap,0.0) }
+            finish: Key { shift: v(0.079,-0.212,-0.197), pelvis: 0.49,
+                torso: v(0.688,0.58+0.17*leap,0.087), hands: v(-0.189,-0.42,-0.381),
+                steel: v(-0.54,-0.93,0.26) }
+        }
+    }
+    if b.stage==2 {
+        // Start on the side where the previous cut finished.
+        let m = if b.motion.from.steel.x>0.0 { -1.0 } else { 1.0 }
+        return Cut {
+            coil: Key { shift: v(0.067,-0.235,-0.039), pelvis: 0.491*m,
+                torso: v(0.815*m,0.557,0.135*m), hands: v(-0.289*m,-0.32,-0.357),
+                steel: v(-1.22*m,-0.663,-2.16*m) }
+            contact: Key { shift: v(0.012,-0.112,-0.114), pelvis: 0.134,
+                torso: v(0.249,0.269,-0.1), hands: v(0.0,-0.198,-0.613),
+                steel: v(-0.035*m,-0.038,-2.59*m) }
+            finish: Key { shift: v(-0.052,0.041,-0.078), pelvis: -0.179,
+                torso: v(-0.395*m,-0.041,-0.213*m), hands: v(0.245*m,0.195,-0.442),
+                steel: v(0.831*m,1.411,-2.804*m) }
+        }
+    }
+    if b.rush || !b.reverse {
+        // A low draw from the left hip throws a nearly horizontal backhand.
+        return Cut {
+            coil: Key { shift: v(-0.008,-0.227,0.138), pelvis: 0.395,
+                torso: v(0.789,0.432,0.087), hands: v(-0.307,-0.271,-0.317),
+                steel: v(-1.94,-0.27,-1.7) }
+            contact: Key { shift: v(0.06,-0.181,-0.145), pelvis: 0.05,
+                torso: v(0.112,0.387,-0.07), hands: v(-0.021,-0.103,-0.652),
+                steel: v(-0.018,0.071,-1.89) }
+            finish: Key { shift: v(-0.052,-0.108,-0.107), pelvis: -0.265,
+                torso: v(-0.621,0.218,-0.11), hands: v(0.343,-0.012,-0.365),
+                steel: v(1.562,0.421,-1.91) }
+        }
+    }
+    return Cut {
+        coil: Key { shift: v(-0.062,-0.154,0.107), pelvis: -0.259,
+            torso: v(-0.65,0.266,-0.175), hands: v(0.387,0.167,-0.412),
+            steel: v(1.612,1.147,0.572) }
+        contact: Key { shift: v(0.061,-0.113,-0.116), pelvis: 0.432,
+            torso: v(0.458,0.313,0.084), hands: v(0.014,-0.082,-0.645),
+            steel: v(0.021,0.061,0.613) }
+        finish: Key { shift: v(0.08,-0.165,-0.161), pelvis: 0.563,
+            torso: v(0.858,0.448,0.174), hands: v(-0.301,-0.289,-0.344),
+            steel: v(-1.307,-0.603,0.81) }
+    }
+}
+
+fn Blade.swing_keys(b: Blade) -> Cut {
+    let c = b.cut_keys()
+    if b.art.kicking() { return c }
+    let crowd = ease((1.81-b.motion.range)/0.42)
+    if b.art==.Willow { c.coil.shift.z = c.coil.shift.z+0.081*crowd }
+    if b.art==.Thrust || b.art==.IceFang {
+        let close = ease((2.64-b.motion.range)/0.81)
+        c.coil.hands.z = c.coil.hands.z+0.185*close
+        c.coil.steel.x = c.coil.steel.x+0.453*ease((2.81-b.motion.range)/0.68)
+        if b.motion.passed {
+            // Pull an overextended point outside before the counter rises.
+            c.contact.steel.y = 0.214
+            c.finish.torso = v(0.523,0.278,-0.047)
+            c.finish.hands = v(0.41,0.142,-0.404)
+            c.finish.steel = v(1.126,0.428,1.33)
+        }
+    }
+    c.contact.shift.z = c.contact.shift.z+0.128*crowd
+    c.contact.hands.z = c.contact.hands.z+0.189*crowd
+    c.contact.torso.y = c.contact.torso.y-0.132*crowd
+    if b.motion.checked && b.swing>12 { c.contact = b.checked_cut() }
+    c
+}
+
+// Measured from the cutting frame. The recovery clock starts three ticks
+// earlier and keeps running after the active swing has expired.
+fn Blade.cut_age(b: Blade) -> f64 {
+    if b.swing==0 { b.strike().recovery.to_f64()-3.0-b.recovery.to_f64() }
+    else { 12.0-b.swing.to_f64() }
+}
+
+fn Blade.cut_hold(b: Blade) -> f64 {
+    if b.art==.Sweep { 12.0 }
+    else if b.art==.Moon || b.art==.Dive || b.heavy { 10.0 }
+    else if b.art==.Slash { 5.0 }
+    else { 6.0 }
+}
+
+fn Blade.cut_pose(b: Blade, rest: Key) -> Key {
+    let c = b.swing_keys()
+    if b.art.kicking() { return b.kick_key(c,rest) }
+    if b.windup > 0 {
+        let age = (b.charge-b.windup).to_f64()
+        let duration = b.charge.to_f64()
+        let u = age/duration
+        // Long enemy tells keep moving slowly through the last part of the coil.
+        let wind = if b.charge<=6 { 0.79*ease(u)+0.21*u } else { 0.69*ease(u*1.46)+0.31*ease(u) }
+        let k = b.motion.from.blend(c.coil,wind)
+        // The sword follows the rider up. The leg impulse is common to
+        // all jump attacks even if the player attacks before takeoff.
+        if b.hop>0 && b.art.aerial() {
+            let leap = b.jump_key(rest)
+            let ready = ease(1.0-b.windup.to_f64()/11.0)
+            k = leap.blend(k,0.25*wind+ready*(1.0-0.25*wind))
+            if b.art==.Dive {
+                // Extend past the brow as the guard crosses eye level.
+                let raised = (k.hands.y+0.094)/0.447
+                k.hands.z = k.hands.z-0.114*sin(3.14159*std.f64.clamp(raised,0.0,1.0))
+            }
+        }
+        // Let the sword begin moving while the hips are already unwinding.
+        let start = 0.104*ease(1.0-b.windup.to_f64()/3.49)
+        k.steel = mix3(k.steel,c.contact.steel,start)
+        k.shift = mix3(b.motion.from.shift,c.coil.shift,ease(1.45*u))
+        if b.hop>0 { k.shift = mix3(b.jump_key(rest).shift,k.shift,ease(1.0-b.windup.to_f64()/9.0)) }
+        k.pelvis = k.pelvis+(c.contact.pelvis-k.pelvis)*0.37*ease(1.0-b.windup.to_f64()/5.0)
+        if b.art==.Thrust || b.art==.IceFang {
+            let drive = ease(1.0-b.windup.to_f64()/4.6)
+            k.torso.x = k.torso.x+0.37*drive
+            k.shift.z = k.shift.z-0.139*drive
+        }
+        return k
+    }
+    let t = b.cut_age()
+    if b.art==.BloodArt && t>=0.0 { return b.finish_art(c,t,rest) }
+    let k = c.contact.clone()
+    if t<0.0 {
+        let u = (4.0+t)*0.25
+        k = c.coil.blend(c.contact,ease(u))
+        let steel = 0.084+u*(0.791+0.125*u)
+        k.steel = mix3(c.coil.steel,c.contact.steel,steel)
+        k.hands = mix3(c.coil.hands,c.contact.hands,u*(0.46+0.54*u))
+        if b.heavy && b.art!=.BloodArt {
+            // Lead with the elbows while the point passes over the head.
+            k.hands.y = k.hands.y-0.079*sin(u*3.14159)
+        }
+        k.pelvis = c.coil.pelvis+(c.contact.pelvis-c.coil.pelvis)*ease(0.53+0.56*u)
+        k.shift = mix3(c.coil.shift,c.contact.shift,ease(0.18+0.82*u))
+        if b.art==.Thrust || b.art==.IceFang {
+            k.torso = mix3(c.coil.torso,c.contact.torso,ease(0.34+0.66*u))
+            k.shift = mix3(c.coil.shift,c.contact.shift,ease(0.398+0.602*u))
+            k.reach = k.reach.add(v(-0.164,0.063,0.0).scale(sin(3.14159*u)))
+        }
+    } else {
+        let extent = if b.art==.Thrust || b.art==.IceFang { if b.motion.passed { 3.0 } else { 2.0 } }
+            else if b.art==.Moon || b.art==.Sweep || b.art.powered() { 6.0 } else { 4.0 }
+        let u = std.f64.min(1.0,t/extent)
+        k = c.contact.blend(c.finish,ease(u))
+        k.steel = mix3(c.contact.steel,c.finish.steel,u*(1.701-0.701*u))
+        k.steel = k.steel.add(b.motion.correction.scale((1.0-u)*(1.0-u)))
+        k.hands = mix3(c.contact.hands,c.finish.hands,u*(1.62-0.62*u))
+        let hold = if b.art==.Thrust || b.art==.IceFang { 4.0 } else { extent }
+        let tail = if b.motion.following || (b.art.powered() && b.art!=.Ward) { b.strike().recovery.to_f64()-4.0 } else { 12.0 }
+        if b.motion.following { hold = b.cut_hold() }
+        if b.art==.Bell { hold = 14.0 }
+        if b.art==.Hook { hold = 8.0 }
+        let progress = (t-hold)/(tail-hold)
+        let relax = ease(progress)
+        if b.motion.following {
+            // Keep long holds alive with a slight overshoot, sinking settle,
+            // and breath before pushing through the rear leg into recovery.
+            if !b.motion.legacy && t>extent && hold>extent {
+                let s = std.f64.clamp((t-extent)/(hold-extent),0.0,1.0)
+                let over = sin(3.14159*std.f64.clamp(s*1.45,0.0,1.0))*(1.0-s)
+                let breath = sin(3.14159*s)
+                let sink = ease(s)*(1.0-ease(progress*1.15))
+                k.shift.y = k.shift.y-0.052*breath-0.032*sink
+                k.torso.x = k.torso.x+0.105*over
+                k.torso.y = k.torso.y+0.092*breath+0.058*over
+                k.hands.y = k.hands.y-0.044*over-0.036*sink
+                k.steel.y = k.steel.y-0.105*over-0.068*sink
+            }
+            // Push through the rear leg, unwind the trunk, then collect
+            // the blade. Keep the point moving until just before control.
+            let hips = ease((progress-0.034)/0.88)
+            let chest = ease((progress-0.098)/0.86)
+            let hands = ease((progress-0.16)/0.84)
+            let exit = k.clone()
+            k = exit.blend(rest,hands)
+            k.shift = mix3(exit.shift,rest.shift,hips)
+            k.pelvis = exit.pelvis+(rest.pelvis-exit.pelvis)*hips
+            k.torso = mix3(exit.torso,rest.torso,chest)
+            k.shift.y = k.shift.y-0.021*sin(hips*3.14159)
+            relax = hands
+        } else {
+            k = k.blend(rest,relax)
+            k.shift.y = k.shift.y-0.061*sin(relax*3.14159)
+        }
+        if b.art==.Thrust && b.motion.passed {
+            // Return the trailing arm below the elbow while the sword
+            // withdraws. Folding straight across the shoulder flips it.
+            k.reach = mix3(c.contact.reach,v(-0.352,-0.309,-0.413),ease(t/8.0))
+            k.loosen = 1.0-ease((t-6.0)/6.0)
+        } else if b.art==.Thrust || b.art==.IceFang { k.reach.x = k.reach.x-0.215*sin(3.14159*relax) }
+    }
+    k
+}
+
+struct Motion {
+    legacy: bool = false
+    following: bool = false
+    slammed: bool = false
+    key: Key = Key {}
+    from: Key = Key {}
+    brace: Key = Key {}
+    correction: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    heel: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    support: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    wheel: u64 = 0
+    tumbling: bool = false
+    heading: f64 = 0.0
+    hair: f64 = 0.0
+    flutter: f64 = 0.0
+    gaze: f64 = 0.0
+    incline: f64 = 0.0
+    glance: f64 = 0.0
+    pace: f64 = 0.0
+    gait: Balance = Balance {}
+    land: u64 = 0
+    thrown: u64 = 0
+    spread: f64 = 0.0
+    above: f64 = 0.0
+    // Reactions start at the interrupted pose, including at a parry.
+    reaction: u64 = 0
+    side: f64 = 1.0
+    force: f64 = 0.0
+    blow: Technique = .Slash
+    bound: bool = false
+    deflected: bool = false
+    checked: bool = false
+    passed: bool = false
+    last: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    last_tip: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    tip: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    crown: game2d.math3d.Vec3 = game2d.math3d.Vec3 { y: 2.0 }
+    last_grip: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    palm: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    near: f64 = 0.0
+    range: f64 = 2.4
+    drag: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    stride: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    carry: f64 = 0.0
+    lead: u64 = 0
+    moving: bool = false
+    active: bool = false
+}
+
+fn Blade.relaxed(b: Blade, time: f64) -> Key {
+    let t = time*2.85+b.style.to_f64()*0.887
+    let inhale = sin(t)
+    let fatigue = 1.0-b.health.to_f64()/b.maximum.to_f64()
+    let breath = (1.0+0.69*fatigue)*inhale
+    let ready = Key {
+        shift: v(0.012+0.018*sin(t*0.52),0.012*breath-0.028*fatigue,0.024*cos(t*0.52))
+        pelvis: 0.216+0.028*cos(t*0.59)
+        torso: v(0.337+0.063*sin(t*0.61),0.142-0.034*breath+0.061*fatigue,0.017*cos(t))
+        hands: v(-0.032+0.024*cos(t),-0.227+0.012*inhale,-0.468-0.024*cos(t))
+        steel: v(0.046*sin(t*0.6),0.348+0.061*sin(t-0.83),0.04)
+    }
+    if b.style==WOLF {
+        ready.steel = v(0.992,-0.193+0.067*inhale,1.016)
+        ready.hands = v(0.436,-0.166,-0.354)
+        ready.shift.y = ready.shift.y-0.096
+        ready.torso = v(-0.49,0.294-0.031*breath,-0.157)
+        ready.loosen = 1.0
+        ready.reach = v(0.053,-0.178,-0.557)
+    } else if b.style==MONK {
+        ready.steel = v(0.617,1.952+0.029*breath,0.241)
+        ready.hands = v(0.447,-0.034,-0.207)
+        ready.loosen = 1.0
+        ready.reach = v(-0.114,0.117,-0.543)
+        ready.torso = v(-0.35,0.054-0.03*breath,0.041)
+    } else if b.style==VIPER {
+        ready.steel = v(-0.854,0.674+0.041*breath,-1.23)
+        ready.hands = v(-0.167,-0.301,-0.429)
+        ready.torso = v(0.68,0.476-0.038*breath,0.172)
+        ready.shift.y = ready.shift.y-0.168
+    } else if b.style==FOX {
+        ready.steel = v(2.491,-0.443+0.069*breath,1.64)
+        ready.hands = v(0.474,-0.293,0.119)
+        ready.shift.y = ready.shift.y-0.076
+        ready.torso = v(-0.764,0.261-0.031*breath,-0.106)
+        ready.loosen = 1.0
+        ready.reach = v(-0.153,0.114,-0.469)
+    } else if b.style==2 {
+        ready.steel = v(0.59,0.926+0.04*breath,0.68)
+        ready.hands = v(0.216,-0.146,-0.431)
+        ready.torso.x = -0.189
+    } else if b.style==3 {
+        ready.steel = v(-0.745,0.099+0.062*breath,-0.36)
+        ready.hands = v(-0.245,-0.247,-0.471)
+        ready.shift.y = ready.shift.y-0.068
+    }
+    let pace = b.motion.pace
+    if pace>0.001 {
+        let gait = b.motion.gait
+        let frame = b.facing()
+        let run = b.motion.stride.normalized()
+        let forward = -frame.z.dot(run)
+        let side = frame.x.dot(run)
+        let bank = std.f64.clamp(side,-1.0,1.0)
+        let travel = Key {
+            shift: v(0.056*gait.support+0.022*bank,-0.065+gait.rise,0.041*forward)
+            pelvis: 0.055+0.258*gait.turn-0.427*bank
+            torso: v(0.206-0.212*gait.counter-0.183*bank,0.216+0.192*forward+0.81*gait.rise,-0.094*gait.support-0.154*bank)
+            hands: v(0.066*gait.counter-0.059*bank,-0.204-0.81*gait.rise,-0.481+0.027*gait.support)
+            steel: v(0.15+0.136*gait.support,-0.109+0.102*gait.sway,0.5+0.079*gait.counter)
+        }
+        ready = ready.blend(travel,pace)
+    }
+    // At fencing distance draw the point outside the opponent's face.
+    // The inside line opens again as soon as the other sword withdraws.
+    let near = b.motion.near
+    if b.style<2 || (b.style>=WOLF && pace>0.56) {
+        ready.steel.x = ready.steel.x+near*(0.39+0.12*pace)
+        ready.steel.y = ready.steel.y+near*0.172
+        ready.hands.z = ready.hands.z+near*0.068
+        ready.hands.x = ready.hands.x+near*0.067
+    }
+    ready
+}
+
+fn Blade.guard_pose(b: Blade) -> Key {
+    let load = if b.deflect>0 { sin(b.deflect.to_f64()*0.392699) } else { 0.0 }
+    Key {
+        shift: v(-0.042,-0.129-0.114*load,0.084+0.059*load)
+        pelvis: -0.067
+        torso: v(-0.117-0.241*load,0.23+0.062*load,-0.124)
+        hands: v(0.116,-0.184+0.303*load,-0.376-0.104*load)
+        steel: v(-0.591-0.68*load,0.91+0.632*load,-0.87)
+    }
+}
+
+fn Blade.react(mut b: Blade, side: f64, force: f64, blocked: bool) {
+    b.motion.blow = .Slash
+    b.motion.from = if blocked { b.checked_cut() } else { b.motion.key.clone() }
+    b.motion.reaction = 1
+    b.motion.force = force
+    b.motion.side = side
+    b.motion.deflected = blocked
+}
+
+// Keep the reaction clock fixed once posing starts. Rendering, equipment
+// release and effects must all see the same head and hand transforms.
+fn Blade.reaction_span(b: Blade) -> u64 {
+    if b.motion.legacy || b.motion.bound || b.down>0 || b.health==0 ||
+        b.motion.blow==.Bind || b.frost>0 { return 26 }
+    if b.motion.deflected { return b.stagger }
+    b.stagger+6
+}
+
+fn Blade.advance_reaction(mut b: Blade) {
+    let age = b.motion.reaction
+    if age==0 || (b.frost>0 && age>=8) { return }
+    b.motion.reaction = if age>=b.reaction_span() { 0u64 } else { age+1 }
+}
+
+fn Blade.reaction_pose(b: Blade, rest: Key) -> Key {
+    let age = (b.motion.reaction-1).to_f64()
+    let power = b.motion.force
+    let side = b.motion.side
+    let blow = b.motion.blow
+    let shocked = if b.motion.deflected {
+        Key { shift: v(-0.06,-0.089,0.109), pelvis: -0.12,
+            torso: v(-0.65,-0.084,0.132), hands: v(0.277,0.161,-0.43), steel: v(1.437,1.4,1.43) }
+    } else if blow==.Bind {
+        Key { shift: v(0.071,-0.149,0.087), pelvis: -0.058,
+            torso: v(-0.362,-0.484,-0.275), hands: v(0.492,0.129,-0.328),
+            steel: v(1.524,0.947,1.076), loosen: 1.0, reach: v(-0.39,-0.091,-0.512) }
+    } else if blow.kicking() {
+        // The pelvis is driven back before the shoulders. Fold around a
+        // low heel, or recoil high if the blow came from the air.
+        let fly = blow==.FlyingKick
+        Key { shift: v(-0.049,-0.116,0.124), pelvis: 0.317,
+            torso: v(0.219,if fly { -0.49 } else { 0.39 },0.116),
+            hands: v(0.394,-0.034,-0.396), steel: v(1.313,0.784,1.191),
+            loosen: 1.0, reach: v(-0.394,0.088,-0.331) }
+    } else if blow==.Willow {
+        Key { shift: v(-0.109,0.008,0.171), pelvis: -0.216,
+            torso: v(-0.456,-0.558,-0.235), hands: v(0.453,0.259,-0.314),
+            steel: v(1.359,0.938,0.858), loosen: 1.0, reach: v(-0.317,0.083,-0.432) }
+    } else if blow==.Thrust || blow==.IceFang || blow==.Hook {
+        Key { shift: v(0.083,-0.166,0.203), pelvis: -0.219,
+            torso: v(0.49,0.416,0.19), hands: v(0.492,-0.079,-0.306),
+            steel: v(1.293,0.379,0.417), loosen: 0.97, reach: v(-0.19,-0.047,-0.512) }
+    } else if blow==.Dive || blow==.Crescent || blow==.Wing || blow==.Burial || blow==.Storm {
+        Key { shift: v(-0.119,-0.312,0.044), pelvis: -0.141,
+            torso: v(-0.524,0.652,-0.354), hands: v(0.234,-0.316,-0.379),
+            steel: v(0.77,-0.377,-0.617) }
+    } else {
+        Key { shift: v(-0.056*side,-0.091,0.121*power), pelvis: 0.088-0.204*side,
+            torso: v(-0.58*side,-0.49*power,-0.252*side), hands: v(0.296*side,-0.172,-0.467),
+            steel: v(0.924*side,0.78,1.04*side) }
+    }
+    let recoil = if b.health==0 || blow.blunt() { 6.29 } else { 4.9 }
+    let respond = !b.motion.legacy && blow!=.Bind && b.frost==0
+    if respond && b.motion.deflected {
+        // The sword must still meet the parrying blade on the first frame.
+        // Catch weight on the rear boot, sag with the blade dropped visibly
+        // clear of the helmet, then let the body straighten before the hands.
+        let slack = b.reaction_span().to_f64()
+        let sag = ease((age-6.0)/12.0)
+        let drift = sin(std.f64.max(0.0,age-6.0)*0.22)*sag*(1.0-ease((age-(slack-15.0))/7.0))
+        shocked.shift = v(-0.088,-0.072-0.138*sag-0.046*drift,0.148+0.092*sag)
+        shocked.pelvis = -0.18-0.09*sag
+        shocked.torso = v(-0.64+0.12*sag,-0.32+0.25*sag+0.095*drift,0.22-0.07*sag)
+        shocked.hands = v(0.36-0.14*sag,0.14-0.42*sag-0.048*drift,-0.34-0.05*sag)
+        shocked.steel = v(1.22-0.54*sag,0.98-1.36*sag-0.12*drift,1.08-0.36*sag)
+        shocked.loosen = 1.0
+        shocked.reach = v(-0.48,-0.04-0.16*sag,-0.22-0.08*sag)
+        let k = b.motion.from.blend(shocked,ease((age+0.39)/recoil))
+        let hand_lag = ease((age-0.4)/5.5)
+        k.hands = mix3(b.motion.from.hands,shocked.hands,hand_lag)
+        k.steel = mix3(b.motion.from.steel,shocked.steel,ease((age-0.2)/6.5))
+        if b.health==0 { return k }
+        let body_rec = ease((age-(slack-14.0))/11.0)
+        let hand_rec = ease((age-(slack-10.0))/10.0)
+        let open_pose = k.clone()
+        k = open_pose.blend(rest,hand_rec)
+        k.shift = mix3(open_pose.shift,rest.shift,body_rec)
+        k.pelvis = open_pose.pelvis+(rest.pelvis-open_pose.pelvis)*body_rec
+        k.torso = mix3(open_pose.torso,rest.torso,body_rec)
+        k.shift.y = k.shift.y-0.038*sin(body_rec*3.14159)
+        return k
+    }
+    if b.motion.from.loosen>0.38 && shocked.loosen<0.5 && !b.motion.deflected {
+        // A free hand keeps its own momentum through an interruption.
+        // Reaching immediately for the hilt can invert a bent elbow.
+        shocked.loosen = 1.0
+        shocked.reach = v(-0.418,-0.093,-0.356)
+    }
+    // The impact pose is held through hit-stop. Move the struck mass
+    // immediately (55-60% recoil), buckle the knee, and let the sword lag.
+    let impulse = if respond && !b.motion.deflected {
+        let load = if blow.kicking() { 0.42 } else { 0.565 }
+        ease(load+age*(1.0-load)/recoil)
+    } else { ease((age+0.39)/recoil) }
+    let k = b.motion.from.blend(shocked,impulse)
+    if respond && !b.motion.deflected {
+        let trail = 1.0-ease(age/5.0)
+        if b.air==0 && b.height()==0.0 {
+            k.shift.y = k.shift.y-0.105*trail
+        }
+        k.hands = mix3(b.motion.from.hands,shocked.hands,ease(age/6.0)).add(v(0.045*side,-0.038,-0.082).scale(trail))
+        k.steel = mix3(b.motion.from.steel,shocked.steel,ease((age+1.1*trail)/7.0))
+    } else {
+        k.hands = mix3(b.motion.from.hands,shocked.hands,ease(age/6.0))
+        k.steel = mix3(b.motion.from.steel,shocked.steel,ease(age/7.0))
+    }
+    // The collapse takes over directly from recoil. Blending back to
+    // standing here would pull the head forward midway through a fall.
+    if b.health==0 { return k }
+    if b.frost>0 { return k.blend(rest,ease(1.0-b.frost.to_f64()/11.0)) }
+    let slack = if b.motion.deflected { 21.0 } else if b.air>0 { 26.0 }
+        else if blow!=.Slash { std.f64.min(26.0,3.0+b.stagger.to_f64()) } else if power>1.0 { 16.0 } else { 10.0 }
+    let hold = 4.0
+    if respond {
+        slack = b.reaction_span().to_f64()
+        hold = if b.motion.deflected { slack-12.0 } else { b.stagger.to_f64()*0.61 }
+    }
+    let recover = ease((age-hold)/(slack-hold))
+    k = k.blend(rest,recover)
+    if respond && !b.motion.deflected {
+        // The free hand gets home by the end of stun. Otherwise its last
+        // bit of release gets carried through a whole new enemy windup.
+        let close = ease((age-hold)/std.f64.max(1.0,b.stagger.to_f64()-hold))
+        k.loosen = k.loosen*(1.0-close)
+    }
+    k.shift.y = k.shift.y-0.168*sin(recover*3.14159)
+    k.torso.y = k.torso.y+(if blow==.Thrust || blow==.Kick { -0.197 } else { 0.53 })*sin(recover*3.14159)
+    k
+}
+
+fn Blade.pose_key(b: Blade, tick: u64, end: u64) -> Key {
+    let time = tick.to_f64()/60.0
+    let rest = b.relaxed(time)
+    let k = rest.clone()
+    if b.motion.wheel>0 {
+        return if b.motion.tumbling { b.tumble_key() } else { b.pivot_key() }
+    } else if b.motion.bound {
+        return b.caught_key()
+    } else if b.down>0 {
+        k = b.breakfall(rest)
+        if b.health>0 { return k }
+    } else if b.motion.reaction>0 {
+        k = b.reaction_pose(rest)
+    } else if b.slip>0 {
+        k = b.slip_key(rest)
+    } else if b.art==.Throw && b.recovery>0 {
+        k = b.motion.from.blend(rest,ease(1.0-b.recovery.to_f64()/b.strike().recovery.to_f64()))
+    } else if b.art==.Bind && b.windup+b.swing+b.recovery>0 {
+        k = b.bind_key(rest)
+    } else if b.art==.Ward && b.beat==0 && b.recovery>0 && b.deflect==0 {
+        let age = 39.0-b.recovery.to_f64()
+        let stance = Key { shift: v(-0.086,-0.247,0.061), pelvis: -0.123,
+            torso: v(-0.315,0.341,-0.174), hands: v(0.162,-0.147,-0.454),
+            steel: v(-0.674,1.139,-0.938) }
+        k = b.motion.from.blend(stance,ease(age/4.0)).blend(rest,ease((age-26.0)/13.0))
+    } else if b.windup>0 || b.swing>0 || ((b.motion.following || (b.art.powered() && b.art!=.Ward)) && b.recovery>0) {
+        k = b.cut_pose(rest)
+        if b.art==.Sweep { k = b.counterweight(k) }
+    } else if b.hop>0 {
+        k = b.jump_key(rest)
+    } else if b.deflect>0 {
+        let push = if b.deflect==8 { b.guard_pose() } else {
+            b.motion.brace.blend(b.guard_pose(),ease((8.0-b.deflect.to_f64())/4.0))
+        }
+        k = rest.blend(push,ease(b.deflect.to_f64()/4.0))
+    } else if b.guard>0 {
+        k = b.motion.from.blend(b.guard_pose(),ease((11.0-b.guard.to_f64())/3.0)*ease(b.guard.to_f64()/5.0))
+    } else if b.dash>0 {
+        let local = b.dodge.dot(v(-sin(b.yaw),0.0,-cos(b.yaw)))
+        let close = ease((2.36-b.motion.range)/0.867)
+        let dodge = Key { shift: v(-0.094,-0.307,-0.03+0.244*close), pelvis: -0.12,
+            torso: v(-0.249,0.503+0.331*local-0.246*close,-0.163), hands: v(-0.181,-0.198,-0.341),
+            steel: v(-1.56,-0.318,-1.24) }
+        let amount = sin(b.dash.to_f64()*0.2244)
+        k = b.motion.from.blend(dodge,amount)
+        k = k.blend(rest,0.56*ease(1.0-b.dash.to_f64()/5.0))
+    }
+    if b.motion.land>0 && !b.motion.slammed {
+        let settle = sin(b.motion.land.to_f64()*0.19635)
+        k.shift.y = k.shift.y-0.144*settle
+        k.torso.y = k.torso.y+0.196*settle
+    }
+    if b.motion.thrown>0 && b.fall==0.0 {
+        // The chest takes the rising cut first. As the legs trail the
+        // hips, the sword arm swings out and the free arm counterbalances.
+        let age = b.motion.thrown.to_f64()
+        let arc = ease((age-1.0)/9.0)*ease(b.air.to_f64()/10.0)
+        let reach = ease((age-3.0)/10.0)*ease(b.air.to_f64()/11.0)
+        let recoil = sin(0.167*(age-1.0))
+        k.shift = mix3(k.shift,v(0.021,-0.047,-0.028),arc)
+        k.pelvis = k.pelvis+(0.087-k.pelvis)*arc
+        k.torso = mix3(k.torso,v(0.543,-0.278-0.357*recoil,0.379),arc)
+        k.hands = mix3(k.hands,v(0.658,-0.317+0.186*recoil,-0.397),reach)
+        k.steel = mix3(k.steel,v(1.462,0.235,-0.235),reach)
+    }
+    if b.health==0 {
+        // Buckle before falling backwards. Keep the pelvis and shoulder
+        // impacts out of phase and let the shoulders rebound once.
+        let t = end.to_f64()
+        let side = b.motion.side
+        let fall = ease((t-4.0)/21.0)
+        let bend = ease((t-6.0)/22.0)
+        if b.motion.slammed {
+            // Fold in the air so the hips arrive on the crash. The upper
+            // spine follows through, rebounds once and settles.
+            fall = ease(t/SLAM_CRASH.to_f64())
+            bend = ease((t-1.0)/(b.body_contact().to_f64()-1.0))
+        }
+        let elapsed = t-b.body_contact().to_f64()
+        let bounce = if b.down>0 { 0.0 } else { sin(elapsed*0.46)*ease(elapsed/2.0)*ease((10.0-elapsed)/8.0) }
+        if b.motion.slammed {
+            let ring = std.f64.clamp(elapsed/6.5,0.0,1.0)
+            bounce = 2.45*sin(3.14159*ring)*(1.0-ease((elapsed-5.0)/2.0))
+        }
+        k.shift = mix3(k.shift,v(0.07*side,-0.698,0.021),fall)
+        k.shift.y = k.shift.y+0.047*bounce
+        k.pelvis = k.pelvis*(1.0-fall)+0.084*side*fall
+        k.torso = mix3(k.torso,v(-0.177*side,-1.553+0.114*bounce,-0.077*side),bend)
+        k.hands = mix3(k.hands,v(0.356*side,0.081,-0.379),bend)
+        k.steel = mix3(k.steel,v(1.264*side,-0.036,1.43*side),fall)
+    } else if end>18 {
+        // A short wrist flick clears the edge, followed by a low guard.
+        let t = end.to_f64()
+        let poised = Key { shift: v(-0.05,0.015,0.083), pelvis: 0.05,
+            torso: v(-0.3,0.046,-0.086), hands: v(0.213,0.043,-0.527), steel: v(-0.19,1.163,-0.389) }
+        let lowered = Key { shift: v(0.0,0.008,0.0), pelvis: 0.073,
+            torso: v(-0.275,0.086,0.061), hands: v(0.495,-0.438,-0.306), steel: v(1.027,-0.653,0.923) }
+        k = k.blend(poised,ease((t-18.0)/21.0))
+        k = k.blend(lowered,ease((t+1.0-FLICK_START.to_f64())/FLICK_TICKS.to_f64()))
+        k = k.blend(rest,ease((t-63.0)/32.0))
+    }
+    k
+}

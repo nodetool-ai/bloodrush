@@ -1,0 +1,285 @@
+namespace game2d.skyward
+
+fn editor_path() -> str needs { game2d.metal.Metal, std.sys.Stdio } {
+    let path = Vec.filled<u8>(4096,0u8)
+    let n = game2d.metal.Metal.home(mut path.items.slice_mut(0,4096))
+    if n == 0 { return "skyward.json" }
+    let base = try { std.text.from_utf8(path.slice(0,n))? } catch { _ => { std.sys.Stdio.eprintln("Using local skyward.json"); return "skyward.json" } }
+    "$base/Skyward.json"
+}
+
+// Persist only the authored course. Runtime state and decorations are derived.
+@derive(Eq, std.Json)
+struct Course {
+    version: u64
+    islands: Vec<game2d.physics3d.Aabb>
+}
+
+fn Course.default_course() -> Course {
+    let g = Game.new()
+    Course { version: 1, islands: g.islands.clone() }
+}
+
+fn Course.valid(c: Course) -> bool {
+    if c.version != 1 || c.islands.len() < 2 || c.islands.len() > 14 { return false }
+    for i in 0u64..c.islands.len() {
+        let a = c.islands[i]
+        let h = a.half
+        let p = a.center
+        if !(std.f64.abs(p.x) <= 64.0 && std.f64.abs(p.z) <= 128.0 && std.f64.abs(p.y) <= 16.0 &&
+             h.y == 1.75 && h.x >= 2.5 && h.z >= 2.5 && h.x <= 8.0 && h.z <= 8.0) { return false }
+        for j in 0u64..i {
+            let b = c.islands[j]
+            if std.f64.abs(p.x-b.center.x) < h.x+b.half.x && std.f64.abs(p.z-b.center.z) < h.z+b.half.z { return false }
+        }
+    }
+    true
+}
+
+fn Course.build(c: Course) -> Game {
+    Game.from_islands(c.islands.clone())
+}
+
+struct Editor {
+    active: bool = false
+    held: bool = false
+    selected: u64 = 0
+    history: Vec<Course>
+    cursor: u64 = 0
+    path: str
+    baseline: str = ""
+    saved: Course
+    status: str = "READY"
+}
+
+fn Editor.new(path: str) -> Editor {
+    Editor { path: path.clone(), history: [Course.default_course()], saved: Course.default_course() }
+}
+
+fn Editor.dirty(e: Editor) -> bool { e.history[e.cursor] != e.saved }
+
+fn Editor.reload(mut e: Editor, force: bool) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    let text = try {
+        if !std.sys.Fs.exists(e.path)? { return false }
+        std.sys.Fs.read_text(e.path)?
+    } catch { _ => { if e.status != "READ ERROR" { std.sys.Stdio.eprintln("READ ERROR - ${e.path}") }; e.status = "READ ERROR"; return false } }
+    if !force && text == e.baseline && !text.is_empty() { return false }
+    if !force && e.dirty() { e.status = "DISK CHANGED"; return false }
+    let c = try { std.json.decode<Course>(text)? } catch { _ => { if e.status != "INVALID FILE" { std.sys.Stdio.eprintln("INVALID FILE - ${e.path}") }; e.status = "INVALID FILE"; return false } }
+    if !c.valid() { e.status = "INVALID COURSE"; return false }
+    e.baseline = move text
+    e.saved = c.clone()
+    e.history = [move c]
+    e.cursor = 0
+    e.clamp_selection()
+    e.status = "LOADED"
+    true
+}
+
+fn Editor.save(mut e: Editor) needs { std.sys.Stdio, std.sys.Fs } {
+    let text = std.json.encode(e.history[e.cursor])
+    try {
+        if std.sys.Fs.exists(e.path)? {
+            if e.baseline.is_empty() || std.sys.Fs.read_text(e.path)? != e.baseline { e.status = "DISK CHANGED"; return }
+        } else if !e.baseline.is_empty() { e.status = "FILE REMOVED"; return }
+        std.sys.Fs.write_atomic(e.path,text)?
+    } catch { _ => { if e.status != "SAVE ERROR" { std.sys.Stdio.eprintln("SAVE ERROR - ${e.path}") }; e.status = "SAVE ERROR"; return } }
+    e.baseline = move text
+    e.saved = e.history[e.cursor].clone()
+    e.status = "SAVED"
+}
+
+fn Editor.adjust(mut e: Editor, row: u64, step: f64) -> bool {
+    let c = e.history[e.cursor].clone()
+    let a = c.islands[e.selected]
+    if row == 0 { a.center.x = a.center.x+step }
+    else if row == 1 { a.center.y = a.center.y+step }
+    else if row == 2 { a.center.z = a.center.z+step }
+    else if row == 3 { a.half.x = a.half.x+step*0.5 }
+    else { a.half.z = a.half.z+step*0.5 }
+    c.islands[e.selected] = a
+    e.commit(move c,e.selected)
+}
+
+fn Editor.clamp_selection(mut e: Editor) {
+    let n = e.history[e.cursor].islands.len()
+    if e.selected >= n { e.selected = n-1 }
+}
+
+fn Editor.commit(mut e: Editor, move c: Course, select: u64) -> bool {
+    if !c.valid() { e.status = "BLOCKED"; return false }
+    let history: Vec<Course> = []
+    let first = if e.cursor >= 32 { e.cursor-31 } else { 0u64 }
+    for i in first..(e.cursor+1) { history.push(e.history[i].clone()) }
+    e.cursor = history.len()
+    history.push(move c)
+    e.history = move history
+    e.selected = select
+    e.status = "EDITED"
+    true
+}
+
+// Make space along the course axis. The first and last platforms retain
+// their spawn and gate roles even when the gate is selected for insertion.
+fn Editor.insert(mut e: Editor) -> bool {
+    let src = e.history[e.cursor].islands
+    let n = src.len()
+    if n >= 14 { e.status = "LIMIT 14"; return false }
+    let at = if e.selected+1 == n { n-1 } else { e.selected+1 }
+    let a = src[at-1]
+    let b = src[at]
+    let z = a.center.z-a.half.z-5.0
+    let shift = b.center.z-(z-5.0-b.half.z)
+    let c = Course { version: 1, islands: [] }
+    for i in 0u64..n {
+        if i == at {
+            let middle = a.center.add(b.center).scale(0.5)
+            c.islands.push(game2d.physics3d.Aabb { center: v(middle.x,middle.y,z), half: v(3.2,1.75,3.0) })
+        }
+        let item = src[i]
+        if i >= at { item.center.z = item.center.z-shift }
+        c.islands.push(item)
+    }
+    e.commit(move c,at)
+}
+
+fn Editor.remove_island(mut e: Editor) -> bool {
+    let src = e.history[e.cursor].islands
+    let at = e.selected
+    if at == 0 || at+1 == src.len() { e.status = "KEEP ENDPOINTS"; return false }
+    let a = src[at-1]
+    let b = src[at+1]
+    let shift = a.center.z-a.half.z-2.0-b.half.z-b.center.z
+    // Keep the new ascent within jumping range, preserving later height differences.
+    let drop = std.f64.max(0.0,b.center.y-a.center.y-0.75)
+    let c = Course { version: 1, islands: [] }
+    for i in 0u64..src.len() {
+        if i == at { continue }
+        let item = src[i]
+        if i > at { item.center.z = item.center.z+shift; item.center.y = item.center.y-drop }
+        c.islands.push(item)
+    }
+    e.commit(move c,at)
+}
+
+fn Editor.check_route(mut e: Editor) {
+    let g = e.history[e.cursor].build()
+    for _ in 0u64..g.pilot_limit() {
+        g.step(g.pilot())
+        if g.won { e.status = "PILOT OK  ${g.tick} TICKS"; return }
+    }
+    e.status = "PILOT MISSED GATE"
+}
+
+fn Editor.camera(e: Editor, yaw: f64) -> game2d.render3d.Camera {
+    let center = e.history[e.cursor].islands[e.selected].center.add(v(0.0,1.75,0.0))
+    let target = center.add(v(cos(yaw),0.0,-sin(yaw)).scale(3.2))
+    game2d.render3d.Camera { eye: target.add(v(11.0*sin(yaw),9.0,11.0*cos(yaw))), target, fov_y: 1.0 }
+}
+
+fn Editor.click(mut e: Editor, x: f64, y: f64, yaw: f64) -> bool {
+    if x >= 1190.0 {
+        for i in 0u64..e.history[e.cursor].islands.len() {
+            if std.f64.abs(y-195.0-43.0*(i/7).to_f64())<20.0 && std.f64.abs(x-1245.0-46.0*(i%7).to_f64())<21.0 { e.selected = i }
+        }
+        if std.f64.abs(y-620.0)<23.0 {
+            if std.f64.abs(x-1274.0)<48.0 { return e.insert() }
+            if std.f64.abs(x-1383.0)<51.0 { return e.remove_island() }
+            if std.f64.abs(x-1492.0)<48.0 { e.check_route() }
+        }
+        for i in 0u64..5u64 {
+            if std.f64.abs(y-295.0-66.0*i.to_f64())>25.0 { continue }
+            if std.f64.abs(x-1360.0)<24.0 { return e.adjust(i,-0.25) }
+            if std.f64.abs(x-1520.0)<24.0 { return e.adjust(i,0.25) }
+        }
+        return false
+    }
+    let cam = e.camera(yaw)
+    let forward = cam.target.sub(cam.eye).normalized()
+    let right = forward.cross(v(0.0,1.0,0.0)).normalized()
+    let up = right.cross(forward)
+    let scale = sin(0.5)/cos(0.5)/450.0
+    let ray = forward.add(right.scale((x-800.0)*scale)).add(up.scale((450.0-y)*scale))
+    if ray.y >= -0.0001 { return false }
+    let closest = 1000.0
+    for i in 0u64..e.history[e.cursor].islands.len() {
+        let a = e.history[e.cursor].islands[i]
+        let t = (a.center.y+1.75-cam.eye.y)/ray.y
+        let hit = cam.eye.add(ray.scale(t)).sub(a.center)
+        if t > 0.0 && t < closest && std.f64.abs(hit.x)<=a.half.x && std.f64.abs(hit.z)<=a.half.z {
+            closest = t
+            e.selected = i
+        }
+    }
+    false
+}
+
+fn Editor.input(mut e: Editor, keys: u32, yaw: f64) -> bool needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal } {
+    let click = !e.held && keys & 512u32 != 0u32
+    e.held = keys & 512u32 != 0u32
+    if keys & 262144u32 != 0u32 { e.save() }
+    if keys & 4194304u32 != 0u32 { return e.reload(true) }
+    if keys & 524288u32 != 0u32 && e.cursor > 0 { e.cursor = e.cursor-1; e.clamp_selection(); e.status = "UNDO"; return true }
+    if keys & 1048576u32 != 0u32 && e.cursor+1 < e.history.len() { e.cursor = e.cursor+1; e.clamp_selection(); e.status = "REDO"; return true }
+    if click {
+        let point = game2d.metal.Metal.pointer()
+        return e.click((point & 65535u32).to_f64()*1600.0/65535.0,(point >> 16u32).to_f64()*900.0/65535.0,yaw)
+    }
+    false
+}
+
+fn editor_number(value: f64) -> str {
+    let n = (std.f64.abs(value)*100.0+0.5).to_u64()
+    let prefix = if value < -0.001 { "-" } else { "" }
+    "${prefix}${n/100}.${hud_two(n%100)}"
+}
+
+fn Editor.draw(e: Editor, mut d: Vec<f32>, s: Shapes) {
+    let a = e.history[e.cursor].islands[e.selected]
+    let p = Painter { s: s.clone() }
+    let top = a.center.add(v(0.0,1.88,0.0))
+    let hx = a.half.x
+    let hz = a.half.z
+    let points = [v(-hx,0.0,-hz),v(hx,0.0,-hz),v(hx,0.0,hz),v(-hx,0.0,hz)]
+    for i in 0u64..4u64 {
+        p.link(s.box,top.add(points[i]),top.add(points[(i+1)%4]),0.065,0.065,HUD_GOLD)
+    }
+    d.append_copy(p.scene.batch())
+    let h = Hud { square: s.square }
+    h.plate(mut d,1383.0,445.0,366.0,790.0,18.0,HUD_INK,0.94)
+    h.label(mut d,"COURSE EDITOR",1383.0,99.0,19.0,HUD_GOLD)
+    let n = e.history[e.cursor].islands.len()
+    let role = if e.selected == 0 { "SPAWN" } else if e.selected+1 == n { "GATE" } else { "CRYSTAL" }
+    h.label(mut d,"ISLAND ${e.selected+1}   $role",1383.0,149.0,12.0,HUD_PAPER)
+    for i in 0u64..e.history[e.cursor].islands.len() {
+        let x = 1245.0+46.0*(i%7).to_f64()
+        let y = 195.0+43.0*(i/7).to_f64()
+        h.plate(mut d,x,y,38.0,37.0,5.0,HUD_GOLD,if e.selected == i { 1.0 } else { 0.13 })
+        h.label(mut d,"${i+1}",x,y,14.0,if e.selected == i { HUD_INK } else { HUD_PAPER })
+    }
+    let labels = ["X","TOP Y","Z","WIDTH","DEPTH"]
+    let values = [a.center.x,a.center.y+1.75,a.center.z,hx*2.0,hz*2.0]
+    for i in 0u64..5u64 {
+        let y = 295.0+66.0*i.to_f64()
+        h.label(mut d,labels[i],1277.0,y,14.0,HUD_PAPER)
+        h.label(mut d,editor_number(values[i]),1440.0,y,13.0,HUD_PAPER)
+        for x in [1360.0f64,1520.0] {
+            h.plate(mut d,x,y,40.0,40.0,5.0,HUD_PAPER,0.13)
+            h.label(mut d,if x < 1400.0 { "-" } else { "+" },x,y,20.0,HUD_GOLD)
+        }
+    }
+    let tools = ["INSERT","REMOVE","TEST"]
+    for i in 0u64..3u64 {
+        let x = 1274.0+109.0*i.to_f64()
+        let enabled = if i == 0 { n < 14 } else { i == 2 || (e.selected > 0 && e.selected+1 < n) }
+        h.plate(mut d,x,620.0,99.0,42.0,6.0,HUD_GOLD,if enabled { 0.94 } else { 0.10 })
+        h.label(mut d,tools[i],x,620.0,12.0,if enabled { HUD_INK } else { 0x8ba0a7u32 })
+    }
+    h.label(mut d,e.status,1383.0,671.0,13.0,HUD_GOLD)
+    h.label(mut d,if e.dirty() { "UNSAVED" } else { "NO LOCAL CHANGES" },1383.0,699.0,11.0,HUD_PAPER)
+    h.label(mut d,"CMD S SAVE   L RELOAD",1383.0,743.0,12.0,HUD_PAPER)
+    h.label(mut d,"CMD Z UNDO",1383.0,765.0,12.0,HUD_PAPER)
+    h.label(mut d,"CMD SHIFT Z REDO",1383.0,796.0,12.0,HUD_PAPER)
+    h.plate(mut d,594.0,827.0,634.0,60.0,12.0,HUD_INK,0.90)
+    h.label(mut d,"Q E ORBIT    CLICK SELECT    TAB PLAY",594.0,827.0,14.0,HUD_PAPER)
+}

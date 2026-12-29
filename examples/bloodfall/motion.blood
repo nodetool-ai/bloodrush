@@ -1,0 +1,489 @@
+namespace game2d.bloodfall
+
+const SHOULDER_Y: f64 = 0.565
+
+// Resolve both the rendered sword and its wake from the same world pose.
+struct Edge {
+    guard: game2d.math3d.Vec3
+    tip: game2d.math3d.Vec3
+    bend: game2d.math3d.Vec3
+    tick: u64
+}
+
+struct Form {
+    hips: game2d.render3d.Pose
+    pelvis: game2d.render3d.Pose
+    chest: game2d.render3d.Pose
+    build: f64
+    look: game2d.render3d.Pose
+    grip: game2d.math3d.Vec3
+    direction: game2d.math3d.Vec3
+    bend: game2d.math3d.Vec3
+    twist: f64
+    load: f64
+    drive: f64
+    dodge: f64
+    dead: f64
+    offhand: f64
+    brace: f64 = 0.0
+    gesture: game2d.math3d.Vec3
+    spread: f64
+    release: f64
+    impact: f64
+}
+
+fn ease(t: f64) -> f64 {
+    let a = std.f64.clamp(t,0.0,1.0)
+    a*a*(3.0-2.0*a)
+}
+
+fn Blade.height(b: Blade) -> f64 {
+    if b.motion.tumbling { return b.tumble_lift() }
+    if b.hop>0 {
+        let u = b.progress()
+        return 3.92*u*(1.0-u)
+    }
+    if b.air > 0 {
+        if b.fall > 0.0 { return b.fall*(1.0-ease(1.0-b.air.to_f64()/7.0)) }
+        if b.slam() && b.vault { return 1.17*sin(3.14159*(25.0-b.air.to_f64())/25.0) }
+        return 1.46*sin(3.14159*b.air.to_f64()/31.0)
+    }
+    if b.vault && b.windup>0 && b.windup<14 {
+        let t = b.windup.to_f64()/14.0
+        return 2.22*t*(1.0-t)
+    }
+    0.0
+}
+
+fn Form.edge(f: Form, tick: u64) -> Edge {
+    let guard = f.grip.add(f.direction.scale(0.21))
+    Edge { guard, bend: f.bend, tip: guard.add(f.direction.scale(1.24)).add(f.bend.scale(0.09)), tick }
+}
+
+struct Shot {
+    camera: game2d.render3d.Camera
+    roll: f64
+}
+
+// Anticipate a high cut before the point reaches the top of the frame.
+// Hold room for the receding wake, then ease back towards the fighters.
+fn Blade.high_guard(b: Blade) -> f64 {
+    if b.health==0 { return 0.0 }
+    if b.art==.BloodArt && b.windup>0 { return 0.0 }
+    if b.art==.Moon {
+        if b.windup>0 { return 0.0 }
+        if b.swing>=6 { return 1.36*ease((16.0-b.swing.to_f64())/4.0) }
+    }
+    if b.stage==2 && !b.heavy && b.swing>=6 { return 1.32 }
+    if b.guard+b.deflect>0 { return 1.0 }
+    if b.windup>0 && (b.heavy || (b.reverse && !b.rush)) {
+        let close = if b.style==0 || b.heavy { 1.0 } else { 0.63 }
+        return close*ease((b.charge-b.windup).to_f64()*2.9/b.charge.to_f64())
+    }
+    let top = b.motion.tip.y-b.height()
+    for edge in b.trail { top = std.f64.max(top,edge.tip.y-b.height()) }
+    ease((top-2.24)/0.541)
+}
+
+// Keep a three-quarter view as the fighters circle each other. Small
+// changes within the dead zone leave the original composition untouched.
+fn Duel.follow_lane(mut g: Duel) {
+    if g.wheel.age>0 || g.passage.age>0 { g.yaw_speed = 0.0; return }
+    let d = if g.flipped { g.hero.pos.sub(g.foe.pos) } else { g.foe.pos.sub(g.hero.pos) }
+    let angle = wrap_angle(std.f64.atan2(-d.z,d.x)-g.orbit)
+    let error = angle-std.f64.clamp(angle,-0.262,0.262)
+    let rate = std.f64.clamp(0.192*error,-0.074,0.074)
+    g.yaw_speed = 0.712*g.yaw_speed+0.288*rate
+    g.orbit = wrap_angle(g.orbit+g.yaw_speed)
+}
+
+fn Command.in_view(input: Command, yaw: f64) -> Command {
+    let c = input
+    c.x = input.x*cos(yaw)+input.z*sin(yaw)
+    c.z = input.z*cos(yaw)-input.x*sin(yaw)
+    c
+}
+
+// No camera cuts in the player's input window. Compress the lens on
+// contact, then release the camera along the attacker's line of motion.
+fn Duel.composition(g: Duel) -> Shot {
+    let center = g.hero.pos.add(g.foe.pos).scale(0.5)
+    let dist = std.f64.sqrt(g.hero.pos.sub(g.foe.pos).len_sq())
+    let frame = game2d.render3d.Pose.at(center,g.orbit,0.0,0.0)
+    let depth = std.f64.abs(g.hero.pos.sub(g.foe.pos).dot(frame.z))
+    let t = g.frame.to_f64()/60.0
+    let air = g.lift-0.351*g.gap_y
+    let room = g.headroom
+    let along = std.f64.abs(g.foe.pos.sub(g.hero.pos).dot(frame.x))
+    let risk = ease((1.91-along)/0.558)
+    let sweep = g.lowline
+    let punch = g.zoom*(1.0-0.739*room)
+    let shake = std.f64.min(1.0,g.freeze.to_f64()/6.0)
+    let side = cos(t*1.72)
+    let dash = sin(0.2244*g.hero.dash.to_f64())
+    let pan = 0.82*sin(t*1.1)+side*(0.62*punch+0.69*air)
+    let aim = center.add(v(0.0,1.13+0.366*room+0.766*air-0.164*sweep,0.0))
+    let eye = frame.point(v(pan+0.071*shake*sin(116.0*t),1.665+0.286*room+0.46*depth+0.69*air-0.448*sweep-0.64*punch+0.055*shake*cos(138.0*t),4.63+0.47*dist+0.60*air-0.53*punch))
+    let camera = game2d.render3d.Camera {
+        eye, target: aim, fov_y: 0.629+0.097*room+0.052*air+0.067*sweep+0.072*g.gap_y+0.066*risk+0.092*std.f64.max(0.0,room-1.0)+0.091*dash-0.054*punch
+    }
+    Shot { camera: move camera, roll: side*(0.064*punch+0.077*air+0.051*dash) }
+}
+
+// Keep the lens close enough to read the posture, reserving room for
+// the moving edge, headgear and soles between the two HUD bars. Include
+// camera roll in the projection. Open immediately and close more slowly.
+fn Duel.frame_duel(mut g: Duel) {
+    let shot = g.composition()
+    let c = shot.camera
+    let fwd = c.target.sub(c.eye).normalized()
+    let across = fwd.cross(v(0.0,1.0,0.0)).normalized()
+    let up = across.cross(fwd).scale(cos(shot.roll)).add(across.scale(sin(shot.roll)))
+    let right = fwd.cross(up)
+    let half = std.f64.tan(c.fov_y*0.5)
+    for i in 0..2 {
+        let b = if i==0 { g.hero } else { g.foe }
+        if b.feet.len()<2 { continue }
+        let crown = b.motion.crown
+        let base = v(0.0,0.11,0.0)
+        let end = if b.drop.age>0 { b.pos } else { b.motion.tip }
+        for at in [b.feet[0].ankle.sub(base),b.feet[1].ankle.sub(base),crown,end,b.motion.palm,b.motion.last_grip] {
+            let d = at.sub(c.eye)
+            let height = d.dot(up)
+            let slope = std.f64.max(height/0.739,-height/0.797)
+            let span = std.f64.max(slope,std.f64.abs(d.dot(right))*0.626)
+            half = std.f64.max(half,span/std.f64.max(1.0,d.dot(fwd)))
+        }
+    }
+    let goal = 2.0*std.f64.atan2(half,1.0)
+    g.lens = if goal>g.lens { goal } else { g.lens+(goal-g.lens)*0.109 }
+}
+
+fn Duel.shot(g: Duel) -> Shot {
+    let shot = g.composition()
+    if g.lens>0.0 { shot.camera.fov_y = g.lens }
+    shot
+}
+
+// The wrist target must lie in the intersection of both arms' reach.
+// Project the common grip rather than clamping the hands independently.
+const HUMERUS: f64 = 0.386
+const FOREARM: f64 = 0.374
+const THIGH: f64 = 0.507
+const SHIN: f64 = 0.494
+const PALM: f64 = 0.094
+
+fn Blade.build_scale(b: Blade) -> f64 {
+    fighter(b.style).build
+}
+
+fn Form.socket(f: Form, side: f64) -> game2d.math3d.Vec3 {
+    f.chest.point(v(side*0.306*f.build,SHOULDER_Y,-0.019))
+}
+
+fn Form.hand(f: Form, side: f64) -> game2d.math3d.Vec3 {
+    let on_hilt = f.grip.add(f.direction.scale(side*PALM))
+    let open = f.open(side)
+    if open==0.0 { return on_hilt }
+    let palm = mix3(on_hilt,f.loose_hand(side),open)
+    // A hand closing around the handle travels around the breastplate.
+    // In a reversed stance a straight line can cut through the ribs.
+    if open<1.0 && f.release==0.0 && f.brace==0.0 {
+        let chest = f.chest.point(v(0.0,0.412,0.0))
+        let delta = palm.sub(chest)
+        let clearance = 0.226*f.build+0.094
+        if delta.len_sq()<clearance*clearance { return chest.add(delta.normalized().scale(clearance)) }
+    }
+    palm
+}
+
+fn Form.shoulder(f: Form, side: f64) -> game2d.math3d.Vec3 {
+    let base = f.socket(side)
+    let reach = f.hand(side).sub(base)
+    let lift = ease((std.f64.sqrt(reach.len_sq())-0.541)/0.28)
+    base.add(reach.normalized().scale(0.083*lift))
+}
+
+fn Form.elbow(f: Form, side: f64) -> game2d.math3d.Vec3 {
+    let pole = f.chest.direction(v(0.847*side,-1.0,0.419))
+    if side<0.0 && f.brace>0.0 { pole = mix3(pole,f.hips.direction(v(-0.887,0.031,-0.939)),f.brace) }
+    let joint = f.shoulder(side)
+    let target = f.hand(side)
+    let hinge = game2d.render3d.reach(joint,target,pole,HUMERUS,FOREARM).hinge
+    grounded_joint(joint,target,hinge,0.102*f.build)
+}
+
+fn Form.hip(f: Form, side: f64) -> game2d.math3d.Vec3 {
+    f.pelvis.point(v(side*0.134,0.0,0.0))
+}
+
+fn Form.knee(f: Form, side: f64, sole: Sole) -> game2d.math3d.Vec3 {
+    let direction = v(-sin(sole.yaw),0.0,-cos(sole.yaw))
+    let across = -side*sole.ankle.sub(f.hip(side)).dot(f.hips.x)
+    let turn = ease((across+0.096)/0.343)
+    let facing = mix3(direction,f.pelvis.z.scale(-1.0),0.17+0.26*turn)
+    let leg = sole.ankle.sub(f.hip(side))
+    let rise = ease((leg.y+0.487)/0.393)
+    let outward = f.hips.x.scale(side*(0.306+0.857*turn))
+    let pole = facing.add(outward).add(v(0.0,f.dead*1.53,0.0))
+    // At waist level a fixed forward pole can become parallel to the
+    // leg and flip the knee. Rotate the bend plane with the lifting shin.
+    let ahead = -leg.dot(f.hips.z)
+    let arc = f.hips.x.cross(leg).normalized().add(outward.scale(0.436))
+    pole = mix3(pole,arc,rise*ease((ahead+0.084)/0.264))
+    let hinge = game2d.render3d.reach(f.hip(side),sole.ankle,pole,THIGH,SHIN).hinge
+    grounded_joint(f.hip(side),sole.ankle,hinge,0.107)
+}
+
+// Keep the handle and fingers in front of the haori. Testing the
+// interpolated pose also catches reversals between two clear key poses.
+fn Form.clear_torso(mut f: Form, center: game2d.math3d.Vec3, radius: f64) {
+    let along = std.f64.clamp(center.sub(f.grip).dot(f.direction),-0.25,0.182)
+    let at = f.grip.add(f.direction.scale(along)).sub(center)
+    let behind = std.f64.max(0.0,-along-PALM)
+    let palm = radius+0.086
+    let reach = std.f64.max(radius+0.036,std.f64.sqrt(palm*palm-behind*behind))
+    if at.len_sq()>=reach*reach { return }
+    let outward = at.sub(f.hips.z.scale(0.086)).normalized()
+    f.grip = f.grip.add(outward.scale(reach-std.f64.sqrt(at.len_sq())))
+}
+
+fn Form.clear_brim(mut f: Form, hat: game2d.render3d.Pose) {
+    let axis = hat.y.normalized()
+    let center = hat.point(v(0.0,-0.049,0.0))
+    let outside = f.grip.sub(center)
+    let side = outside.sub(axis.scale(outside.dot(axis))).normalized()
+    if outside.len_sq()>0.93 { return }
+    let shift: f64 = 0.0
+    for distance in [0.094f64,0.21f64,0.306f64,0.411f64,0.518f64,0.635f64,0.779f64,0.879f64] {
+        let q = outside.add(f.direction.scale(distance))
+        let r = if distance<0.24 { 0.099 } else { 0.034 }
+        let y = q.dot(axis)
+        if y< -r-0.052 || y>r+0.245 { continue }
+        let radial = q.sub(axis.scale(y))
+        let radius = 0.399-std.f64.max(0.0,y-r)*1.84
+        let hit = radius+r-std.f64.sqrt(radial.len_sq())
+        shift = std.f64.max(shift,hit*ease((y+r+0.052)/0.046))
+    }
+    f.grip = f.grip.add(side.scale(shift))
+}
+
+// During a recoil the edge, further up than the guard, can swing close
+// to the helmet. Slide the grip along the surface normal as it passes.
+fn Form.clear_helmet(mut f: Form, center: game2d.math3d.Vec3) {
+    let distance = center.sub(f.grip).dot(f.direction)
+    if distance<=0.182 || distance>1.5 { return }
+    let u = (distance-0.21)/1.24
+    let gap = f.grip.add(f.direction.scale(distance)).add(f.bend.scale(0.09*u*u)).sub(center)
+    if gap.len_sq()<0.221*0.221 {
+        f.grip = f.grip.add(gap.normalized().scale(0.221-std.f64.sqrt(gap.len_sq())))
+    }
+}
+
+fn Blade.form(b: Blade, time: f64, end: u64) -> Form {
+    let k = if b.motion.active { b.motion.key.clone() } else { b.relaxed(time) }
+    let settle = if b.motion.slammed { b.body_contact().to_f64() } else { 27.0 }
+    let dead = if b.health==0 { ease(end.to_f64()/settle) } else { 0.0 }
+    let load = if b.windup>0 { ease((b.charge-b.windup).to_f64()/b.charge.to_f64()) } else { ease(b.swing.to_f64()/6.0) }
+    let drive = if b.swing==0 { 0.0 } else { load*ease((16.0-b.swing.to_f64())/4.0) }
+    let dodge = sin(b.dash.to_f64()*0.2244)
+    let hips = if b.motion.tumbling { b.tumble_frame() } else { b.facing() }
+    let torso = k.torso
+    let pos = v(k.shift.x,0.943+k.shift.y,k.shift.z)
+    let pelvis = hips.child(game2d.render3d.Pose.at(pos,k.pelvis,-0.22*torso.y,0.261*torso.z))
+    for i in 0u64..b.feet.len() {
+        let socket = pelvis.point(v((2.0*i.to_f64()-1.0)*0.134,0.0,0.0))
+        let dx = socket.sub(b.feet[i].ankle)
+        let limit = THIGH+SHIN-0.01
+        let up = std.f64.sqrt(std.f64.max(0.0,limit*limit-dx.x*dx.x-dx.z*dx.z))
+        if dx.y>up { pelvis.pos.y = pelvis.pos.y-(dx.y-up) }
+    }
+    let chest = hips.child(game2d.render3d.Pose.at(pos,torso.x,-torso.y,torso.z))
+    chest.pos = pelvis.pos
+    // Neck counter-rotation holds the opponent in view through the wind-up.
+    let lag = if b.motion.reaction>0 { sin(0.368*b.motion.reaction.to_f64())*ease(1.0-b.motion.reaction.to_f64()/13.0) } else { 0.0 }
+    let hit_snap = if !b.motion.legacy && b.motion.reaction>0 && !b.motion.deflected &&
+        b.motion.blow!=.Bind && b.motion.blow!=.Sweep && b.frost==0 {
+        ease((7.0-b.motion.reaction.to_f64())/6.0)
+    } else { 0.0 }
+    let deflect_daze = if !b.motion.legacy && b.motion.reaction>0 && b.motion.deflected {
+        let age = (b.motion.reaction-1).to_f64()
+        let slack = b.reaction_span().to_f64()
+        // Whip away on the parry, stay shaken, then lock eyes back on the
+        // opponent several ticks before the chest and hands recover.
+        ease(age/4.0)*(1.0-ease((age-(slack-19.0))/7.0))
+    } else { 0.0 }
+    let turn = std.f64.clamp(b.motion.gaze-torso.x,-0.96,0.96)
+    let tuck_head = b.motion.tumbling
+    let wheel = b.motion.wheel.to_f64()
+    let duck = if tuck_head || b.motion.legacy { 0.0 } else {
+        ease((wheel-9.0)/5.0)*ease((23.0-wheel)/5.0)
+    }
+    let flat_land = if !b.motion.legacy && b.down>0 && b.motion.blow==.Throw {
+        let age = (DOWN_TIME-b.down).to_f64()
+        ease((23.0-age)/7.0)
+    } else { 0.0 }
+    let head_hold = 0.778-0.52*hit_snap-0.28*deflect_daze-0.58*flat_land
+    let look = game2d.render3d.Pose.at(v(0.0,0.736,-0.061),
+        turn*(if tuck_head { 0.254 } else { 0.89 })*(1.0-dead)*(1.0-0.58*hit_snap-0.42*deflect_daze)
+            +lag*b.motion.side*0.229+hit_snap*b.motion.side*0.28-deflect_daze*0.26,
+        (head_hold*torso.y-0.09+0.239*lag+0.26*hit_snap+0.14*deflect_daze+0.634*b.motion.incline-(if tuck_head { 0.16 } else { 0.0 }))*(1.0-dead)-0.25*dead,
+        -0.74*torso.z+0.18*dead-0.16*hit_snap*b.motion.side+0.14*deflect_daze)
+    let tuck = ease((k.hands.y+0.022)/0.274)
+    look.pos = look.pos.add(v(-0.027*tuck,-0.026*tuck,0.046*tuck))
+    // Keep the brim below the lifted knee and let the incoming shoulder
+    // travel past the side of the head, without moving the belt hand.
+    if duck>0.0 { look.pos = look.pos.add(v(0.047,-0.021,-0.067).scale(duck)) }
+    look = look.scaled(v(0.79,0.825,0.82))
+    look.pos = look.pos.sub(look.direction(v(0.0,0.634,0.0)))
+    let wrist = chest.point(v(0.0,SHOULDER_Y,0.0)).add(hips.direction(k.hands))
+    let az = k.steel.x
+    let el = k.steel.y
+    let axis = v(sin(az)*cos(el),sin(el),-cos(az)*cos(el))
+    let up = v(-sin(az)*sin(el),cos(el),cos(az)*sin(el))
+    let edge = up.scale(cos(k.steel.z)).add(axis.cross(up).scale(sin(k.steel.z)))
+    let t = end.to_f64()
+    let release = if b.health==0 { ease((t-6.0)/11.0) } else { 0.0 }
+    let loose = if b.health==0 { release } else { ease((t-19.0)/17.0)*ease((91.0-t)/24.0) }
+    let spread = ease(b.motion.spread)
+    let offhand = std.f64.max(std.f64.max(loose,spread),k.loosen)
+    let gesture = if k.loosen>0.0 { k.reach } else { uniform(0.0) }
+    let f = Form { hips, pelvis, chest, look, build: b.build_scale(), grip: wrist,
+        direction: hips.direction(axis), bend: hips.direction(edge), twist: torso.x, load, drive, dodge, dead, offhand, gesture, spread, release, impact: b.motion.side }
+    if b.down>0 { f.brace_hand(b.motion.support,DOWN_TIME-b.down) }
+    let hat = f.chest.child(f.look).child(hat_pose())
+    for _ in 0..4 {
+        if release<1.0 {
+            f.clear_torso(f.chest.point(v(0.0,0.412,0.0)),0.239*f.build)
+            f.clear_torso(f.pelvis.pos,0.214)
+            f.clear_torso(f.chest.point(v(0.0,0.678,-0.014)),0.163)
+            for side in [-1.0f64,1.0f64] { f.clear_torso(f.socket(side),0.132*f.build) }
+            if b.style==0 { f.clear_brim(hat) }
+            else {
+                let profile = f.chest.child(f.look)
+                f.clear_torso(profile.point(v(0.0,0.844,-0.05)),0.156)
+                let helmet = profile.point(v(0.0,1.013,-0.05))
+                f.clear_torso(helmet,0.204)
+                f.clear_helmet(helmet)
+            }
+        }
+        for side in [-1.0f64,1.0f64] {
+            if f.open(side)>=1.0 { continue }
+            let arm = f.hand(side).sub(f.socket(side))
+            let reach = HUMERUS+FOREARM+0.065
+            if arm.len_sq()>reach*reach {
+                let shorten = arm.sub(arm.normalized().scale(reach))
+                f.grip = f.grip.sub(shorten.scale(1.0/(1.0-f.open(side))))
+            }
+        }
+        let floor = (0.071-f.grip.y-0.09*f.bend.y)/1.45
+        if f.direction.y<floor {
+            let horizontal = v(f.direction.x,0.0,f.direction.z).normalized()
+            let y = std.f64.min(floor,0.96)
+            f.direction = horizontal.scale(std.f64.sqrt(1.0-y*y)).add(v(0.0,y,0.0))
+            f.bend = f.direction.cross(f.bend).cross(f.direction).normalized()
+        }
+    }
+    f
+}
+
+// Position relative to a standing opponent’s eye level. The neck lags
+// rapid vertical movement, while the iris tracks the target immediately.
+fn Blade.sightline(b: Blade) -> game2d.math3d.Vec3 {
+    let k = b.motion.key
+    b.pos.add(v(0.0,b.height()+k.shift.y+0.786*(cos(k.torso.y)-1.0),0.0))
+}
+
+fn Blade.track(mut b: Blade, previous: game2d.math3d.Vec3, target: game2d.math3d.Vec3, tick: u64, end: u64) {
+    b.pose(previous,target,tick,end)
+    b.equip(previous,tick,end)
+}
+
+fn Blade.pose(mut b: Blade, previous: game2d.math3d.Vec3, target: game2d.math3d.Vec3, tick: u64, end: u64) {
+    b.motion.last = previous.add(b.motion.drag)
+    let delta = b.pos.sub(previous)
+    // Let body mass lag the input at the start of a sprint and keep
+    // moving briefly through the stop. Combat still responds immediately.
+    let impact = b.motion.reaction>0 && b.motion.reaction<12
+    let lag = if b.walking { delta.scale(-1.85) }
+        else if b.dash>0 || impact { delta.scale(-1.164) }
+        else { uniform(0.0) }
+    let catch_up = if impact || b.dash>0 || b.rush { 0.433 } else { 0.33 }
+    b.motion.drag = mix3(b.motion.drag,lag,catch_up)
+    if b.motion.wheel>0 { b.motion.drag = uniform(0.0) }
+    if b.motion.drag.len_sq()<0.00000001 { b.motion.drag = uniform(0.0) }
+    if b.walking { b.motion.stride = mix3(b.motion.stride,delta,0.47) }
+    else { b.motion.stride = b.motion.stride.scale(0.74) }
+    b.velocity = b.velocity.scale(0.58).add(delta.scale(0.42))
+    if !b.motion.active {
+        b.motion.heading = b.yaw
+        b.motion.active = true
+    }
+    let change = wrap_angle(b.yaw-b.motion.heading)
+    b.motion.heading = b.motion.heading+std.f64.clamp(change,-0.339,0.339)
+    let aim = b.pos.sub(target)
+    b.motion.range = std.f64.sqrt(aim.x*aim.x+aim.z*aim.z)
+    let up = target.y-b.sightline().y
+    b.motion.glance = std.f64.clamp(std.f64.atan2(up,b.motion.range),-0.746,0.746)
+    b.motion.incline = b.motion.incline+0.26*(b.motion.glance-b.motion.incline)
+    let inside = ease((2.81-b.motion.range)/1.015)
+    b.motion.near = b.motion.near+(inside-b.motion.near)*0.314
+    let gaze = wrap_angle(std.f64.atan2(aim.x,aim.z)-b.motion.heading)
+    b.motion.gaze = b.motion.gaze+0.28*(std.f64.clamp(gaze,-0.93,0.93)-b.motion.gaze)
+    let speed = if b.walking { std.f64.min(1.0,std.f64.sqrt(delta.len_sq())*16.0) } else { 0.0 }
+    b.motion.pace = b.motion.pace+(speed-b.motion.pace)*0.288
+    if b.walking && b.feet.len()==2 {
+        let frame = b.facing()
+        b.motion.gait.transfer(b.feet[0],b.feet[1],frame.z,b.motion.stride)
+    }
+    b.motion.land = dec(b.motion.land)
+    if b.motion.above>0.02 && b.height()<=0.02 { b.motion.land = 16 }
+    b.motion.above = b.height()
+    b.motion.thrown = if b.air>0 && !b.vault { b.motion.thrown+1 } else { 0u64 }
+    if b.motion.thrown>1 && (b.air>6 || b.health==0) {
+        b.motion.spread = std.f64.min(b.motion.spread+0.143,1.0)
+    } else if b.health>0 {
+        b.motion.spread = std.f64.max(b.motion.spread-0.114,0.0)
+    }
+    let lean = b.motion.key.torso.z
+    let spin = b.motion.key.torso.x
+    b.motion.key = b.pose_key(tick,end)
+    let tug = 0.074*(b.motion.key.torso.x-spin)-0.115*(b.motion.key.torso.z-lean)+0.081*std.f64.clamp(change,-0.3,0.3)
+    b.motion.flutter = b.motion.flutter*0.736-0.239*b.motion.hair+tug
+    b.motion.hair = std.f64.clamp(b.motion.hair+b.motion.flutter,-0.061,0.061)
+    b.footwork(tick,end)
+    if b.down==DOWN_TIME-23 {
+        b.motion.support = b.facing().point(v(-0.686,0.096,0.225))
+        b.motion.support.y = 0.096
+    }
+    b.walking = false
+}
+
+fn Blade.equip(mut b: Blade, previous: game2d.math3d.Vec3, tick: u64, end: u64) {
+    let delta = b.pos.sub(previous)
+    let f = b.form(tick.to_f64()/60.0,end)
+    let crest = fighter(b.style).crest
+    b.motion.crown = f.chest.child(f.look).point(v(0.0,crest,0.0))
+    if b.style==0 {
+        b.hat.track(f,b.health==0 && end>=5,tick)
+    }
+    if b.health==0 && end>=6 {
+        if b.drop.age==0 { b.let_go(f) } else { b.drop.fall(tick) }
+    }
+    b.motion.last_grip = f.grip
+    b.motion.palm = f.hand(-1.0)
+    b.motion.last_tip = b.motion.tip
+    b.motion.tip = f.edge(tick).tip
+    b.gear.follow(f,b.velocity)
+    b.cloth(f,tick)
+    b.drift.retain { q => q.tick+9>=tick }
+    let speeding = b.dash>0 || (b.rush && (b.windup>0 || b.swing>=8))
+    if speeding && delta.len_sq()>0.0025 {
+        let crown = f.chest.point(v(0.0,0.706,0.0))
+        b.drift.push(Ghost { tick, hips: f.pelvis.pos, crown, speed: delta })
+    }
+    b.trail.retain { edge => edge.tick+7>=tick }
+    if !b.art.blunt() && (b.swing>5 || (b.windup>0 && b.windup<=2) || (b.motion.reaction==1 && b.motion.deflected)) {
+        b.trail.push(f.edge(tick))
+    }
+}

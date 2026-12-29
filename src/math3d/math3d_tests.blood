@@ -1,0 +1,48 @@
+namespace game2d.math3d
+
+test "right-handed vector operations and safe normalization" {
+    let a = Vec3.new(2.0, 0.0, 0.0)
+    let b = Vec3.new(0.0, 3.0, 0.0)
+    assert a.cross(b) == Vec3.new(0.0, 0.0, 6.0)
+    assert a.dot(b) == 0.0
+    assert a.add(b).sub(a) == b
+    assert Vec3.zero().normalized() == Vec3.zero()
+    assert std.f64.abs(a.add(b).normalized().len_sq() - 1.0) < 1e-12
+}
+
+test "look at maps the eye to the origin and the target to negative Z" {
+    let eye = Vec3.new(2.0, 5.0, 6.0)
+    let target = Vec3.new(2.0, 2.0, 2.0)
+    let m = Mat4.look_at(eye, target, Vec3.new(0.0, 1.0, 0.0))
+    let origin = m.transform(Vec4.new(eye.x, eye.y, eye.z, 1.0))
+    let center = m.transform(Vec4.new(target.x, target.y, target.z, 1.0))
+    assert std.f64.abs(origin.x) + std.f64.abs(origin.y) + std.f64.abs(origin.z) < 1e-12
+    assert origin.w == 1.0
+    assert std.f64.abs(center.x) + std.f64.abs(center.y) + std.f64.abs(center.z + 5.0) < 1e-12
+    let up = Vec3.new(0.0, 1.0, 0.0)
+    let straight_down = Mat4.look_at(up, Vec3.zero(), up)
+    assert straight_down.transform(Vec4.new(0.0, 0.0, 0.0, 1.0)) == Vec4.new(0.0, 0.0, -1.0, 1.0)
+    assert straight_down.x.x != 0.0
+}
+
+test "perspective composition projects near and far into Metal depth range" {
+    let view = Mat4.look_at(Vec3.new(0.0, 0.0, 3.0), Vec3.zero(), Vec3.new(0.0, 1.0, 0.0))
+    let p = Mat4.perspective(std.f64.HALF_PI, 2.0, 1.0, 10.0).mul(view)
+    let near = p.transform(Vec4.new(2.0, 1.0, 2.0, 1.0))
+    let far = p.transform(Vec4.new(0.0, 0.0, -7.0, 1.0))
+    assert near.w == 1.0 && far.w == 10.0
+    assert std.f64.abs(near.x - 1.0) + std.f64.abs(near.y - 1.0) < 1e-12
+    assert std.f64.abs(near.z) < 1e-12 && std.f64.abs(far.z / far.w - 1.0) < 1e-12
+    assert p.mul(Mat4.identity()) == p
+}
+
+test "orthographic bounds and column-major uniform packing" {
+    let p = Mat4.orthographic(-3.0, 1.0, 2.0, 4.0, 2.0, 10.0)
+    assert p.transform(Vec4.new(-3.0, 2.0, -2.0, 1.0)) == Vec4.new(-1.0, -1.0, 0.0, 1.0)
+    assert p.transform(Vec4.new(1.0, 4.0, -10.0, 1.0)) == Vec4.new(1.0, 1.0, 1.0, 1.0)
+    let data: Vec<f32> = [8.0f32]
+    p.append(mut data)
+    assert data.len() == 17 && data[0] == 8.0f32
+    assert data[1] == 0.5f32 && data[6] == 1.0f32 && data[11] == -0.125f32
+    assert data[13] == 0.5f32 && data[14] == -3.0f32 && data[15] == -0.25f32 && data[16] == 1.0f32
+}

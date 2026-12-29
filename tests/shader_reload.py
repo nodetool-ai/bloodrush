@@ -8,9 +8,9 @@ import time
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
     directory = Path(tmp)
-    shader = directory / "test.metal"
+    shader = directory / "test.wgsl"
     effects = directory / "effects.json"
-    code = (root / "examples/demo/dusk.metal").read_text()
+    code = (root / "examples/demo/dusk.wgsl").read_text()
     shader.write_text(code)
     effects.write_text((root / "examples/demo/effects.json").read_text())
     session = directory / "session"

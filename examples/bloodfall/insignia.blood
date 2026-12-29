@@ -1,0 +1,100 @@
+namespace game2d.bloodfall
+
+fn Painter.mantle(mut p: Painter, style: u64, build: f64, time: f64) {
+    if style==WOLF {
+        p.material = 8u32
+        let r = Scatter { state: 34896u32 }
+        p.draw(p.s.sphere,v(0.0,0.666,0.02),v(0.844,0.199,0.634),0xb2bfd5u32)
+        // Layer the pelt from a grey undercoat to longer white guard hairs.
+        for j in 0..3 {
+            for i in 0..43 {
+                let t = (i.to_f64()+j.to_f64()*0.271)*TAU/43.0
+                let side = v(cos(t),0.0,sin(t))
+                let layer = 0.5*j.to_f64()
+                let base = v(0.201*build*cos(t),0.697+0.057*layer,0.192*sin(t))
+                let length = r.pick(0.118,0.213)+0.085*std.f64.abs(cos(t))-0.07*layer
+                let end = base.add(side.scale(length)).add(v(0.008*sin(3.12*time+t),0.191*layer-0.218+r.pick(-0.061,0.041),0.032))
+                let color = if j==0 { 0x7d8caau32 } else if i%4==0 || j==1 { 0xbfcce0u32 } else { 0xf6f6f7u32 }
+                p.lock(base,end,v(0.0,1.0,0.0),0.089,0.101,color)
+            }
+        }
+        let pendant = v(0.0,0.483,-0.323)
+        p.material = 3u32
+        p.turn(p.s.ring,pendant,v(0.171,0.031,0.171),BONE,0.0,1.57,0.0)
+        p.draw(p.s.gem,pendant.add(v(0.0,0.0,-0.013)),v(0.094,0.216,0.049),0x1987edu32)
+    } else if style==MONK {
+        p.material = 3u32
+        // Carved prayer beads describe a sagging loop over both clavicles.
+        for i in 0..22 {
+            let a = TAU*i.to_f64()/22.0
+            let pos = v(0.304*sin(a),0.612-0.159*cos(a),-0.335*cos(a))
+            let grain = if i%5==1 { 0xba6b2au32 } else { 0x36212au32 }
+            p.draw(p.s.sphere,pos,uniform(0.107),grain)
+            p.turn(p.s.ring,pos,v(0.109,0.016,0.109),BRASS,a,0.0,0.764)
+        }
+        let at = v(0.0,0.354,-0.322)
+        p.turn(p.s.sole,at,v(0.129,0.031,0.129),GOLD,0.0,1.571,0.0)
+        p.draw(p.s.gem,at.add(v(0.0,0.0,-0.021)),v(0.048,0.081,0.029),0x66323fu32)
+        p.link(p.s.greave,at.add(v(0.0,-0.042,0.0)),v(0.043*sin(3.1*time),0.168,-0.294),0.067,0.071,CORD)
+    } else if style==VIPER {
+        p.material = 3u32
+        for row in 0..5 {
+            for i in 0..11 {
+                let t = (i.to_f64()-5.0)*0.239
+                let y = row.to_f64()*0.068
+                let z = 0.252+0.172*y
+                let pos = v((0.273+0.308*y)*sin(t),0.259+y+0.057*(1.0-cos(t)),-z*cos(t))
+                let color = if (row+i)%3==0 { 0x257561u32 } else { 0x134c46u32 }
+                p.turn(p.s.gem,pos,v(0.076,0.151,0.038),color,-t,-0.21,0.0)
+                if i==5 { p.draw(p.s.gem,pos.add(v(0.0,0.0,-0.019)),v(0.043,0.087,0.017),GOLD) }
+            }
+        }
+    } else {
+        p.material = 8u32
+        for sign in [-1.0f64,1.0f64] {
+            for i in 0..3 {
+                let a = i.to_f64()
+                let stem = v(sign*(0.206-0.034*a),0.632-0.043*a,-0.231)
+                for j in 0..5 {
+                    let t = j.to_f64()*TAU/5.0+1.717*a
+                    let petal = v(0.054*cos(t),0.053*sin(t),-0.016)
+                    p.link(p.s.gem,stem,stem.add(petal),0.042,0.026,if j%2==0 { 0xf75382u32 } else { 0xffcbccu32 })
+                }
+                p.draw(p.s.sphere,stem.add(v(0.0,0.0,-0.018)),uniform(0.027),BRASS)
+            }
+        }
+    }
+}
+
+fn Painter.brass_band(mut p: Painter, side: f64, width: f64) {
+    p.material = 3u32
+    let pos = v(side*width,0.542,0.0)
+    p.draw(p.s.dome,pos.add(v(0.0,0.083,0.0)),v(0.371,0.151,0.419),0x542734u32)
+    for i in 0..3 {
+        p.draw(p.s.ring,pos.add(v(0.0,0.087-0.064*i.to_f64(),0.0)),v(0.381,0.033,0.432),BRASS)
+    }
+    let crest = pos.add(v(0.187*side,0.01,0.0))
+    p.turn(p.s.sole,crest,v(0.201,0.052,0.201),BRASS,0.0,0.0,1.571)
+    p.turn(p.s.sole,crest.add(v(0.027*side,0.0,0.0)),v(0.16,0.028,0.16),0x261d2au32,0.0,0.0,1.571)
+    p.draw(p.s.gem,crest.add(v(0.048*side,0.0,0.0)),v(0.042,0.117,0.078),GOLD)
+}
+
+fn Painter.guard_detail(mut p: Painter, style: u64, origin: game2d.math3d.Vec3, axis: game2d.math3d.Vec3,
+    bend: game2d.math3d.Vec3, side: game2d.math3d.Vec3) {
+    let center = origin.add(axis.scale(0.026))
+    let color = fighter(style).tint
+    let count = if style==MONK { 4u64 } else if style==VIPER { 2u64 } else if style==FOX { 5u64 } else { 6u64 }
+    for i in 0u64..count {
+        let a = TAU*i.to_f64()/count.to_f64()
+        let radial = side.scale(cos(a)).add(bend.scale(sin(a)))
+        let base = center.add(radial.scale(0.033))
+        let rise = if style==VIPER { 0.117 } else { 0.014 }
+        let tip = center.add(radial.scale(if style==FOX { 0.122 } else { 0.151 })).add(axis.scale(rise))
+        let width = if style==MONK { 0.089 } else { 0.067 }
+        p.link(if style==MONK { p.s.pillar } else { p.s.gem },base,tip,width,0.037,BRASS)
+        p.link(p.s.gem,base.add(axis.scale(0.022)),tip.add(axis.scale(0.011)),width*0.49,0.02,color)
+        if style==VIPER {
+            p.link(p.s.cone,tip,tip.add(axis.scale(0.166)).sub(radial.scale(0.081)),0.039,0.051,BONE)
+        }
+    }
+}

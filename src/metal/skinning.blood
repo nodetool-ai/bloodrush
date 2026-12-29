@@ -1,0 +1,56 @@
+namespace game2d.metal
+
+/// Reusable staging buffers for animated glTF meshes. Keep the model with
+/// its packed stream so clips can never address another model's joint table.
+pub struct SkinnedMesh {
+    priv model: game2d.render3d.Gltf
+    priv source: Vec<f32>
+    priv output: Vec<f32>
+}
+
+pub fn SkinnedMesh.new(move model: game2d.render3d.Gltf) -> SkinnedMesh {
+    let source = model.skin_source()
+    let output = Vec.filled<f32>(source.len()/13*8,0.0f32)
+    SkinnedMesh { model: move model, source: move source, output: move output }
+}
+
+/// Append the deformed triangles to the frame bank. The CPU path also handles
+/// singular transforms where triangles have collapsed and must be omitted.
+pub fn SkinnedMesh.mix(mut skin: SkinnedMesh, mut bank: game2d.render3d.MeshBank,
+    a: game2d.render3d.Playback, b: game2d.render3d.Playback, weight: f64) -> game2d.render3d.Mesh needs { Metal } {
+    let palette = skin.model.skin_palette(a,b,weight)
+    let size = skin.output.len()
+    if size > 0 && Metal.skin3d(skin.source,palette,mut skin.output.items.slice_mut(0,size)) == 0 {
+        let first = bank.start()
+        bank.vertices.append_copy(skin.output)
+        return bank.finish(first)
+    }
+    skin.model.mix(mut bank,a,b,weight)
+}
+
+pub fn SkinnedMesh.sample(mut skin: SkinnedMesh, mut bank: game2d.render3d.MeshBank,
+    seconds: f64) -> game2d.render3d.Mesh needs { Metal } {
+    let play = game2d.render3d.Playback { seconds }
+    skin.mix(mut bank,play,play,0.0)
+}
+
+test "reusable skin preserves bank offsets and imports a rigid translated glTF primitive" {
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0,\"translation\":[3,4,0]}],"
+    json.push("\"buffers\":[{\"byteLength\":36}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],")
+    json.push("\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],")
+    json.push("\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}]}")
+    let bytes: Vec<u8> = []
+    let positions: Vec<f32> = [0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0]
+    for f in positions { bytes.push_u32_le(f.to_bits()) }
+    let model = game2d.render3d.Gltf.load(json,bytes)?
+    let skin = SkinnedMesh.new(move model)
+    let bank = game2d.render3d.MeshBank {}
+    provide { Metal } {
+        for i in 0u64..2u64 {
+            let frame = skin.sample(mut bank,0.0)
+            assert frame.first == i*3 && frame.count == 3
+            assert bank.vertices[i*24] == 3.0f32 && bank.vertices[i*24+1] == 4.0f32
+            assert bank.vertices[i*24+3] == 1.0f32 && bank.vertices[i*24+6] == 1.0f32
+        }
+    }
+}

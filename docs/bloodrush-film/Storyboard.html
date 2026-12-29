@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>He Hit Me Anyway: storyboard</title>
+<style>
+:root{--ink:#13292a;--slab:#132e2b;--sun:#ffd24a;--page:#eef4f0;--line:#b4c9bf;--soft:#48625c;
+--f:"Avenir Next","Helvetica Neue",Arial,sans-serif;--c:"Avenir Next Condensed","Arial Narrow","Helvetica Neue",Arial,sans-serif}
+*{box-sizing:border-box}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;background:var(--page);color:var(--ink);font:400 15px/1.5 var(--f)}
+svg{display:block;width:100%;height:auto}
+.defs{position:absolute;width:0;height:0;overflow:hidden}
+.wrap{max-width:1360px;margin:0 auto;padding:0 32px}
+h1,h2,h3{font-family:var(--c);font-weight:700;line-height:1.05;margin:0;text-wrap:balance}
+p{margin:0}
+.top{background:var(--slab);color:#fff}
+.top .wrap{padding-top:30px;padding-bottom:40px;display:grid;grid-template-columns:1.15fr 1fr;gap:28px 56px;align-items:end}
+h1{font-size:clamp(46px,8vw,108px);color:var(--sun);letter-spacing:-.015em;line-height:.92}
+.top p{font-size:18px;max-width:34em}
+.top p+p{margin-top:12px;font-size:15px;color:#c5d9d1}
+h2{font-size:36px;margin:58px 0 18px}
+.dir{display:grid;grid-template-columns:repeat(3,1fr);gap:26px 44px}
+.dir h3{font-size:21px;margin-bottom:5px}
+.dir p{max-width:36em}
+.words{display:grid;grid-template-columns:repeat(3,1fr);gap:16px 44px;margin:0 0 34px}
+.words>div>p:last-child{margin-top:9px;max-width:34em}
+.ask,.say,.cap{display:table;font-weight:600;line-height:1.3;padding:6px 10px;border-radius:3px}
+.ask{background:#fff;color:#14234a;box-shadow:0 0 0 1.5px #14234a}
+.say{background:var(--sun);color:#1d1a08;font-weight:700}
+.cap{background:var(--slab);color:#fff}
+.row{margin-top:44px;break-inside:avoid}
+.row>h3{font-size:27px;padding-bottom:12px}
+.g{display:grid;grid-template-columns:repeat(4,1fr);gap:26px 18px}
+.s2{grid-column:span 2}.s3{grid-column:span 4}
+.fr{display:grid;gap:4px;grid-template-columns:1fr}
+.s2 .fr{grid-template-columns:1fr 1fr}.s3 .fr{grid-template-columns:repeat(4,1fr)}
+.tx{font-size:14px;line-height:1.45;padding-top:9px}
+.tx>*+*{margin-top:7px}
+.tx>p{max-width:44em}
+.no{display:flex;align-items:baseline;gap:10px;font-variant-numeric:tabular-nums;color:var(--soft);font-weight:600}
+.no b{font:700 25px/1 var(--c);color:var(--ink)}
+.snd{color:var(--soft)}
+.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.keys p{padding-right:14px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px;line-height:1.42}
+th{text-align:left;font-weight:700;padding:0 18px 8px 0;border-bottom:2px solid var(--ink);vertical-align:bottom}
+td{padding:9px 18px 9px 0;border-bottom:1px solid var(--line);vertical-align:top}
+tr{break-inside:avoid}
+.n{white-space:nowrap;font-variant-numeric:tabular-nums}
+.end{padding-bottom:64px}
+/* art */
+.y{--m:#eeb02a;--d:#ab6e0c;--l:#ffd669}
+.o{--m:#333b80;--d:#1a1f4c;--l:#5c66b8}
+.m{fill:var(--m)}.d{fill:var(--d)}.l{fill:var(--l)}
+.sm,.sd,.am,.ad{fill:none;stroke-linejoin:bevel}
+.sm{stroke:var(--m);stroke-width:18}.sd{stroke:var(--d);stroke-width:18}
+.am{stroke:var(--l);stroke-width:12}.ad{stroke:var(--d);stroke-width:12}
+.bl{fill:#fff;stroke:#21403c;stroke-width:1.5}
+.rd{fill:#d11a26}
+svg text{font-family:var(--f)}
+.ver{font-size:18px;font-weight:700;text-anchor:middle;fill:#132e2b}
+.hl{font-size:15px;font-weight:700;fill:#132e2b}
+.ls{fill:#eef6f2}
+.rq{font-size:26px;font-weight:600;fill:#14234a}
+.tb{font-size:15px;font-weight:700;fill:#14234a}
+.sy{font-size:33px;font-weight:800;fill:#ffd24a;text-anchor:middle}
+.cp{font-size:26px;font-weight:600;fill:#fff;text-anchor:middle}
+.ds{font-size:17px;font-weight:600;fill:#132e2b;text-anchor:middle}
+@media screen and (max-width:900px){
+.wrap{padding:0 18px}
+.top .wrap,.dir,.words{grid-template-columns:1fr}
+.g{grid-template-columns:1fr}
+.s2,.s3{grid-column:auto}
+.s3 .fr,.keys{grid-template-columns:1fr 1fr}
+.keys{gap:10px 4px}
+table{min-width:640px}
+}
+@media screen and (min-width:521px) and (max-width:900px){.s1{display:grid;grid-template-columns:1fr 1fr;gap:16px}}
+@media print{
+@page{size:A4 landscape;margin:10mm}
+body{background:#fff;font-size:12.5px}
+.wrap{max-width:none;padding:0}
+.top .wrap{padding:16px 22px 22px}
+h1{font-size:70px}.top p{font-size:15px}.top p+p{font-size:13px}
+h2{font-size:28px;margin:26px 0 12px;break-after:avoid}
+.row{margin-top:0;padding-top:16px}.row>h3{font-size:23px}
+.tx{font-size:12px}table{font-size:12.5px}td{padding-top:6px;padding-bottom:6px}
+.scroll{overflow:visible}.dir>div,.words>div{break-inside:avoid}
+/* Keep each illustrated sequence with its script when printed. */
+main > section:nth-child(2), main > section:nth-child(3), main > section:nth-child(4), .row + .row{break-before:page}
+main > section:first-child .dir{row-gap:14px;column-gap:28px}
+main > section:first-child .words{margin-bottom:20px;column-gap:28px}
+main > section:first-child{line-height:1.35}
+main > section:first-child h2{margin-top:16px;margin-bottom:10px}
+main > section:first-child h3{margin-bottom:3px}
+main > section:nth-child(2) h2,main > section:nth-child(3) h2,main > section:nth-child(4) h2{margin-top:0}
+main > section:nth-child(3) table{font-size:12px;line-height:1.28}
+main > section:nth-child(3) td{padding-top:3px;padding-bottom:3px}
+.row{padding-top:8px}
+.row>h3{font-size:29px;padding-bottom:18px}
+.tx{font-size:15px;line-height:1.46}
+.end{padding-bottom:0}
+.top .wrap{padding-top:10px;padding-bottom:13px}
+.top p{font-size:14px;line-height:1.36}
+.top p+p{margin-top:7px;line-height:1.32}
+main>section:first-child{font-size:12px}
+main>section:first-child .dir{row-gap:12px}
+main>section:nth-child(4) td{padding-top:7px;padding-bottom:7px}
+main>.end h2{margin-top:19px}
+}
+
+.r1 .q{font-size:42px}
+.r1 .rq{font-size:31px}
+.r1 .nt{font-size:22px;fill:#2c6a5c}
+.r1 .tb{font-size:20px}
+.r1 .cp{font-size:32px}
+.r1 .ds{font-size:22px}
+.r1 .two{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.r1 .two>div{padding-right:12px}
+.r1 .two .n{color:var(--soft);font-weight:600;margin-bottom:5px}
+@media print,(min-width:901px){
+.g.r1{grid-template-columns:calc((100% - 44px)*.4 + 4px) calc((100% - 44px)*.4 + 4px) calc((100% - 44px)*.2)}
+.g.r1>.s2{grid-column:auto}
+}
+@media screen and (max-width:520px){
+.r1 .s2 .fr,.r1 .two{grid-template-columns:1fr}
+.r1 .two{gap:12px}
+}
+
+</style>
+</head>
+<body>
+
+<svg class="defs" aria-hidden="true"><defs>
+<g id="st"><path fill="#c9ded4" d="M0 0H540V540H0z"/><path fill="#aecabe" d="M0 330V262L70 236 150 282 236 214 330 286 420 240 540 290V330z"/><path fill="#9dbdb0" d="M0 330V262L70 236 96 330zM236 214 214 330H330V286zM420 240 440 330H540V290z"/><path fill="#7ba193" d="M0 330H540V396H0z"/><path fill="#8bb0a2" d="M0 330H540L300 396H0z"/><path fill="#132e2b" d="M0 396H540V540H0z"/></g>
+<path id="sb" fill="#132e2b" d="M0 396H540V540H0z"/>
+<g id="hud"><path fill="#132e2b" d="M21 21H207V41H21zM333 21H519V41H333z"/><path fill="#eeb02a" d="M24 24H204V38H24z"/><path fill="#5c66b8" d="M336 24H516V38H336z"/><text class="hl" x="22" y="59">You</text><text class="hl" x="518" y="59" text-anchor="end">Opponent</text></g>
+<g id="slip"><path fill="#fff" d="M24 404H218V428H516V524H24z"/><text class="tb" x="40" y="425">To the AI coding agent</text></g>
+<path id="sh" fill="#5b8073" d="M-56 0-34 9H40L62 0 40 -7H-34z"/>
+<g id="kat"><path fill="#1b2422" d="M-16 -3H7V3H-16z"/><path class="bl" d="M9 -3.5H84L95 2 9 3.5z"/><path fill="#1b2422" d="M6 -8H10V8H6z"/></g>
+<path id="spk" fill="#fff" stroke="#132e2b" stroke-width="2" d="M0 -42 7 -10 34 -22 12 0 42 14 10 9 2 42 -8 11 -38 20 -12 0 -34 -24 -7 -9z"/>
+<path id="cb" class="rd" d="M-22 -20 -11 -24 -7 -13 -18 -9zM-6 6 6 3 9 15 -3 18zM-34 14 -25 9 -20 18 -29 23z"/>
+
+<g id="b1"><use href="#sh"/><path class="d" d="M-24 -74H-8V0H-24z"/><path class="m" d="M4 -74H20V0H4z"/><path class="d" d="M20 -74 28 -79V-5L20 0z"/><path class="m" d="M-28 -142H22V-72H-28z"/><path class="d" d="M22 -142 36 -151V-81L22 -72z"/><path class="l" d="M-28 -142 -14 -151H36L22 -142z"/><path class="m" d="M-14 -178H14V-150H-14z"/><path class="d" d="M14 -178 23 -184V-156L14 -150z"/><path class="l" d="M-14 -178 -5 -184H23L14 -178z"/></g>
+<g id="a1"><path class="l" d="M0 -6H50V6H0z"/><path class="bl" d="M50 -4H130V4H50z"/></g>
+<g id="v1"><use href="#b1"/><use href="#a1" transform="translate(4 -120) rotate(-38)"/></g>
+<g id="v1s"><use href="#b1"/><use href="#a1" transform="translate(4 -120) rotate(3)"/></g>
+
+<g id="v2"><use href="#sh"/><path class="sd" d="M-6 -92 -24 -48 -40 -4"/><path class="d" d="M-50 0H-22L-30 -10H-48z"/><path class="sm" d="M6 -92 28 -50 24 -4"/><path class="m" d="M14 0H46L34 -10H14z"/><path class="ad" d="M16 -138 38 -114 54 -118"/><path class="m" d="M-16 -86H16L24 -146H-20z"/><path class="l" d="M4 -86H16L24 -146H8z"/><path class="m" d="M4 -184 18 -177V-160L4 -151 -10 -160V-177z"/><path class="l" d="M4 -184 18 -177V-160L4 -151z"/><use href="#kat" transform="translate(50 -116) rotate(-32)"/><path class="am" d="M-10 -138 12 -104 46 -113"/><g class="l" stroke="#132e2b" stroke-width="1.5"><circle cx="28" cy="-50" r="9"/><circle cx="-24" cy="-48" r="9"/><circle cx="12" cy="-104" r="8"/><circle cx="-10" cy="-138" r="8"/><circle cx="38" cy="-114" r="6"/></g></g>
+
+<g id="pT"><path class="d" d="M-14 -56 -46 -34 -62 16 -40 4 -18 -4z"/><path class="m" d="M-16 2H16L22 -56H-18z"/><path class="l" d="M2 2H16L22 -56H6z"/><path fill="#fff6dc" d="M4 -56H16L6 -28z"/><path class="d" d="M-17 -8H17V4H-17z"/><path fill="#d99b6c" d="M-8 -54H13L15 -76H-9z"/><path class="l" d="M-36 -69 4 -100 42 -69z"/><path class="d" d="M4 -100 42 -69H16z"/></g>
+<g id="oT"><path class="d" d="M-24 -10H22L34 28H-32z"/><path class="m" d="M2 -10H22L34 28H8z"/><path class="m" d="M-20 -6H18L24 -58H-22z"/><path class="l" d="M4 -6H18L24 -58H8z"/><path fill="none" stroke="var(--d)" stroke-width="3" d="M-20 -22H20M-21 -38H22"/><path fill="#10142f" d="M-8 -56H15V-74H-8z"/><path class="d" d="M-16 -72 -32 -54 -10 -56z"/><path class="m" d="M-17 -71H22L15 -92H-9z"/><path class="l" d="M4 -71H22L15 -92H4z"/><path fill="#e9efff" d="M4 -86 -8 -116 12 -95 32 -116 18 -84z"/></g>
+<g id="pl"><path class="l" d="M-14 -8H14L18 24H-20z"/><path fill="none" stroke="var(--d)" stroke-width="2.5" d="M-16 3H15M-18 13H17"/></g>
+
+<g id="pB"><use href="#sh"/><path fill="#3b2a10" d="M-48 -9H-22L-18 0H-48zM16 -9H40L52 0H16z"/><path class="d" d="M-14 -94H4L-14 -7H-52z"/><path class="m" d="M-6 -94H16L48 -7H9z"/><path class="l" d="M8 -94H16L48 -7H32z"/><use href="#pT" transform="translate(0 -92)"/></g>
+<g id="p0"><use href="#pB"/><path class="ad" d="M14 -140 36 -114 54 -118"/><use href="#kat" transform="translate(50 -116) rotate(-32)"/><path class="am" d="M-8 -140 12 -106 46 -113"/></g>
+<g id="ph" ><g transform="rotate(-19)"><use href="#p0"/></g></g>
+<g id="p2"><use href="#sh"/><path fill="#3b2a10" d="M-58 -9H-30L-26 0H-58zM24 -9H50L62 0H24z"/><path class="d" d="M-12 -92H8L-22 -7H-62z"/><path class="m" d="M-2 -92H20L58 -7H18z"/><path class="l" d="M12 -92H20L58 -7H42z"/><path class="ad" d="M20 -136 46 -130 60 -146"/><use href="#pT" transform="translate(4 -88) rotate(4)"/><use href="#kat" transform="translate(60 -148) rotate(-68)"/><path class="am" d="M-2 -138 28 -114 57 -140"/></g>
+<g id="p3"><use href="#sh"/><path fill="#3b2a10" d="M-64 -9H-36L-32 0H-64zM54 -9H82L94 0H54z"/><path class="d" d="M18 -84H38L-28 -7H-68z"/><path class="m" d="M22 -84H46L90 -7H48z"/><path class="l" d="M38 -84H46L90 -7H74z"/><path class="ad" d="M58 -126 84 -116 104 -112"/><use href="#pT" transform="translate(30 -80) rotate(18)"/><use href="#kat" transform="translate(106 -110) rotate(-4)"/><path class="am" d="M34 -130 68 -98 102 -108"/></g>
+<g id="p4"><use href="#pB"/><path class="ad" d="M14 -140 34 -114 44 -94"/><use href="#kat" transform="translate(43 -90) rotate(38)"/><path class="am" d="M-8 -140 12 -106 40 -92"/></g>
+
+<g id="oL"><use href="#sh"/><path class="sd" d="M-6 -92 -24 -48 -40 -4"/><path class="d" d="M-52 0H-22L-30 -10H-48z"/><path class="sm" d="M6 -92 28 -50 24 -4"/><path class="l" d="M19 -54H38L34 -12H16z"/><path class="m" d="M12 0H46L34 -11H14z"/></g>
+<g id="oS"><use href="#oL"/><use href="#oT" transform="translate(0 -92)"/></g>
+<g id="o0"><use href="#oS"/><path class="ad" d="M14 -140 36 -114 54 -118"/><use href="#kat" transform="translate(50 -116) rotate(-32)"/><path class="am" d="M-8 -138 12 -106 46 -113"/><use href="#pl" transform="translate(-10 -146)"/></g>
+<g id="o7"><use href="#oS"/><path class="ad" d="M14 -140 40 -124 64 -122"/><use href="#kat" transform="translate(64 -121) rotate(2)"/><path class="am" d="M-8 -138 26 -108 60 -118"/><use href="#pl" transform="translate(-10 -146)"/></g>
+<g id="o1"><use href="#sh"/><path class="sd" d="M-14 -88 -42 -50 -46 -4"/><path class="d" d="M-60 0H-30L-36 -10H-56z"/><path class="sm" d="M-2 -88 20 -50 28 -4"/><path class="l" d="M12 -54H30L38 -12H20z"/><path class="m" d="M16 0H50L38 -11H18z"/><use href="#oT" transform="translate(-8 -88) rotate(-8)"/><use href="#kat" transform="translate(16 -160) rotate(-125)"/><path class="ad" d="M4 -138 32 -138 16 -160"/><path class="am" d="M-24 -136 0 -118 14 -152"/><use href="#pl" transform="translate(-25 -142) rotate(-8)"/></g>
+<g id="o2"><use href="#sh"/><path class="sd" d="M2 -84 -22 -46 -46 -4"/><path class="d" d="M-60 0H-30L-36 -10H-56z"/><path class="sm" d="M14 -84 50 -58 58 -4"/><path class="l" d="M42 -62H60L68 -12H50z"/><path class="m" d="M46 0H82L68 -11H48z"/><use href="#kat" transform="translate(8 -198) rotate(-152)"/><path class="ad" d="M24 -136 46 -168 12 -196"/><path class="am" d="M-6 -136 -20 -168 6 -196"/><use href="#oT" transform="translate(8 -84) rotate(6)"/><use href="#pl" transform="translate(-2 -140) rotate(20)"/></g>
+<g id="oN"><use href="#sh"/><path class="sd" d="M14 -84 -14 -44 -46 -4"/><path class="d" d="M-60 0H-30L-36 -10H-56z"/><path class="sm" d="M26 -84 60 -60 56 -4"/><path class="l" d="M50 -64H70L66 -12H48z"/><path class="m" d="M44 0H80L66 -11H46z"/><use href="#oT" transform="translate(20 -84) rotate(12)"/></g>
+<g id="o3"><use href="#oN"/><path class="ad" d="M40 -132 62 -118 84 -122"/><use href="#kat" transform="translate(82 -120) rotate(4)"/><path class="am" d="M16 -134 46 -104 78 -116"/><use href="#pl" transform="translate(16 -142) rotate(12)"/></g>
+<g id="o4"><use href="#oN"/><path class="ad" d="M38 -134 54 -132 62 -152"/><use href="#kat" transform="translate(59 -150) rotate(-38)"/><path class="am" d="M16 -134 44 -118 56 -146"/><use href="#pl" transform="translate(16 -142) rotate(12)"/></g>
+<g id="o5"><use href="#sh"/><path class="sd" d="M-18 -86 -40 -46 -32 -4"/><path class="d" d="M-46 0H-14L-22 -10H-42z"/><path class="sm" d="M-8 -86 26 -70 40 -30"/><path class="m" d="M30 -26 56 -44 58 -32 38 -18z"/><path class="ad" d="M-26 -132 4 -128 26 -148"/><use href="#oT" transform="translate(-14 -86) rotate(-26)"/><use href="#kat" transform="translate(-90 -172) rotate(-118)"/><path class="am" d="M-46 -132 -74 -146 -90 -170"/><use href="#pl" transform="translate(-50 -136) rotate(-12)"/></g>
+<g id="o6"><use href="#sh"/><path class="sd" d="M-6 -52 -14 -10 -54 -8"/><path class="sm" d="M6 -52 40 -46 36 -4"/><path class="m" d="M26 0H58L46 -11H28z"/><path class="ad" d="M34 -100 50 -70 50 -42"/><use href="#oT" transform="translate(0 -52) rotate(28)"/><path class="am" d="M12 -98 28 -62 40 -36"/><use href="#pl" transform="translate(14 -104) rotate(26)"/><use href="#kat" transform="translate(74 -3)"/></g>
+
+<g id="A1"><use class="y" href="#v1" transform="translate(190 376)"/><use class="o" href="#v1" transform="translate(350 376) scale(-1 1)"/></g>
+<g id="A2"><use class="y" href="#v2" transform="translate(190 376)"/><use class="o" href="#v2" transform="translate(350 376) scale(-1 1)"/></g>
+<g id="A3"><use class="y" href="#p0" transform="translate(190 376)"/><use class="o" href="#o0" transform="translate(350 376) scale(-1 1)"/></g>
+<g id="C"><use class="y" href="#p2" transform="translate(190 376)"/><use class="o" href="#o4" transform="translate(350 376) scale(-1 1)"/><use href="#spk" transform="translate(261 198)"/></g>
+
+<g id="code"><path fill="#0f2422" d="M40 66H500V396H40z"/><path fill="#6f9e92" d="M64 94h92v9h-92zM168 94h150v9h-150zM88 118h180v9h-180zM88 142h64v9h-64zM164 142h212v9h-212zM88 166h134v9h-134zM112 190h170v9h-170zM112 214h96v9h-96zM220 214h120v9h-120zM112 238h230v9h-230zM88 262h40v9h-40zM64 286h30v9h-30zM64 322h120v9h-120zM196 322h84v9h-84zM88 346h240v9h-240zM88 370h150v9h-150z"/></g>
+<path id="sp" class="rd" d="M344 268 296 132 320 160 322 58 352 140 388 34 394 146 452 78 428 176 506 150 440 220 372 272zM280 96h12v12h-12zM250 140h9v9h-9zM232 82h14v14h-14zM300 30h10v10h-10zM350 90h9v9h-9zM430 40h13v13h-13zM478 96h15v15h-15zM500 60h9v9h-9zM470 208h12v12h-12zM500 236h9v9h-9zM268 180h8v8h-8zM206 126h8v8h-8zM180 70h10v10h-10zM416 262h11v11h-11zM450 290h14v14h-14zM410 330h12v9h-12zM290 366h22v7h-22zM440 366h34v8h-34zM340 382h46v8h-46z"/>
+</defs></svg>
+
+<header>
+<svg viewBox="0 0 1400 296" role="img" aria-label="The yellow fighter and the indigo opponent shown at three stages: crude boxes, jointed figures, and finished samurai whose swords meet in the middle">
+<path fill="#c9ded4" d="M0 0H1400V296H0z"/><path fill="#aecabe" d="M0 250V170L140 120 300 190 480 96 690 200 880 110 1060 186 1230 104 1400 176V250z"/><path fill="#9dbdb0" d="M140 120 170 250H0V170zM480 96 440 250H700V200zM880 110 910 250H1090L1060 186zM1230 104 1250 250H1400V176z"/><path fill="#7ba193" d="M0 250H1400V296H0z"/><path fill="#8bb0a2" d="M0 250H1400L800 296H0z"/>
+<use class="y" href="#v1" transform="translate(120 286)"/><use class="y" href="#v2" transform="translate(345 286)"/><use class="y" href="#p2" transform="translate(620 286)"/><use class="o" href="#o4" transform="translate(780 286) scale(-1 1)"/><use class="o" href="#v2" transform="translate(1055 286) scale(-1 1)"/><use class="o" href="#v1" transform="translate(1280 286) scale(-1 1)"/><use href="#spk" transform="translate(691 108)"/></svg>
+<div class="top"><div class="wrap">
+<h1>He Hit Me Anyway</h1>
+<div><p>A creator asks an AI coding agent for a samurai duel, plays it, and gets hit. He asks for one change at a time until he can see the attack, stop it and hit back.</p>
+<p>Storyboard and timed script. Square film for X, 61.5 seconds, 16 shots. Directed by Claude Opus. The pictures here are drawings. Every game shot in the film will be captured from the new build.</p></div>
+</div></div>
+</header>
+
+<main class="wrap">
+
+<section>
+<h2>How the film works</h2>
+<div class="words">
+<div><p class="ask">Make him stumble when I parry.</p><p><b>A request is typed.</b> White slip, dark text, always labelled “To the AI coding agent”. We hear typing.</p></div>
+<div><p class="say">He hit me anyway.</p><p><b>A reaction is yellow.</b> The creator’s own words appear all at once, with no label and no voice.</p></div>
+<div><p class="cap">Then it runs the game.</p><p><b>A caption explains.</b> Plain white type, used only when the agent is at work, in shots 2 and 9.</p></div>
+</div>
+<div class="dir">
+<div><h3>One stage, one view</h3><p>Every fight happens on the same slab of ground, seen from the same side. Only the requested change is different, so it’s easy to spot. The camera moves in only for the new looks.</p></div>
+<div><h3>Words under the feet</h3><p>All reactions and requests sit on the dark front of the slab. The fight is never covered, and the viewer always knows where to read.</p></div>
+<div><h3>Yellow is you</h3><p>The player is yellow from the first box figure to the last fight, and so are the creator’s words. The opponent is always indigo.</p></div>
+<div><h3>Red has to wait</h3><p>Each hit drops three small red cubes and nothing more. Red stays that small until the last request, when it fills the screen and becomes the end card.</p></div>
+<div><h3>No keyboard</h3><p>We never show keys being pressed. The viewer sees what the player’s sword does, and a white flash marks each parry.</p></div>
+<div><h3>No music</h3><p>We hear typing, footsteps and steel. The deciding fight has no words at all. On mute, the film loses nothing it needs.</p></div>
+</div>
+</section>
+
+<section>
+<h2>The board</h2>
+
+<div class="row" style="margin-top:0"><h3>Ask for a duel. Get something ugly.</h3><div class="g r1">
+<article class="s2"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="An empty stage with a large yellow question: Empty project. Can AI build me a good sword fight?"><use href="#st" y="-110"/><path fill="#132e2b" d="M0 420H540V540H0z"/><text class="sy q" x="270" y="371">Empty project.</text><text class="sy q" x="270" y="427">Can AI build me</text><text class="sy q" x="270" y="483">a good sword fight?</text></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="The same empty stage, now with the first request typed in a large white slip"><use href="#st" y="-110"/><path fill="#132e2b" d="M0 420H540V540H0z"/><path fill="#fff" d="M24 256H296V294H516V518H24z"/><text class="tb" x="42" y="285">To the AI coding agent</text><g class="rq"><text x="42" y="342">Make a 3D samurai duel</text><text x="42" y="390">in <tspan font-weight="800">Blood</tspan><tspan class="nt" dx="10">= programming language</tspan></text><text x="42" y="438">with <tspan font-weight="800">Bloodrush.</tspan><tspan class="nt" dx="10">= game engine</tspan></text><text x="42" y="486">Let me parry and hit back.</text></g></svg></div>
+<div class="tx"><p class="no"><b>1</b>0:00.0–0:07.5</p>
+<div class="two"><div><p class="n">0:00.0–0:02.5</p><p class="say">Empty project.<br>Can AI build me<br>a good sword fight?</p></div><div><p class="n">0:02.5–0:07.5</p><p class="ask">Make a 3D samurai duel in Blood with Bloodrush. Let me parry and hit back.</p></div></div>
+<p>The yellow question is there on the first frame. Then the request types over the same empty stage. As each name appears, a small green note says what it is.</p><p class="snd">Sound: light wind, then typing.</p></div></article>
+
+<article class="s2"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="A file of code fills the frame as the AI writes it"><use href="#st"/><text class="ds" x="270" y="44">Waiting time cut.</text><use href="#code"/><use href="#sb"/><text class="cp" x="270" y="479">The AI writes the code.</text></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="A game window opens in front of the code, showing two crude box fighters"><use href="#st"/><text class="ds" x="270" y="44">Waiting time cut.</text><use href="#code"/><path fill="#fff" d="M142 108H518V386H142z"/><svg x="148" y="132" width="364" height="248" viewBox="88 148 364 248"><use href="#st"/><use href="#A1"/></svg><use href="#sb"/><text class="cp" x="270" y="479">Then it runs the game.</text></svg></div>
+<div class="tx"><p class="no"><b>2</b>0:07.5–0:10.5</p><p class="cap">The AI writes the code. Then it runs the game.</p><p>A real Blood file from this build fills with code. Nobody has to read it. A game window opens in front of it, and there are two fighters inside. The small line at the top stays through shot 3.</p><p class="snd">Sound: the wind stops. The window opens with the game’s own first sound.</p></div></article>
+
+<article class="s1"><div class="fr"><svg viewBox="0 0 540 540" role="img" aria-label="Close view of two crude box fighters holding plank swords"><g transform="translate(-135 -172) scale(1.5)"><use href="#st"/><use href="#A1"/></g><use href="#sb"/><text class="ds" x="270" y="44">Waiting time cut.</text><text class="sy q" x="270" y="482">That’s my samurai?</text></svg></div>
+<div class="tx"><p class="no"><b>3</b>0:10.5–0:13.0</p><p class="say">That’s my samurai?</p><p>We cut inside the window. Box heads, stick arms, plank swords. The camera moves slowly closer, as if this were a grand entrance.</p><p class="snd">Sound: a beat of silence, then the words appear.</p></div></article>
+</div></div>
+
+<div class="row"><h3>The swing comes from nowhere. The creator asks for better bodies.</h3><div class="g">
+<article class="s2"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 1. Both box fighters stand still"><use href="#st"/><use href="#hud"/><text class="ver" x="270" y="38">Version 1</text><use href="#A1"/></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 1. The opponent's sword has already hit the player, who tips backward. Three red cubes fall"><use href="#st"/><use href="#hud"/><path class="ls" d="M134 24H204V38H134z"/><text class="ver" x="270" y="38">Version 1</text><g class="y" transform="translate(180 376) rotate(-15)"><use href="#v1"/></g><use class="o" href="#v1s" transform="translate(350 376) scale(-1 1)"/><use href="#cb" transform="translate(212 290)"/><text class="sy" x="270" y="456">I didn’t even see</text><text class="sy" x="270" y="496">him swing.</text></svg></div>
+<div class="tx"><p class="no"><b>4</b>0:13.0–0:16.0</p><p class="say">I didn’t even see him swing.</p><p>The view we’ll keep for every fight. Both stand still. Then the opponent’s sword is simply there. His body never moved. The player tips back, loses health and drops three red cubes.</p><p class="snd">Sound: nothing before the hit, then one flat thud.</p></div></article>
+
+<article class="s2"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="The second request over the box fighters"><use href="#st"/><text class="ver" x="270" y="38">Version 1</text><use href="#A1"/><use href="#slip"/><text class="rq" x="42" y="468">Give them elbows and knees.</text><text class="rq" x="42" y="503">Both hands on the sword.</text></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 2. Both fighters now have bending elbows and knees and hold their swords in two hands"><g transform="translate(-135 -172) scale(1.5)"><use href="#st"/><use href="#A2"/></g><use href="#sb"/><text class="ver" x="270" y="38">Version 2</text></svg></div>
+<div class="tx"><p class="no"><b>5</b>0:16.0–0:20.5</p><p class="ask">Give them elbows and knees. Both hands on the sword.</p><p>The request takes 2.8 seconds. Then a hard cut to the new version, closer. The fighters bend their knees and settle into a stance. They look like people now, though plain ones.</p><p class="snd">Sound: typing, then two feet shifting on dirt.</p></div></article>
+</div></div>
+
+<div class="row"><h3>He looks better. The fight is just as bad.</h3><div class="g">
+<article class="s2"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="The third request over the jointed fighters"><use href="#st"/><text class="ver" x="270" y="38">Version 2</text><use href="#A2"/><use href="#slip"/><text class="rq" x="42" y="468">Make me a wandering swordsman.</text><text class="rq" x="42" y="503">Put him in armor.</text></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 3. The player wears a straw hat and cape. The opponent wears a crested helmet and plate armor"><g transform="translate(-135 -172) scale(1.5)"><use href="#st"/><use href="#A3"/></g><use href="#sb"/><text class="ver" x="270" y="38">Version 3</text></svg></div>
+<div class="tx"><p class="no"><b>6</b>0:20.5–0:25.0</p><p class="ask">Make me a wandering swordsman. Put him in armor.</p><p>Same rhythm as shot 5. The player gets a straw hat and a torn cape. The opponent gets a crested helmet and shoulder plates. You could tell them apart from their outlines alone.</p><p class="snd">Sound: typing, then cloth and armor plates.</p></div></article>
+
+<article class="s1"><div class="fr"><svg viewBox="0 0 540 540" role="img" aria-label="Version 3. The armored opponent's body is still but his sword has hit the player again"><use href="#st"/><use href="#hud"/><path class="ls" d="M134 24H204V38H134z"/><text class="ver" x="270" y="38">Version 3</text><use class="y" href="#ph" transform="translate(180 376)"/><use class="o" href="#o7" transform="translate(350 376) scale(-1 1)"/><use href="#cb" transform="translate(206 292)"/><text class="sy" x="270" y="456">Still didn’t see</text><text class="sy" x="270" y="496">it coming.</text></svg></div>
+<div class="tx"><p class="no"><b>7</b>0:25.0–0:28.5</p><p class="say">He looks great. Still didn’t see it coming.</p><p>The hit lands between the two sentences. It’s framed and timed exactly like shot 4: still body, sudden sword, three cubes.</p><p class="snd">Sound: the thud from shot 4 knocks the first line away.</p></div></article>
+
+<article class="s1"><div class="fr"><svg viewBox="0 0 540 540" role="img" aria-label="The fourth request over the two costumed fighters"><use href="#st"/><text class="ver" x="270" y="38">Version 3</text><use href="#A3"/><use href="#slip"/><text class="rq" x="42" y="468">Have him draw back first.</text><text class="rq" x="42" y="503">Then foot, then hips, then sword.</text></svg></div>
+<div class="tx"><p class="no"><b>8</b>0:28.5–0:32.0</p><p class="ask">Have him draw back first. Then foot, then hips, then sword.</p><p>The fighters wait while we read. This is the first request about how the opponent moves, so it gets the most time.</p><p class="snd">Sound: slower typing, with a short stop after “first”.</p></div></article>
+</div></div>
+
+<div class="row"><h3>Now he moves before the sword does.</h3><div class="g">
+<article class="s2"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="A code file with one group of lines highlighted. A note marks where the real changed lines will go"><use href="#st"/><text class="ver" x="270" y="42">The opponent’s swing, in Blood</text><use href="#code"/><path fill="#ffd24a" d="M56 180H484V280H56z"/><text x="270" y="224" text-anchor="middle" font-size="21" font-weight="700" fill="#132e2b">Board note: the real changed</text><text x="270" y="252" text-anchor="middle" font-size="21" font-weight="700" fill="#132e2b">lines from this build go here</text><use href="#sb"/><text class="cp" x="270" y="460">The AI changes</text><text class="cp" x="270" y="494">how his swing starts.</text></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Two rows of pictures. Before: still, then hit. After: still, draws back, foot and hips, sword, hit"><path fill="#c9ded4" d="M0 0H540V540H0z"/><use href="#sb"/>
+<text class="ver" x="24" y="62" style="text-anchor:start">Before</text><text class="ver" x="24" y="226" style="text-anchor:start">After</text>
+<g class="o">
+<svg x="24" y="74" width="94" height="94" viewBox="200 130 250 250"><use href="#st"/><use href="#o0" transform="translate(350 376) scale(-1 1)"/></svg>
+<svg x="123" y="74" width="94" height="94" viewBox="200 130 250 250"><use href="#st"/><use href="#o7" transform="translate(350 376) scale(-1 1)"/></svg>
+<svg x="24" y="238" width="94" height="94" viewBox="200 130 250 250"><use href="#st"/><use href="#o0" transform="translate(350 376) scale(-1 1)"/></svg>
+<svg x="123" y="238" width="94" height="94" viewBox="200 130 250 250"><use href="#st"/><use href="#o1" transform="translate(350 376) scale(-1 1)"/></svg>
+<svg x="222" y="238" width="94" height="94" viewBox="200 130 250 250"><use href="#st"/><use href="#o2" transform="translate(350 376) scale(-1 1)"/></svg>
+<svg x="321" y="238" width="94" height="94" viewBox="200 130 250 250"><use href="#st"/><use href="#o4" transform="translate(350 376) scale(-1 1)"/></svg>
+<svg x="420" y="238" width="94" height="94" viewBox="200 130 250 250"><use href="#st"/><use href="#o3" transform="translate(350 376) scale(-1 1)"/></svg></g>
+<g class="hl" text-anchor="middle"><text x="71" y="188">still</text><text x="170" y="188">hit</text><text x="71" y="352">still</text><text x="170" y="352">draws back</text><text x="269" y="352">foot, hips</text><text x="368" y="352">sword</text><text x="467" y="352">hit</text></g>
+<text class="cp" x="270" y="460">Now he moves</text><text class="cp" x="270" y="494">before the sword does.</text></svg></div>
+<div class="tx"><p class="no"><b>9</b>0:32.0–0:37.0</p><p class="cap">The AI changes how his swing starts. Now he moves before the sword does.</p><p>Two seconds on the real lines that changed, highlighted in their file. Then the same swing as a row of pictures, before and after. Each picture is one equal step in time, captured from the game. The old swing has nothing between still and hit. The new one does, and that’s the whole lesson.</p><p class="snd">Sound: one tick per picture. Two ticks, then five.</p></div></article>
+
+<article class="s2"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 4. The opponent leans back and raises his sword behind him while the player watches"><use href="#st"/><use href="#hud"/><text class="ver" x="270" y="38">Version 4</text><use class="y" href="#p0" transform="translate(190 376)"/><use class="o" href="#o1" transform="translate(350 376) scale(-1 1)"/></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 4. The player's sword meets the opponent's sword with a white flash"><use href="#st"/><use href="#hud"/><text class="ver" x="270" y="38">Version 4</text><use href="#C"/></svg></div>
+<div class="tx"><p class="no"><b>10</b>0:37.0–0:40.0</p><p><b>No words.</b></p><p>Back in the fight. The opponent leans away and lifts the sword behind him. His foot comes down, his hips turn, the blade follows. The player waits, then knocks it aside. A white flash holds for a few frames. It’s his first parry of the film.</p><p class="snd">Sound: a foot scrapes, armor creaks, then a bright ring of steel.</p></div></article>
+</div></div>
+
+<div class="row"><h3>The parry works, but it earns nothing.</h3><div class="g">
+<article class="s2"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 4. The opponent has already raised his sword again while the player's guard is still up"><use href="#st"/><use href="#hud"/><text class="ver" x="270" y="38">Version 4</text><use class="y" href="#p2" transform="translate(190 376)"/><use class="o" href="#o2" transform="translate(350 376) scale(-1 1)"/><text class="sy" x="270" y="478">I parried.</text></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 4. The opponent's second swing hits the player"><use href="#st"/><use href="#hud"/><path class="ls" d="M134 24H204V38H134z"/><text class="ver" x="270" y="38">Version 4</text><use class="y" href="#ph" transform="translate(180 376)"/><use class="o" href="#o3" transform="translate(350 376) scale(-1 1)"/><use href="#cb" transform="translate(204 296)"/><text class="sy" x="270" y="478">He hit me anyway.</text></svg></div>
+<div class="tx"><p class="no"><b>11</b>0:40.0–0:43.0</p><p class="say">I parried. He hit me anyway.</p><p>The same take keeps running. The opponent isn’t bothered at all. He goes straight into a second swing while the player is still finishing the parry. We can see this one coming. The player just has no time to use it.</p><p class="snd">Sound: the ring is still fading when the thud lands.</p></div></article>
+
+<article class="s1"><div class="fr"><svg viewBox="0 0 540 540" role="img" aria-label="The fifth request over the two fighters"><use href="#st"/><text class="ver" x="270" y="38">Version 4</text><use href="#A3"/><use href="#slip"/><text class="rq" x="42" y="485">Make him stumble when I parry.</text></svg></div>
+<div class="tx"><p class="no"><b>12</b>0:43.0–0:45.5</p><p class="ask">Make him stumble when I parry.</p><p>One short request. No code this time. The viewer already knows what the agent does with it. We go straight to the fight.</p><p class="snd">Sound: typing. Then quiet.</p></div></article>
+</div></div>
+
+<div class="row"><h3>One fight, no cuts, no words.</h3><div class="g">
+<article class="s3"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 5. The opponent draws back. His health is nearly gone"><use href="#st"/><use href="#hud"/><path class="ls" d="M336 24H476V38H336z"/><text class="ver" x="270" y="38">Version 5</text><use class="y" href="#p0" transform="translate(190 376)"/><use class="o" href="#o1" transform="translate(350 376) scale(-1 1)"/></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 5. The player parries with a white flash"><use href="#st"/><use href="#hud"/><path class="ls" d="M336 24H476V38H336z"/><text class="ver" x="270" y="38">Version 5</text><use href="#C"/></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 5. The opponent stumbles backward with one foot off the ground and his sword flung behind him"><use href="#st"/><use href="#hud"/><path class="ls" d="M336 24H476V38H336z"/><text class="ver" x="270" y="38">Version 5</text><use class="y" href="#p2" transform="translate(190 376)"/><use class="o" href="#o5" transform="translate(362 376) scale(-1 1)"/></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 5. The player lunges and cuts the opponent, whose health is now empty. Three red cubes fall"><use href="#st"/><use href="#hud"/><path class="ls" d="M336 24H516V38H336z"/><text class="ver" x="270" y="38">Version 5</text><use class="o" href="#o5" transform="translate(376 376) scale(-1 1)"/><use class="y" href="#p3" transform="translate(200 376)"/><use href="#cb" transform="translate(408 236)"/></svg></div>
+<div class="tx"><p class="no"><b>13</b>0:45.5–0:51.5</p>
+<div class="keys"><p><b>See it.</b> They face each other for a full second. The opponent draws back.</p><p><b>Stop it.</b> The player parries. Same flash, same ring as before.</p><p><b>He stumbles.</b> His foot leaves the ground and his sword swings wide. He can’t attack.</p><p><b>Hit back.</b> The player steps in and cuts. The fight is over.</p></div>
+<p>One real attempt, played live in one take from the usual view. We join late in the fight with the opponent’s health nearly gone, so this one return stroke wins it.</p>
+<p class="snd">Sound: breath and wind, the scrape, the ring, two clumsy steps, one clean cut. Then half a second of nothing.</p></div></article>
+</div></div>
+
+<div class="row"><h3>One last request.</h3><div class="g">
+<article class="s1"><div class="fr"><svg viewBox="0 0 540 540" role="img" aria-label="The player stands over the kneeling opponent beside three small red cubes. The last request reads: More blood"><use href="#st"/><text class="ver" x="270" y="38">Version 5</text><use class="o" href="#o6" transform="translate(376 376) scale(-1 1)"/><use class="y" href="#p4" transform="translate(170 376)"/><use href="#cb" transform="translate(444 362)"/><use href="#slip"/><text class="rq" x="42" y="485">More blood.</text></svg></div>
+<div class="tx"><p class="no"><b>14</b>0:51.5–0:53.0</p><p class="ask">More blood.</p><p>A solemn picture of victory. The opponent kneels beside three tiny red cubes. The request appears at once.</p><p class="snd">Sound: eleven quick keystrokes.</p></div></article>
+
+<article class="s2"><div class="fr">
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 6. The same winning cut now sends up a huge fountain of angular red blood"><use href="#st"/><text class="ver" x="100" y="38">Version 6</text><use class="o" href="#o5" transform="translate(376 376) scale(-1 1)"/><use href="#sp"/><use class="y" href="#p3" transform="translate(200 376)"/></svg>
+<svg viewBox="0 0 540 540" role="img" aria-label="Version 6. Red covers most of the picture and runs down the front of the slab while the player stands and watches"><use href="#st"/><use class="o" href="#o6" transform="translate(376 376) scale(-1 1)"/><path class="rd" d="M0 0H540V500L512 452 488 516 456 420 424 470 398 366 344 336 306 246 262 214 236 130 196 158 150 84 112 140 74 86 38 150 0 96zM40 190h14v14h-14zM96 176h9v9h-9zM300 420h16v16h-16zM344 450h11v11h-11zM250 410h9v9h-9zM380 494h14v14h-14zM290 300h11v11h-11z"/><use class="y" href="#p4" transform="translate(150 376)"/></svg></div>
+<div class="tx"><p class="no"><b>15</b>0:53.0–0:56.0</p><p><b>No words.</b></p><p>The same winning cut, played again in the new version. This time a ridiculous fountain goes up. It keeps coming. It covers the sky, runs down the front of the slab and fills the frame. The swordsman doesn’t move. The last gap closes and the whole picture is red.</p><p class="snd">Sound: the clean cut, then a fire hose.</p></div></article>
+
+<article class="s1"><div class="fr"><svg viewBox="0 0 540 540" role="img" aria-label="End card on solid red with the project address and the yellow swordsman"><path fill="#c01521" d="M0 0H540V540H0z"/><path fill="#7d0c15" d="M0 396H540V540H0z"/><g fill="#fff"><text x="34" y="88" font-size="46" font-weight="800">What game will</text><text x="34" y="140" font-size="46" font-weight="800">you ask for?</text><text x="34" y="186" font-size="20" font-weight="600">Bloodrush, a game engine for AI coding agents</text><text x="34" y="444" font-size="26" font-weight="700">github.com/nodetool-ai/bloodrush</text><text x="34" y="482" font-size="18" font-weight="600">The 2D engine is public now.</text><text x="34" y="507" font-size="18" font-weight="600">This 3D duel runs on a preview.</text></g><g class="y" transform="translate(400 396) scale(.95)"><path class="m" d="M-14 -94H4L-14 -7H-52z"/><path class="d" d="M-14 -94H4L-14 -7H-52z"/><path class="m" d="M-6 -94H16L48 -7H9z"/><path class="l" d="M8 -94H16L48 -7H32z"/><path fill="#3b2a10" d="M-48 -9H-22L-18 0H-48zM16 -9H40L52 0H16z"/><use href="#pT" transform="translate(0 -92)"/><path class="ad" d="M14 -140 34 -114 44 -94"/><use href="#kat" transform="translate(43 -90) rotate(38)"/><path class="am" d="M-8 -140 12 -106 40 -92"/></g></svg></div>
+<div class="tx"><p class="no"><b>16</b>0:56.0–1:01.5</p><p class="cap">What game will you ask for?</p><p>The red becomes the end card. The swordsman is still standing there. The real address stays up for the full 5.5 seconds, with a clear note on what’s public today.</p><p class="snd">Sound: one last drip.</p></div></article>
+</div></div>
+</section>
+
+<section>
+<h2>Timed script</h2>
+<div class="scroll"><table>
+<thead><tr><th>Shot</th><th>On screen</th><th>Delivery</th><th>Exact words</th></tr></thead>
+<tbody>
+<tr><td>1</td><td class="n">0:00.0–0:02.5</td><td>Yellow text</td><td>Empty project. Can AI build me a good sword fight?</td></tr>
+<tr><td>1</td><td class="n">0:02.5–0:07.5</td><td>Typed request</td><td>Make a 3D samurai duel in Blood with Bloodrush. Let me parry and hit back.<br>Notes beside the names: “= programming language” and “= game engine”</td></tr>
+<tr><td>2–3</td><td class="n">0:07.5–0:13.0</td><td>Small line, top</td><td>Waiting time cut.</td></tr>
+<tr><td>2</td><td class="n">0:07.5–0:09.1</td><td>Caption</td><td>The AI writes the code.</td></tr>
+<tr><td>2</td><td class="n">0:09.1–0:10.5</td><td>Caption</td><td>Then it runs the game.</td></tr>
+<tr><td>3</td><td class="n">0:11.1–0:13.0</td><td>Yellow text</td><td>That’s my samurai?</td></tr>
+<tr><td>4</td><td class="n">0:14.1–0:16.0</td><td>Yellow text</td><td>I didn’t even see him swing.</td></tr>
+<tr><td>5</td><td class="n">0:16.0–0:18.8</td><td>Typed request</td><td>Give them elbows and knees. Both hands on the sword.</td></tr>
+<tr><td>6</td><td class="n">0:20.5–0:23.3</td><td>Typed request</td><td>Make me a wandering swordsman. Put him in armor.</td></tr>
+<tr><td>7</td><td class="n">0:25.1–0:26.3</td><td>Yellow text</td><td>He looks great.</td></tr>
+<tr><td>7</td><td class="n">0:26.6–0:28.5</td><td>Yellow text</td><td>Still didn’t see it coming.</td></tr>
+<tr><td>8</td><td class="n">0:28.5–0:32.0</td><td>Typed request</td><td>Have him draw back first. Then foot, then hips, then sword.</td></tr>
+<tr><td>9</td><td class="n">0:32.0–0:34.0</td><td>Caption</td><td>The AI changes how his swing starts.</td></tr>
+<tr><td>9</td><td class="n">0:34.0–0:37.0</td><td>Caption</td><td>Now he moves before the sword does.<br>Picture labels: Before, After, still, draws back, foot, hips, sword, hit</td></tr>
+<tr><td>10</td><td class="n">0:37.0–0:40.0</td><td>None</td><td>First parry.</td></tr>
+<tr><td>11</td><td class="n">0:40.2–0:41.3</td><td>Yellow text</td><td>I parried.</td></tr>
+<tr><td>11</td><td class="n">0:41.5–0:43.0</td><td>Yellow text</td><td>He hit me anyway.</td></tr>
+<tr><td>12</td><td class="n">0:43.0–0:45.5</td><td>Typed request</td><td>Make him stumble when I parry.</td></tr>
+<tr><td>13</td><td class="n">0:45.5–0:51.5</td><td>None</td><td>The deciding fight.</td></tr>
+<tr><td>14</td><td class="n">0:51.5–0:53.0</td><td>Typed request</td><td>More blood.</td></tr>
+<tr><td>15</td><td class="n">0:53.0–0:56.0</td><td>None</td><td>The fountain.</td></tr>
+<tr><td>16</td><td class="n">0:56.0–1:01.5</td><td>End card</td><td>What game will you ask for?<br>Bloodrush, a game engine for AI coding agents<br>github.com/nodetool-ai/bloodrush<br>The 2D engine is public now. This 3D duel runs on a preview.</td></tr>
+</tbody></table></div>
+<p style="margin-top:14px;max-width:62em">Shot lengths are my edit targets. The captured fights decide the exact frame of each hit, and the yellow lines move with them. Requests finish typing in under half their time on screen, so there’s time to read them.</p>
+</section>
+
+<section>
+<h2>What the build has to show</h2>
+<p style="max-width:62em;margin-bottom:18px">The duel doesn’t exist yet, so these lines are a plan. Each one stays only if the game earns it.</p>
+<div class="scroll"><table>
+<thead><tr><th>Shot</th><th style="width:43%">What must be true when it’s played</th><th>What I’ll do if it isn’t</th></tr></thead>
+<tbody>
+<tr><td class="n">2–4</td><td>Version 1 comes from the first request. It runs, and it has an attack, health and a parry that works.</td><td>Keep sending requests until it does. If any request shown is shortened from several, the small line in shot 2 also says “Requests shortened.”</td></tr>
+<tr><td class="n">4</td><td>The first swing gives almost no warning.</td><td>Show the first real problem instead, and rewrite shots 4, 7, 8 and 9 around it.</td></tr>
+<tr><td class="n">7</td><td>The attack timing is the same as in version 1. Only the models changed.</td><td>Put the old timing back and capture again. Without that, the comparison is false.</td></tr>
+<tr><td class="n">9</td><td>The lines shown made this change. Both rows of pictures use the same time step.</td><td>Use as many pictures as the real swings need. The “after” row may have more or fewer than five.</td></tr>
+<tr><td class="n">10</td><td>A player can parry by watching the opponent’s body.</td><td>If the swing becomes too slow, show it. Add a three-second beat with “Too slow. Now I’m just waiting for him.” The film then runs 64.5 seconds.</td></tr>
+<tr><td class="n">11</td><td>After a parry, the second attack lands before the player can answer.</td><td>If the player can already hit back, cut shots 11 and 12 and go straight to the deciding fight. The film runs 56 seconds and needs a new title.</td></tr>
+<tr><td class="n">13</td><td>The opponent can’t attack while he stumbles. The win is live play in one take.</td><td>Fix the rule, or play again. No scripted win and no hidden cut.</td></tr>
+<tr><td class="n">14</td><td>Earlier hits already show a little blood.</td><td>If they show none, the request becomes “Add blood.”</td></tr>
+</tbody></table></div>
+</section>
+
+<section class="end">
+<h2>How I’ll shoot it</h2>
+<div class="dir">
+<div><h3>Keep every version</h3><p>Start from an empty game in the local Bloodrush workspace. Save a playable copy after each request, along with the request as sent and the code it changed. The six versions in the film are those six copies.</p></div>
+<div><h3>Write down the first reactions</h3><p>The creator plays each version and notes his first thought. If it’s better than the script, it goes in.</p></div>
+<div><h3>Check it on a phone, muted</h3><p>The final picture is 1080 by 1080. Requests and captions are about 52 pixels high, and reactions about 66. Someone new to this should be able to say what changed after each request.</p></div>
+</div>
+</section>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,62 @@
+namespace game2d.sunder
+struct Web {
+    d: Duel
+    fx: Effects = Effects {}
+    frame: game2d.types.Frame2D = game2d.types.Frame2D { health: 5.0 }
+    best: i64 = 0
+}
+
+@export("sunder_new")
+pub fn create() -> u64 { std.hot.box_new_shared(Web { d: Duel.fresh() }) }
+
+@export("sunder_frame")
+pub fn update(h: u64, x: f64, y: f64, flags: i32, mut buf: [f32]) -> u32 {
+    std.hot.try_with_box_mut<Web,u32>(h,{ mut s =>
+        let b = Batch {}
+        if flags & 8 == 8 { b.title(x,false) }
+        else {
+            if flags & 16 == 16 { s = Web { d: Duel.fresh(), best: s.best } }
+            if flags & 4 == 0 {
+                let input = if flags & 2 == 2 { pilot(s.d) } else { game2d.types.TickInput { move_vec: .Some(pt(x,y)), jump: flags & 1 == 1 } }
+                let prev = s.d.clone()
+                let hp = s.frame.health
+                let cmds = s.d.advance(input,hp.to_i64())
+                for c in cmds {
+                    match c {
+                        .Health { delta, .. } => { s.frame.health = s.frame.health+delta }
+                        .Score { delta } => { s.frame.score = s.frame.score+delta }
+                        .PlayAudio { asset_id, .. } => {
+                            let j: u64 = 8
+                            for name in ["blade","sweep","fan","hit","crack","break","fall","blast","charge","draw","wound","chime"] {
+                                if name == asset_id { buf[j] = 1.0f32 }
+                                j = j+1
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                s.fx.update(prev,s.d,s.frame.health > hp)
+                s.best = std.num.max(s.best,s.frame.score.to_i64())
+            }
+            b.arena(s.d,s.fx,s.frame,flags & 4 == 4,s.best)
+        }
+        buf[0] = s.fx.time.to_f32()
+        buf[1] = if s.d.ended >= 126 { -1.0f32 } else { (s.d.phase-1).to_f32() }
+        buf[2] = s.fx.focus.to_f32()
+        buf[3] = s.d.ended.to_f32()
+        buf[4] = s.frame.score.to_f32()
+        if b.data.len()+32 > buf.len() { return 0u32 }
+        for i in 0..b.data.len() { buf[i+32] = b.data[i] }
+        b.data.len().to_u32()
+    }) ?? 0u32
+}
+
+@export("sunder_sound")
+pub fn effect(i: u32, mut buf: [f32]) -> u32 {
+    let ids = ["blade","sweep","fan","hit","crack","break","fall","blast","charge","draw","wound","chime"]
+    let durations: Vec<f64> = [0.36,0.285,0.44,0.38,0.32,0.63,1.86,0.88,1.22,0.22,0.43,1.0]
+    let clip = sound(ids[i.to_u64()],durations[i.to_u64()])
+    let n = clip.stereo.len()/2
+    for j in 0..n { buf[j] = clip.stereo[2*j] }
+    n.to_u32()
+}

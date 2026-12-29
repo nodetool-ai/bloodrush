@@ -1,0 +1,207 @@
+namespace game2d.bloodfall
+
+@derive(Copy)
+struct Expression {
+    tense: f64
+    open: f64
+    jaw: f64
+    glance: f64
+    elevation: f64
+    pain: f64
+    sway: f64
+}
+
+// The eyes acquire the opponent before the head catches up. Blink between
+// attacks and close the jaw more slowly than the brow relaxes after a cut.
+fn Blade.expression(b: Blade, tick: u64, end: u64) -> Expression {
+    let clock = (tick+143+43*b.style)%249
+    let blink = if b.windup+b.swing+b.guard==0 { ease(1.0-std.f64.abs(clock.to_f64()-5.0)/4.3) } else { 0.0 }
+    let defeated = if b.health==0 { ease(end.to_f64()/15.0) } else { 0.0 }
+    let effort = if b.swing>0 { ease((16.0-b.swing.to_f64())/4.0)*ease(b.swing.to_f64()/10.0) } else { 0.0 }
+    let hurt = if b.motion.reaction==0 || b.motion.deflected { 0.0 } else {
+        let age = b.motion.reaction.to_f64()
+        let start = if b.motion.legacy { ease(age/3.0) } else { ease((age+1.15)/3.0) }
+        start*ease((14.0-age)/9.0)
+    }
+    if !b.motion.legacy && b.down>0 && b.motion.blow==.Throw {
+        let age = (DOWN_TIME-b.down).to_f64()-FALL_HIT.to_f64()
+        let slam_hurt = ease((age+2.2)/3.0)*ease((15.0-age)/10.0)
+        hurt = std.f64.max(hurt,slam_hurt)
+    }
+    let shock = if !b.motion.legacy && b.motion.reaction>0 && b.motion.deflected {
+        let age = b.motion.reaction.to_f64()
+        ease(age/2.5)*ease((11.0-age)/6.0)
+    } else { 0.0 }
+    let strain = if !b.motion.legacy && b.motion.reaction>0 && b.motion.deflected {
+        let age = b.motion.reaction.to_f64()
+        let slack = b.reaction_span().to_f64()
+        ease((age-7.0)/6.0)*ease((slack-age)/10.0)
+    } else { 0.0 }
+    let tense = std.f64.max(effort,std.f64.max(hurt,std.f64.max(strain*0.88,std.f64.max(shock*0.72,ease(b.windup.to_f64()/6.0)*0.77))))
+    let open = (0.948-0.272*tense+0.28*shock)*(1.0-0.92*hurt)*(1.0-blink)*(1.0-defeated)
+    open = std.f64.clamp(open,0.0,1.04)
+    let jaw = std.f64.max(hurt*0.89,std.f64.max(shock*0.64,std.f64.max(strain*0.36,effort*(if b.heavy { 1.0 } else { 0.54 }))))*(1.0-defeated)
+    Expression {
+        tense, open, jaw, pain: std.f64.max(hurt,strain*0.42)
+        glance: std.f64.clamp(-b.motion.gaze*0.031+0.009*b.motion.key.torso.x,-0.013,0.013)
+        elevation: std.f64.clamp(b.motion.glance-0.63*b.motion.incline,-0.375,0.375)
+        sway: b.motion.hair+0.008*sin(tick.to_f64()*0.13)+0.031*b.motion.key.torso.z-0.101*b.velocity.dot(b.facing().x)
+    }
+}
+
+// One corner lower than the other. The dark upper lid stays in place
+// when shut. The pupil and catchlight move together under the upper arc.
+fn Painter.eye(mut p: Painter, side: f64, hair: u32, e: Expression, style: u64) {
+    let angle = if style==VIPER { 0.261 } else if style==2 { 0.214 } else if style==1 { 0.09 } else { 0.159 }
+    let eye = game2d.render3d.Pose.at(v(side*0.078,0.845,-0.187),-side*0.267,0.0,side*(angle+0.058*e.tense))
+    let width = if style==2 { 0.048 } else { 0.045 }
+    let h = (if style==3 { 0.0186 } else if style==1 { 0.015 } else { 0.0167 })*e.open
+    let white = if style==3 { 0xffcbb0u32 } else { 0xffeee0u32 }
+    let upper = eye.point(v(-width,-0.001,-0.006))
+    let low = upper
+    for i in 1..8 {
+        let u = (2.0*i.to_f64()/7.0)-1.0
+        let arc = 1.0-u*u
+        let inner = 0.5-0.5*u*side
+        let y = -0.002*inner
+        let x = width*u
+        let z = -0.007-0.009*arc
+        let up = eye.point(v(x,y+h*arc*(1.0+0.27*u*side),z))
+        let down = eye.point(v(x,y-0.79*h*arc,z-0.001))
+        p.fabric(upper,up,down,white)
+        p.fabric(upper,down,low,white)
+        p.link(p.s.pillar,upper,up,0.008,0.01,INK)
+        p.link(p.s.pillar,low,down,0.003,0.005,hair)
+        if i==1 && side<0.0 || i==7 && side>0.0 {
+            let outer = eye.point(v(side*width,0.0,-0.007))
+            let wing = eye.point(v(side*(width+0.017),0.014,-0.003))
+            p.link(p.s.cone,outer,wing,0.009,0.012,INK)
+        }
+        upper = up
+        low = down
+    }
+    if e.open>0.14 {
+        let x = e.glance-side*0.006
+        let y = (0.001+0.009*e.elevation)*e.open
+        let color = if style>=WOLF { fighter(style).tint } else if style==2 { 0x37beaau32 } else if style==3 { 0xff370au32 } else if style==1 { 0xca732au32 } else { 0xaf622au32 }
+        p.draw(p.s.sphere,eye.point(v(x,y,-0.019)),v(0.031,0.029*e.open,0.011),INK)
+        p.glow(p.s.sphere,eye.point(v(x,y-0.001,-0.023)),v(0.024,0.021*e.open,0.009),color,if style==3 { 0.634 } else { 0.32 })
+        p.draw(p.s.sphere,eye.point(v(x,y,-0.027)),v(if style==VIPER { 0.007 } else { 0.013 },0.018*e.open,0.006),INK)
+        p.glow(p.s.sphere,eye.point(v(x-0.006,y+0.004*e.open,-0.031)),uniform(0.007*e.open),BONE,1.33)
+    }
+    let crease = v(side*0.114,0.81,-0.18)
+    p.link(p.s.cone,v(side*0.059,0.823,-0.197),crease,0.006,0.009,0x86412du32)
+    let set = if style==1 { 0.006 } else if style==3 { -0.004 } else { 0.0 }
+    let inner = v(side*0.017,0.873+set-0.009*e.tense,-0.218)
+    let peak = v(side*0.096,0.893-set+0.007*e.tense,-0.207)
+    let tail = v(side*0.139,0.887+0.013*e.tense,-0.164)
+    let lower = inner.sub(v(0.0,0.01,0.0))
+    let middle = peak.sub(v(0.0,0.009,0.0))
+    let top = peak.add(v(0.0,0.014,0.0))
+    p.fabric(inner.add(v(side*0.009,0.012,0.0)),lower,top,hair)
+    p.fabric(top,lower,middle,hair)
+    p.fabric(top,middle,tail,hair)
+    p.link(p.s.cone,middle,tail,0.012,0.015,hair)
+    for i in 0..4 {
+        let u = i.to_f64()/7.0
+        let at = mix3(inner,peak,u)
+        p.link(p.s.cone,at,at.add(v(side*0.024,0.013,-0.003)),0.009,0.008,hair)
+    }
+}
+
+// Lips bow around the teeth. Their opening matches the jaw shape selected
+// from the sculpted mesh bank.
+fn Painter.mouth(mut p: Painter, jaw: f64) {
+    for side in [-1.0f64,1.0f64] {
+        let a = v(0.0,0.733,-0.221)
+        let z = v(0.0,0.727-0.033*jaw,-0.221+0.005*jaw)
+        let corner = v(side*(0.063+0.008*jaw),0.721-0.008*jaw,-0.197)
+        let peak = v(side*0.033,0.732+0.002*jaw,-0.218)
+        let bottom = v(side*0.039,0.725-0.026*jaw,-0.214+0.004*jaw)
+        p.fabric(a,peak,z,0x330c12u32)
+        p.fabric(peak,bottom,z,0x330c12u32)
+        p.fabric(peak,corner,bottom,0x330c12u32)
+        p.link(p.s.cone,peak,corner,0.008,0.009,0x682f23u32)
+        p.link(p.s.cuff,z,bottom,0.007,0.008,0x95513bu32)
+        if jaw>0.19 {
+            let at = a.add(v(0.0,-0.005*jaw,-0.003))
+            let end = peak.add(v(0.0,-0.005*jaw,-0.003))
+            p.link(p.s.box,at,end,0.011*jaw,0.005,BONE)
+            p.link(p.s.cone,end,corner.add(v(-0.006*side,0.002,-0.007)),0.01*jaw,0.005,BONE)
+        }
+    }
+}
+
+fn Painter.whiskers(mut p: Painter, side: f64, hair: u32, style: u64, jaw: f64) {
+    let beard = style!=0
+    let drop = if style==3 { 0.065 } else { 0.0 }
+    let top = [v(0.0,0.672,-0.222),v(0.048,0.679,-0.211),v(0.088,0.698,-0.189),
+        v(0.133,0.73,-0.132),v(0.148,0.789,-0.067)]
+    let base = [v(0.0,0.626-drop,-0.191),v(0.042,0.631-drop,-0.181),v(0.101,0.652-drop*0.56,-0.157),
+        v(0.144,0.675,-0.098),v(0.157,0.756,-0.038)]
+    if style==3 {
+        top[2] = v(0.101,0.703,-0.188)
+        top[3] = v(0.147,0.734,-0.133)
+        base[2] = v(0.119,0.613,-0.164)
+        base[3] = v(0.164,0.669,-0.105)
+        base[4] = v(0.161,0.756,-0.044)
+    }
+    let random = Scatter { state: 131u32+13u32*style.to_u32() }
+    if style==1 {
+        // Turned moustache, short chin tuft and weathered outer eyelids.
+        let a = v(0.005*side,0.756,-0.226)
+        let b = v(0.052*side,0.747,-0.214)
+        let c = v(0.091*side,0.741,-0.194)
+        let d = v(0.133*side,0.768,-0.172)
+        p.link(p.s.cuff,a,b,0.034,0.027,hair)
+        p.link(p.s.cuff,b,c,0.034,0.024,hair)
+        p.link(p.s.cone,c,d,0.034,0.026,hair)
+        for i in 0..6 {
+            let t = i.to_f64()/6.0
+            let strand = if i%2==0 { 0xb9a797u32 } else { hair }
+            let root = mix3(a,c,t).add(v(0.0,0.002,-0.013))
+            let tip = mix3(b,d,t).add(v(0.0,0.004,-0.014))
+            p.link(p.s.cone,root,tip,0.007,0.006,strand)
+            let chin = v(side*t*0.052,0.681-0.032*jaw,-0.213+0.009*t)
+            let end = v(side*t*0.033,0.593-0.032*jaw+0.039*t,-0.186)
+            p.link(p.s.cone,chin,end,0.026,0.021,strand)
+        }
+        p.link(p.s.cone,v(side*0.109,0.839,-0.19),v(side*0.143,0.826,-0.134),0.007,0.004,0x6a3625u32)
+        return
+    }
+    let prev = v(side*0.006,0.756,-0.218)
+    for i in 0..8 {
+        let t = (i.to_f64()+1.0)*0.125
+        let d = if beard { 0.033 } else { 0.018 }
+        let point = v(side*(0.006+0.081*t),0.757-t*t*(0.032+drop*0.47),-0.221+0.043*t*t)
+        p.link(p.s.cuff,point,prev,d*(1.0-0.66*t),0.016,hair)
+        p.link(p.s.cone,point,point.add(v(side*0.018,-0.018-drop*0.38,0.006)),d*0.67,0.011,hair)
+        prev = point
+    }
+    for j in 0..4 {
+        let a = top[j]
+        let b = top[j+1]
+        let c = base[j+1]
+        let d = base[j]
+        a.x = a.x*side
+        b.x = b.x*side
+        c.x = c.x*side
+        d.x = d.x*side
+        let offset = v(0.0,-0.033*jaw,0.006*jaw)
+        let amount = 1.0-j.to_f64()*0.23
+        a = a.add(offset.scale(amount))
+        b = b.add(offset.scale(amount-0.23))
+        c = c.add(offset.scale(amount-0.23))
+        d = d.add(offset.scale(amount))
+        p.fabric(a,b,c,hair)
+        p.fabric(a,c,d,hair)
+        p.fabric(d,c,v(0.0,0.655,-0.047),hair)
+        for i in 0..5 {
+            let t = i.to_f64()*0.2
+            let root = mix3(mix3(a,b,t),mix3(d,c,t),0.697)
+            let tip = mix3(d,c,t+0.103).add(v(0.0,random.pick(-0.015,0.001),-0.004))
+            p.link(p.s.cone,root,tip,0.012,0.013,if beard && i%4==0 { 0x50342au32 } else { hair })
+        }
+    }
+    p.link(p.s.cone,v(side*0.009,0.691-jaw*0.031,-0.217),v(side*0.005,0.645-drop-jaw*0.031,-0.204),0.025,0.015,hair)
+}

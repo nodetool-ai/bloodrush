@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "take": "2854091357",
+  "base": {
+    "preset": "duel",
+    "yaw": -26,
+    "pitch": 6,
+    "zoom": 1,
+    "roll": 3,
+    "pan": 0,
+    "lift": 0
+  },
+  "keys": [
+    {
+      "frame": 19,
+      "cut": false,
+      "rig": {
+        "preset": "duel",
+        "yaw": -26,
+        "pitch": 6,
+        "zoom": 1,
+        "roll": 3,
+        "pan": 0,
+        "lift": 0
+      }
+    },
+    {
+      "frame": 46,
+      "cut": false,
+      "rig": {
+        "preset": "duel",
+        "yaw": 0,
+        "pitch": 0,
+        "zoom": 1,
+        "roll": 0,
+        "pan": 0,
+        "lift": 0
+      }
+    },
+    {
+      "frame": 83,
+      "cut": false,
+      "rig": {
+        "preset": "blade",
+        "yaw": -4,
+        "pitch": 4,
+        "zoom": 0.92,
+        "roll": 2,
+        "pan": 0,
+        "lift": 0
+      }
+    },
+    {
+      "frame": 99,
+      "cut": false,
+      "rig": {
+        "preset": "crane",
+        "yaw": -30,
+        "pitch": -25,
+        "zoom": 0.88,
+        "roll": -7,
+        "pan": 0,
+        "lift": 0.54
+      }
+    },
+    {
+      "frame": 118,
+      "cut": false,
+      "rig": {
+        "preset": "crane",
+        "yaw": 3,
+        "pitch": 0,
+        "zoom": 1.13,
+        "roll": -3,
+        "pan": 0,
+        "lift": 0
+      }
+    },
+    {
+      "frame": 153,
+      "cut": false,
+      "rig": {
+        "preset": "crane",
+        "yaw": -70,
+        "pitch": -38,
+        "zoom": 1.22,
+        "roll": -2,
+        "pan": 0,
+        "lift": -0.19
+      }
+    }
+  ],
+  "in": 19,
+  "out": 153
+}

@@ -1,0 +1,181 @@
+namespace game2d.bloodfall
+
+// Reproduce a live forward dash, a rush cut on frame six, then one tap
+// on each impact. No changes to starting positions, focus or CPU timing.
+fn rush_opener(style: u64, rival: u64) -> Duel {
+    let g = Match { style, route: rival }.start(1)
+    g.idle_pose()
+    let q = InputBuffer {}
+    let hit: u64 = 0
+    for i in 0u64..72u64 {
+        let keys = if i==0 { 128u32 | 32u32 }
+            else if i==5 || (g.hits==1 && i==hit+5) { 1073741824u32 }
+            else if g.hits==2 && i==hit+6 { 4194304u32 } else { 0u32 }
+        let before = g.hits
+        g.step(q.read(g,controls(keys).in_view(g.orbit)))
+        if g.hits!=before { hit = i }
+        if g.hits==3 || g.finished() { break }
+    }
+    move g
+}
+
+test "no single duel ends from the opening rush into Sky Break" {
+    for s in 0u64..FIGHTERS {
+        for rival in 0u64..FIGHTERS {
+            if rival==s { continue }
+            let g = rush_opener(s,rival)
+            assert g.foe.health>0 && !g.finished()
+            if rival==RONIN || rival==ASH || rival==FOX {
+                assert g.hits==0 && g.focus==3
+            } else {
+                assert g.hits==3 && g.hero.stage==3 && g.message=="SKY BREAK" && g.focus==0
+                assert g.foe.maximum-g.foe.health==87
+            }
+        }
+    }
+}
+
+test "a visible forward rush draws a parry or a sidestep before any cut" {
+    for rival in [RONIN,FOX] {
+        for rush in [false,true] {
+            let g = Match { style: WOLF, route: rival }.start(1)
+            for i in 0..30 {
+                g.step(Command { x: 1.0, roll: rush && i==0 })
+                if i<2 { assert g.attacks==0 }
+                if g.attacks>0 { break }
+            }
+            assert g.attacks==1 && g.hits==0 && g.hero.windup==0
+            if !rush { assert g.foe.art==fighter(rival).skill && g.foe.windup>0 }
+            else if rival==RONIN { assert g.foe.guard>0 && g.foe.art==.Slash }
+            else { assert g.foe.dash>0 && std.f64.abs(g.foe.dodge.z)>0.7 }
+        }
+    }
+}
+
+test "Sky Break spends full focus without borrowing the Ronin finisher name" {
+    for style in 0u64..FIGHTERS {
+        for full in [false,true] {
+            let d = demonstration(style,"JJL")
+            d.stage.focus = if full { 3u64 } else { 0u64 }
+            for _ in 0..96 {
+                d.advance(Command {})
+                if d.card.success { break }
+            }
+            assert d.card.success && d.stage.hits==3 && d.stage.message=="SKY BREAK"
+            assert d.stage.focus==if full { 0u64 } else { 1u64 }
+            assert d.stage.foe.maximum-d.stage.foe.health==if full { 87u64 } else { 71u64 }
+        }
+    }
+}
+
+test "every frame of a follow-up cue accepts one tap even at full focus" {
+    for style in [WOLF,VIPER] {
+        for full in [true,false] {
+            let g = Match { style, route: RONIN }.start(1)
+            if !full { g.focus = 0 }
+            let prompt = if style==WOLF { "FROZEN   -   J   CUT" } else { "G   GRAB" }
+            let early = false
+            let ready = false
+            for i in 0..85 {
+                let keys = if i<9 { 128u32 } else if i==9 { SKILL_KEY } else { 0u32 }
+                g.step(controls(keys).in_view(g.orbit))
+                if g.next_input()!=prompt { continue }
+                if g.hero.free() { ready = true } else { early = true }
+                let attempt = g.clone()
+                let q = InputBuffer {}
+                let follow = if style==WOLF { 1073741824u32 } else { 268435456u32 }
+                for j in 0..30 {
+                    let press = controls(if j==0 { follow } else { 0u32 })
+                    attempt.step(q.read(attempt,press))
+                    if attempt.foe.motion.bound || attempt.hits==2 { break }
+                }
+                assert q.ticks==0
+                if style==VIPER { assert attempt.foe.motion.bound }
+                else { assert attempt.hits==2 && attempt.hero.art==.Slash }
+            }
+            assert early && ready
+        }
+    }
+}
+
+test "unavoidable follow-up beats never ask a stunned fighter to deflect" {
+    for s in [RONIN,ASH,HERON,WOLF,FOX] {
+        let g = Match { style: VIPER, route: s }.start(1)
+        g.foe.pos = v(1.04,0.0,0.0)
+        g.hero.pos = v(-1.04,0.0,0.0)
+        g.foe.face(g.hero.pos)
+        g.hero.face(g.foe.pos)
+        g.training = true
+        g.idle_pose()
+        g.foe.power(if s==RONIN || s==ASH { Power.Signature } else { Power.Finisher },true)
+        let active = false
+        for i in 0..116 {
+            g.step(Command { cut: i==0 && s==ASH })
+            if g.foe.beat>0 && (g.foe.windup>0 || g.foe.swing>12) {
+                assert g.hero.stun>0
+                assert g.threat().is_empty() && !g.deflect_now(g.incoming_ticks())
+                active = true
+            }
+        }
+        assert active && g.hero.health<g.hero.maximum
+    }
+}
+
+test "a deflection cue waits for buffer space and enough time before contact" {
+    for recovery in [0u64,7u64,8u64,9u64] {
+        let g = drill(RONIN,SKILL_LESSON).setup()
+        g.foe.power(.Signature,true)
+        for _ in 0..36 {
+            if g.incoming_ticks()<=9 { break }
+            g.step(Command {})
+        }
+        assert g.incoming_ticks()==9
+        g.hero.recovery = recovery
+        let q = InputBuffer {}
+        let pressed = false
+        for i in 0..9 {
+            let cue = g.threat()=="K   DEFLECT"
+            assert cue==g.deflect_now(g.incoming_ticks())
+            if i==0 { assert cue==(recovery<INPUT_TICKS) }
+            if i==0 && recovery==INPUT_TICKS { assert g.threat()=="GET READY" }
+            g.step(q.read(g,Command { guard: cue && !pressed }))
+            if cue { pressed = true }
+        }
+        assert pressed==(recovery<9)
+        assert g.parries==if pressed { 1u64 } else { 0u64 }
+    }
+}
+
+test "a sweep warning stays visible while the jump is too early to buffer" {
+    let g = drill(WOLF,SKILL_LESSON).setup()
+    g.foe.technique(.Sweep,32)
+    g.hero.interrupt(15)
+    let q = InputBuffer {}
+    for i in 0..36 {
+        let hint = g.threat()
+        if i<8 { assert hint=="GET READY" }
+        if i==8 { assert hint=="I   JUMP" }
+        g.step(q.read(g,Command { jump: i==8 }))
+    }
+    assert g.hero.health==g.hero.maximum && g.hero.hop>0
+}
+
+test "Wheel Throw advances both signature clocks and hit-stop holds them" {
+    let g = drill(VIPER,SKILL_LESSON).setup()
+    g.step(Command { skill: true })
+    for _ in 0..62 { if g.hero.free() { break }; g.step(Command {}) }
+    g.step(Command { grab: true })
+    for _ in 0..18 { if g.foe.motion.bound { break }; g.step(Command {}) }
+    assert g.foe.motion.bound && g.hero.recharge>TOSS
+    let start = g.hero.recharge
+    g.foe.recharge = 7
+    let tick = g.tick
+    for i in 0u64..TOSS {
+        g.step(Command { heavy: i==0 })
+        assert g.hero.recharge==start-i-1
+        assert g.foe.recharge==if i>=6 { 0u64 } else { 6-i }
+    }
+    assert g.tick==tick+TOSS && g.flipped && g.freeze>0
+    while g.freeze>0 { g.step(Command {}) }
+    assert g.hero.recharge==start-TOSS
+}

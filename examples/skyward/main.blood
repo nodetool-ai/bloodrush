@@ -1,0 +1,250 @@
+namespace game2d.skyward
+
+struct Options {
+    wav: str = ""
+    stems: Vec<str> = []
+    stereo: bool = false
+    meters: bool = false
+    mute: bool = false
+    capture: str = ""
+    headless: bool = false
+    edit: bool = false
+    scene: str = ""
+    showcase: bool = false
+    ticks: u64 = 0
+}
+
+fn options() -> Option<Options> needs { std.sys.Env } {
+    let a = std.os.args()
+    let o = Options {}
+    let i: u64 = 0
+    while i < a.len() {
+        let arg = a[i]
+        i = i+1
+        if arg == "--headless" { o.headless = true }
+        else if arg == "--wav" && i < a.len() && !a[i].is_empty() {
+            o.wav = a[i].clone()
+            i = i+1
+        }
+        else if arg == "--stem" && i < a.len() && !a[i].is_empty() && o.stems.len() < 8 {
+            o.stems.push(a[i].clone())
+            i = i+1
+        }
+        else if arg == "--mute" { o.mute = true }
+        else if arg == "--meters" { o.meters = true }
+        else if arg == "--stereo" { o.stereo = true }
+        else if arg == "--edit" { o.edit = true }
+        else if arg == "--scene" && i < a.len() && !a[i].is_empty() {
+            o.scene = a[i].clone()
+            i = i+1
+        }
+        else if arg == "--showcase" { o.showcase = true }
+        else if arg == "--capture" && i < a.len() && !a[i].is_empty() {
+            o.capture = a[i].clone()
+            i = i+1
+        } else if arg == "--ticks" && i < a.len() {
+            o.ticks = try { std.num.parse_u64(a[i])? } catch {
+                std.Malformed => { return .None }
+                std.Overflow => { return .None }
+            }
+            i = i+1
+        } else { return .None }
+    }
+    if (o.edit && (o.headless || o.showcase)) || (o.headless && !o.capture.is_empty()) || o.ticks > 36000 ||
+       (o.capture == "-" && o.ticks == 0) { return .None }
+    if !o.wav.is_empty() && (o.mute || o.wav == "-" || o.wav == o.capture || o.wav == o.scene ||
+        (!o.headless && o.capture.is_empty()) || o.ticks > 10000) { return .None }
+    for path in o.stems { if path == o.wav || path == o.capture { return .None } }
+    .Some(move o)
+}
+
+fn axis(keys: u32, negative: u32, positive: u32) -> f64 {
+    let pos = if keys & positive != 0u32 { 1.0 } else { 0.0 }
+    pos - (if keys & negative != 0u32 { 1.0 } else { 0.0 })
+}
+
+fn controls(keys: u32, orbit: f64) -> Input {
+    let x = axis(keys,4u32 | 64u32,8u32 | 128u32)
+    let z = axis(keys,16384u32,16u32 | 256u32)
+    Input {
+        x: x*cos(orbit)+z*sin(orbit)
+        z: z*cos(orbit)-x*sin(orbit)
+        jump: keys & 32u32 != 0u32
+    }
+}
+
+@derive(Copy)
+struct Follow {
+    focus: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    yaw: f64 = 0.0
+}
+
+fn Follow.update(mut f: Follow, g: Game, respawn: bool) {
+    if respawn { f.focus = g.player.feet; f.yaw = 0.0; return }
+    // Damp jump height and keep the last landing in view when the player falls.
+    let target = g.player.feet
+    target.y = std.f64.max(target.y,g.checkpoint.y-0.8)
+    let d = target.sub(f.focus)
+    f.focus = f.focus.add(v(d.x*0.23,d.y*0.089,d.z*0.23))
+}
+
+fn Follow.camera(f: Follow) -> game2d.render3d.Camera {
+    let back = v(sin(f.yaw),0.0,cos(f.yaw))
+    game2d.render3d.Camera {
+        eye: f.focus.add(back.scale(6.34)).add(v(0.0,3.83,0.0))
+        target: f.focus.sub(back.scale(2.4)).add(v(0.0,1.1,0.0))
+        fov_y: 0.965
+    }
+}
+
+priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Game,
+    sound: Soundscape, editor: Editor, props: RigidProps, f: Follow, motion: MotionState, time: f64, paused: bool, hints: bool) -> bool needs { game2d.metal.Metal } {
+    let camera = if editor.active { editor.camera(f.yaw) } else { f.camera() }
+    let day = 0.5-0.5*cos(time*0.074)
+    let sun = game2d.render3d.Sun { center: (if editor.active { camera.target } else { f.focus }).add(v(0.0,0.0,-6.0)), radius: 22.0, direction: v(-0.57,0.87-0.42*day,0.34+0.20*day), fog: 0.015+0.004*day }
+    let uniforms = camera.uniforms(16.0/9.0,sun,time)
+    let gate_light = game2d.render3d.Light {
+        position: g.gate.add(v(0.0,4.0,0.0)), direction: v(0.0,-1.0,0.22)
+        radius: 7.0, intensity: 66.0
+        color: if g.score == g.crystals.len() { v(0.09,0.93,1.0) } else { v(1.0,0.59,0.13) }
+    }
+    let _ = gate_light.append(mut uniforms)
+    for i in 0u64..g.crystals.len() {
+        if g.collected[i] { continue }
+        let light = game2d.render3d.Light {
+            position: g.crystals[i], radius: 3.4, color: v(1.0,0.58,0.07)
+            intensity: 5.0+sin(time*2.7+i.to_f64())
+        }
+        let _ = light.append(mut uniforms)
+    }
+    let data = world.clone()
+    data.append_copy(actors(s,g,time,motion))
+    data.append_copy(props.draw(s))
+    data.append_copy(environment(s,g,time))
+    if editor.active { editor.draw(mut data,s) } else { hud(mut data,s.square,g,paused,hints) }
+    sound.draw(mut data,s.square)
+    game2d.metal.Metal.draw3d(b.vertices,data,uniforms) == 0
+}
+
+fn game(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal } {
+    let watch = o.edit || !o.scene.is_empty()
+    let editor = Editor.new(if o.scene.is_empty() { editor_path() } else { o.scene.clone() })
+    editor.active = o.edit
+    if watch && !editor.reload(true) && (editor.status != "READY" || !o.edit) {
+        std.sys.Stdio.eprintln("Cannot load scene ${editor.path}")
+        return 1u8
+    }
+    let g = editor.history[editor.cursor].build()
+    let props = RigidProps.new(g)
+    let f = Follow { focus: g.checkpoint }
+    let motion = MotionState {}
+    let offline = o.headless || !o.capture.is_empty()
+    let limit = if o.headless && o.ticks == 0 { g.pilot_limit() } else { o.ticks }
+    let stream = o.capture == "-"
+    let sound = Soundscape.new()
+    let record: Vec<f32> = []
+    if !offline || !o.wav.is_empty() || o.meters || !o.stems.is_empty() {
+        if !sound.prepare(o) { return 1u8 }
+        sound.reset(g)
+    }
+    let pilot = o.showcase || offline
+    let paused = false
+    let started = pilot
+    let b = game2d.render3d.MeshBank {}
+    let shapes = Shapes.build(mut b)
+    let world: Vec<f32> = []
+    if !o.headless {
+        world = landscape(shapes,g)
+        if game2d.metal.Metal.open3d(1600,900,o.capture) != 0 { return 1u8 }
+        game2d.metal.Metal.title("Skyward    /    The Sun Gate")
+    }
+    defer game2d.metal.Metal.close()
+    let n: u64 = 0
+    let time: f64 = 0.0
+    while true {
+        let keys = if offline { 0u32 } else { game2d.metal.Metal.poll() }
+        if keys & 1u32 != 0u32 { break }
+        sound.controls(keys)
+        let toggle = keys & 2097152u32 != 0u32
+        if toggle { editor.active = !editor.active; watch = true }
+        let changed = watch && !offline && (toggle || n%15 == 0) && editor.reload(false)
+        if editor.active {
+            f.yaw = f.yaw+0.039*axis(keys,65536u32,32768u32)
+            if editor.input(keys,f.yaw) { changed = true }
+        }
+        if changed || toggle || (!editor.active && keys & 2u32 != 0u32) {
+            g = editor.history[editor.cursor].build()
+            if changed { world = landscape(shapes,g) }
+            props = RigidProps.new(g)
+            sound.reset(g)
+            f.focus = g.checkpoint
+            if !editor.active { f.yaw = 0.0 }
+            motion = MotionState {}
+            time = 0.0
+            started = false
+            pilot = false
+            paused = false
+        }
+        if !editor.active && !g.won && keys & 2048u32 != 0u32 { paused = !paused }
+        if !editor.active && !g.won && keys & 8192u32 != 0u32 { paused = true }
+        if !editor.active && !paused && !g.won && (!offline || n < limit) {
+            time = time+game2d.types.FIXED_DT
+            f.yaw = f.yaw+0.039*axis(keys,65536u32,32768u32)
+            let input = controls(keys,f.yaw)
+            if input.jump || input.x != 0.0 || input.z != 0.0 { started = true; pilot = false }
+            if started {
+                let falls = g.falls
+                g.step(if pilot { g.pilot() } else { input })
+                props.step(g)
+                f.update(g,falls != g.falls)
+                motion.update(g,falls != g.falls)
+            }
+        }
+        if sound.active {
+            let camera = if editor.active { editor.camera(f.yaw) } else { f.camera() }
+            let pcm = sound.render(g,props,motion,camera,Listening { editing: editor.active, paused })
+            if !offline { game2d.metal.Metal.audio(pcm) }
+            if !o.wav.is_empty() { record.append_copy(pcm) }
+        }
+        n = n+1
+        if !o.headless && (!offline || stream || n >= limit || (g.won && !stream)) {
+            if !present(b,shapes,world,g,sound,editor,props,f,motion,time,paused,g.tick < 75) { return 1u8 }
+        }
+        if ((offline || limit > 0) && n >= limit) || (offline && g.won && !stream && (o.wav.is_empty() || o.ticks == 0)) { break }
+    }
+    if !o.wav.is_empty() {
+        // With no explicit duration let the victory cue and room tail ring out.
+        if o.headless && o.ticks == 0 && g.won {
+            for _ in 0u64..132u64 {
+                record.append_copy(sound.render(g,props,motion,f.camera(),Listening {}))
+            }
+        }
+        let fade = std.num.min(4800u64,record.len()/2)
+        for i in 0u64..fade {
+            let at = record.len()-2*(i+1)
+            let gain = (i.to_f64()/fade.to_f64()).to_f32()
+            record[at] = record[at]*gain
+            record[at+1] = record[at+1]*gain
+        }
+        try {
+            let wav = game2d.audio.encode_wav(record,48000u32)?
+            std.sys.Fs.write_atomic(o.wav,wav)?
+        } catch { _ => { std.sys.Stdio.eprintln("Could not export ${o.wav}"); return 1u8 } }
+        std.sys.Stdio.eprintln("Audio 48000 Hz stereo   frames=${record.len()/2}   peak=${sound.peak}")
+    }
+    if offline {
+        std.sys.Stdio.eprintln("Skyward   ticks=${g.tick}   crystals=${g.score}/${g.crystals.len()}   falls=${g.falls}   won=${g.won}")
+        if o.headless && o.ticks == 0 && !g.won { return 1u8 }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, game2d.metal.Metal } {
+        let .Some(o) = options() else {
+            std.sys.Stdio.eprintln("skyward [--edit | --showcase] [--scene JSON] [--headless | --capture PNG] [--ticks N] [--wav PATH] [--stem WAV] [--mute] [--stereo] [--meters]")
+            return 1u8
+        }
+        game(o)
+    }
+}

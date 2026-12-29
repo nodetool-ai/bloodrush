@@ -1,0 +1,9 @@
+Package {
+    name: "game2d.sim3d"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "game2d.types" }
+        Dep { name: "game2d.math3d" }
+        Dep { name: "game2d.physics3d" }
+    ]
+}

@@ -1,0 +1,109 @@
+namespace game2d.bloodfall
+
+// The armor and scabbard are suspended, so they don't inherit the full
+// acceleration of a wrist flick. Solve a damped rotation on each strap.
+@derive(Copy)
+struct Hanger {
+    angle: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    speed: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+fn Hanger.swing(mut h: Hanger, target: game2d.math3d.Vec3) {
+    h.speed = h.speed.scale(0.52).add(target.sub(h.angle).scale(0.361))
+    h.angle = h.angle.add(h.speed)
+}
+
+struct Harness {
+    left: Hanger = Hanger {}
+    right: Hanger = Hanger {}
+    sheath: Hanger = Hanger {}
+    last: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+fn Form.panel(f: Form, side: f64) -> game2d.math3d.Vec3 {
+    let arm = f.elbow(side).sub(f.shoulder(side)).normalized()
+    let lift = 1.0+arm.dot(f.chest.y)
+    let pitch = -0.458*arm.dot(f.chest.z)
+    let roll = 0.463*arm.dot(f.chest.x)+0.266*side*lift
+    v(pitch,0.0,roll)
+}
+
+fn Harness.follow(mut h: Harness, f: Form, velocity: game2d.math3d.Vec3) {
+    let delta = if h.last.len_sq()>0.0 { f.pelvis.pos.sub(h.last) } else { uniform(0.0) }
+    h.last = f.pelvis.pos
+    let rise = std.f64.clamp(-0.49*delta.y-0.22*velocity.dot(f.hips.z),-0.139,0.126)
+    let drag = std.f64.clamp(-0.448*delta.dot(f.hips.x),-0.088,0.108)
+    h.sheath.swing(v(drag,rise,0.0))
+    h.left.swing(f.panel(-1.0))
+    h.right.swing(f.panel(1.0))
+}
+
+const SAYA: f64 = 1.349
+
+fn saya_point(t: f64) -> game2d.math3d.Vec3 {
+    v(0.0,(t-0.5)*SAYA,0.238*t*(1.0-t))
+}
+
+fn saya_mesh(mut b: game2d.render3d.MeshBank) -> game2d.render3d.Mesh {
+    let first = b.start()
+    for j in 0..21 {
+        for i in 0..16 {
+            for corner in [0u64,1u64,3u64,0u64,3u64,2u64] {
+                let t = (j.to_f64()+(corner%2).to_f64())/21.0
+                let u = (i.to_f64()+(corner/2).to_f64())/16.0
+                let a = TAU*u
+                let width = 1.0-0.232*t
+                let point = saya_point(t).add(v(0.031*cos(a),0.0,0.042*sin(a)).scale(width))
+                let normal = v(1.287*cos(a),-0.177*sin(a)*(1.0-2.0*t),sin(a)).normalized()
+                seam(mut b,point,normal,u,t)
+            }
+        }
+    }
+    b.finish(first)
+}
+
+// The belt end is a pin. Rotate the far end, keeping the lacquered
+// scabbard rigid and above the ground even when the owner falls.
+fn Form.scabbard(f: Form, hanger: Hanger) -> game2d.render3d.Pose {
+    let start = f.pelvis.point(v(-0.321,0.188,-0.262))
+    let aim = f.pelvis.direction(v(-0.048+hanger.angle.x,-0.277+hanger.angle.y,1.0)).normalized()
+    let floor = (0.062-start.y)/SAYA
+    if aim.y<floor {
+        let horizontal = v(aim.x,0.0,aim.z).normalized()
+        aim = horizontal.scale(std.f64.sqrt(1.0-floor*floor)).add(v(0.0,floor,0.0))
+    }
+    limb_frame(start,start.add(aim.scale(SAYA)),f.pelvis.x.scale(-1.0))
+}
+
+fn Painter.saya(mut p: Painter, b: Blade, f: Form, trim: u32) {
+    p.material = 3u32
+    p.root = f.scabbard(b.gear.sheath)
+    p.draw(p.s.saya,uniform(0.0),uniform(1.0),0x241322u32)
+    let metal = if b.style==2 { BONE } else { BRASS }
+    for t in [0.0f64,0.049f64,0.176f64,0.208f64,0.238f64,0.887f64,0.963f64,1.0f64] {
+        let at = saya_point(t)
+        let size = 1.0-0.232*t
+        let band = if t==0.0 || t==1.0 { 0.056 } else { 0.017 }
+        let tilt = 0.177*(1.0-2.0*t)
+        p.turn(p.s.sole,at,v(0.076*size,band,0.103*size),metal,0.0,tilt,0.0)
+    }
+    p.turn(p.s.sole,saya_point(0.0).sub(v(0.0,0.031,0.006)),v(0.052,0.014,0.078),INK,0.0,0.177,0.0)
+    for i in 0..11 {
+        let t = 0.064+0.0095*i.to_f64()
+        p.turn(p.s.ring,saya_point(t),v(0.077,0.016,0.102),if i%3==0 { trim } else { CORD },0.0,0.143,0.0)
+    }
+    let knot = saya_point(0.173).add(v(0.064,0.0,0.0))
+    p.draw(p.s.gem,knot,v(0.054,0.098,0.059),metal)
+    for i in 0..2 {
+        let t = i.to_f64()
+        let offset = b.gear.sheath.angle
+        let low = knot.add(v(0.024,0.162+t*0.076+offset.x,-0.147+offset.y*0.336))
+        let solid = 1.0-f.dead
+        low = mix3(knot,low,solid)
+        if solid>0.04 {
+            p.link(p.s.cuff,knot,low,0.021,0.017,CORD)
+            p.link(p.s.cuff,low,saya_point(0.421+t*0.068),0.019,0.021,CORD)
+        }
+    }
+    p.root = f.pelvis.clone()
+}

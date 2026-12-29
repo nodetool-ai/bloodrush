@@ -1,0 +1,140 @@
+namespace game2d.skyward
+
+const TAU: f64 = 6.283185307179586
+const GOLD: u32 = 0xffb52du32
+const LIGHT: u32 = 0xfff1aeu32
+const JADE: u32 = 0x1d6267u32
+
+fn v(x: f64, y: f64, z: f64) -> game2d.math3d.Vec3 {
+    game2d.math3d.Vec3.new(x,y,z)
+}
+fn uniform(s: f64) -> game2d.math3d.Vec3 { v(s,s,s) }
+fn sin(a: f64) -> f64 { std.f64.sin(a) }
+fn cos(a: f64) -> f64 { std.f64.cos(a) }
+
+struct Shapes {
+    box: game2d.render3d.Mesh
+    rock: game2d.render3d.Mesh
+    sphere: game2d.render3d.Mesh
+    cone: game2d.render3d.Mesh
+    pillar: game2d.render3d.Mesh
+    crown: game2d.render3d.Mesh
+    gem: game2d.render3d.Mesh
+    ring: game2d.render3d.Mesh
+    tuft: game2d.render3d.Mesh
+    ridge: game2d.render3d.Mesh
+    curtain: game2d.render3d.Mesh
+    square: game2d.render3d.Mesh
+}
+
+// All runs of the waterfall share these exact edge vertices. The lip
+// rolls outward, then the curtain accelerates into the cloud layer.
+priv fn jet(x: f64, t: f64) -> game2d.math3d.Vec3 {
+    let ripple = 0.044*sin(18.5*x)+0.029*cos(4.2*x)
+    return v(x*(1.0+0.38*t),0.078-23.0*t*t,4.27+2.94*t+ripple*t*4.0)
+}
+
+fn Shapes.build(mut b: game2d.render3d.MeshBank) -> Shapes {
+    let first = b.start()
+    b.quad(v(-0.5,-0.5,0.0),v(0.5,-0.5,0.0),v(0.5,0.5,0.0),v(-0.5,0.5,0.0))
+    let square = b.finish(first)
+    let grass = b.start()
+    for i in 0..9 {
+        let a = i.to_f64()*2.4
+        let r = v(cos(a),0.0,sin(a))
+        let base = r.scale(0.25+0.15*sin(8.7*a))
+        let side = v(-r.z,0.0,r.x).scale(0.079)
+        let tip = r.scale(0.74+0.19*cos(2.7*a)).add(v(0.0,0.77+0.23*sin(5.3*a),0.0))
+        b.triangle(base.sub(side),base.add(side),tip)
+    }
+    let tuft = b.finish(grass)
+    // A fractured highland silhouette with a recessed saddle and a second peak.
+    let ridge = b.start()
+    let summit = v(-0.15,0.5,-0.05)
+    let saddle = v(0.09,0.21,0.01)
+    let spur = v(0.24,0.34,0.0)
+    for sign in [-1.0f64,1.0f64] {
+        let a = v(-0.53,-0.5,0.0)
+        let c = v(-0.41,-0.5,sign*0.43)
+        let d = v(-0.08,-0.5,sign*0.51)
+        let e = v(0.23,-0.5,sign*0.37)
+        let f = v(0.55,-0.5,0.0)
+        let shoulder = v(-0.27,0.21,sign*0.19)
+        if sign > 0.0 {
+            b.triangle(a,c,shoulder)
+            b.triangle(a,shoulder,summit)
+            b.triangle(c,d,shoulder)
+            b.triangle(shoulder,d,summit)
+            b.triangle(d,saddle,summit)
+            b.triangle(d,e,saddle)
+            b.triangle(e,spur,saddle)
+            b.triangle(e,f,spur)
+        } else {
+            b.triangle(c,a,shoulder)
+            b.triangle(shoulder,a,summit)
+            b.triangle(d,c,shoulder)
+            b.triangle(d,shoulder,summit)
+            b.triangle(saddle,d,summit)
+            b.triangle(e,d,saddle)
+            b.triangle(spur,e,saddle)
+            b.triangle(f,e,spur)
+        }
+    }
+    let mountain = b.finish(ridge)
+    let waterfall = b.start()
+    for i in 0..24 {
+        let left = (i.to_f64()-12.0)/11.5
+        let right = (i.to_f64()-11.0)/11.5
+        for j in 0..13 {
+            let from = j.to_f64()/13.0
+            let to = (j+1).to_f64()/13.0
+            b.quad(jet(left,from),jet(left,to),jet(right,to),jet(right,from))
+        }
+    }
+    Shapes {
+        curtain: b.finish(waterfall)
+        ridge: mountain
+        box: b.cube()
+        rock: b.sphere(7,4)
+        sphere: b.sphere(14,9)
+        cone: b.lathe(8,[-0.5,-0.5,0.5],[0.0,0.5,0.0])
+        pillar: b.lathe(8,[-0.5,-0.5,0.5,0.5],[0.0,0.5,0.5,0.0])
+        crown: b.lathe(7,[-0.5,0.22,0.5,0.5],[0.0,0.51,0.48,0.0])
+        gem: b.lathe(6,[-0.5,0.08,0.5],[0.0,0.5,0.0])
+        ring: b.lathe(40,[-0.5,-0.5,0.5,0.5,-0.5],[0.458,0.5,0.5,0.458,0.458])
+        tuft, square
+    }
+}
+
+struct Painter {
+    s: Shapes
+    clearance: f64 = 0.0
+    material: u32 = 0u32
+    scene: game2d.render3d.Scene = game2d.render3d.Scene {}
+    root: game2d.render3d.Pose = game2d.render3d.Pose {}
+}
+
+fn Painter.put(mut p: Painter, mesh: game2d.render3d.Mesh, local: game2d.render3d.Pose,
+    size: game2d.math3d.Vec3, color: u32, emissive: f64) {
+    p.scene.objects.push(game2d.render3d.Instance {
+        mesh, pose: p.root.child(local).scaled(size), color, emissive, fade_near: p.clearance, material: p.material
+    })
+}
+fn Painter.draw(mut p: Painter, mesh: game2d.render3d.Mesh, pos: game2d.math3d.Vec3, size: game2d.math3d.Vec3, color: u32) {
+    p.put(mesh,game2d.render3d.Pose { pos },size,color,0.0)
+}
+fn Painter.turn(mut p: Painter, mesh: game2d.render3d.Mesh, pos: game2d.math3d.Vec3,
+    size: game2d.math3d.Vec3, color: u32, yaw: f64, pitch: f64, roll: f64) {
+    p.put(mesh,game2d.render3d.Pose.at(pos,yaw,pitch,roll),size,color,0.0)
+}
+
+/// Align local Y to the line segment, preserving an orthonormal basis.
+fn Painter.link(mut p: Painter, mesh: game2d.render3d.Mesh, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    width: f64, depth: f64, color: u32) {
+    let delta = b.sub(a)
+    let y = delta.normalized()
+    let axis = if std.f64.abs(y.z) > 0.99 { v(1.0,0.0,0.0) } else { v(0.0,0.0,1.0) }
+    let x = y.cross(axis).normalized()
+    let local = game2d.render3d.Pose { pos: a.add(b).scale(0.5), x, y, z: x.cross(y) }
+    p.put(mesh,local,v(width,std.f64.sqrt(delta.len_sq()),depth),color,0.0)
+}

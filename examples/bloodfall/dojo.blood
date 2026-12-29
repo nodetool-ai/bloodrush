@@ -1,0 +1,165 @@
+namespace game2d.bloodfall
+
+const ENTER: u32 = 536870912u32
+const RED_MOON: u64 = ROWS+1
+
+@derive(Copy)
+struct Card {
+    selected: u64 = RED_MOON
+    active: bool = false
+    demo: bool = false
+    paused: bool = false
+    cursor: u64 = 0
+    success: bool = false
+    missed: bool = false
+}
+
+// A lesson owns a fresh simulation and an input buffer. Opening a lesson
+// in the middle of hit-stop must not advance or reset the campaign.
+struct Dojo {
+    card: Card = Card {}
+    stage: Duel
+    buffer: InputBuffer = InputBuffer {}
+    previous: Command = Command {}
+    repeat: u64 = 0
+    alternate: bool = false
+    last: u64 = 0
+}
+
+fn Dojo.select(mut d: Dojo, input: Command) {
+    if input.x==0.0 && input.z==0.0 { d.repeat = 0 }
+    else if d.repeat>0 && input.x==d.previous.x && input.z==d.previous.z {
+        d.repeat = dec(d.repeat)
+    } else {
+        let i = d.card.selected
+        let column = i-i%ROWS
+        if input.x!=0.0 { d.card.selected = (i+ROWS)%(2*ROWS) }
+        else { d.card.selected = column+(i+if input.z<0.0 { ROWS-1 } else { 1u64 })%ROWS }
+        d.repeat = if input.x==d.previous.x && input.z==d.previous.z { 6u64 } else { 18u64 }
+    }
+    d.previous = input
+}
+
+fn Dojo.reset(mut d: Dojo, demo: bool) {
+    let selected = d.card.selected
+    d.card = Card { selected, active: true, demo }
+    d.stage = drill(d.stage.hero.style,selected).setup()
+    d.buffer = InputBuffer {}
+    d.previous = Command {}
+    d.repeat = 0
+    d.alternate = false
+    d.last = 0
+}
+
+fn Dojo.record(mut d: Dojo, item: Lesson, c: Command) {
+    if d.card.success { return }
+    let i = d.card.cursor
+    let a = d.stage.hero
+    // Completing a new opener after a long pause is not a two-hit link.
+    // Use the same cancel windows the fighter uses to choose the move.
+    let linked = i==0 || a.chainable(c) || (a.hop>0 && item.key(0)=='I') ||
+        (a.dash>0 && item.key(0)=='S') || (d.stage.foe.motion.bound && c.heavy) || (a.counter>0 && c.cut) ||
+        (item.key(0)=='K' && d.stage.parries>0 && d.stage.foe.stun>0)
+    if linked && c.matches(item.key(i)) { i = i+1 }
+    else { i = if c.matches(item.key(0)) { 1u64 } else { 0u64 } }
+    // Jump and its aerial follow-up may arrive on the same display frame.
+    if c.jump && i==1 && c.matches(item.key(1)) { i = i+1 }
+    d.card.cursor = i
+    d.card.missed = false
+    d.last = d.stage.frame
+}
+
+fn Dojo.advance(mut d: Dojo, input: Command) {
+    let item = drill(d.stage.hero.style,d.card.selected)
+    if d.stage.frame==5 && item.defense() {
+        if item.keys=="I" { d.stage.foe.technique(.Sweep,32) }
+        else if item.key(0)=='C' { d.stage.foe.technique(.Thrust,34) }
+        else { d.stage.foe.attack(false,35) }
+    }
+    let cmd = if d.card.demo { item.coach(d.stage,d.card.cursor) } else { d.buffer.read(d.stage,input) }
+    if cmd.action() && d.stage.can_act(cmd) { d.record(item,cmd) }
+    d.stage.step(cmd)
+    if !d.card.success && d.card.cursor==item.keys.len() && item.landed(d.stage) {
+        d.card.success = true
+        d.last = d.stage.frame
+    }
+    // Rearm a missed deflection or jump so the partner attacks again.
+    // For ordinary combos, leave the stage idle until the first input.
+    if !d.card.demo && !d.card.success && !d.card.missed {
+        let defense = item.defense() && d.stage.hero.echo==0 && d.stage.hero.swing+d.stage.hero.windup==0
+        let expired = d.last>0 && d.stage.frame>=d.last+44 && d.stage.hero.free() && !d.stage.hero.in_window()
+        if (defense && d.stage.frame>=95) || (!defense && expired) {
+            d.card.missed = true
+            d.last = d.stage.frame
+        }
+    }
+}
+
+fn Dojo.at_end(d: Dojo) -> bool {
+    (d.card.success && d.stage.frame>=d.last+68) || d.stage.frame>=212
+}
+
+// Each drill lasts only a few seconds. Replaying a short prefix restores
+// the same particles, gear, foot contacts and camera during a rewind,
+// without keeping a second copy of every animation frame in memory.
+fn Dojo.scrub(mut d: Dojo, direction: f64) -> bool {
+    if direction==0.0 { d.previous.x = 0.0; d.repeat = 0; return false }
+    let first = direction!=d.previous.x
+    if !first && d.repeat>0 { d.repeat = dec(d.repeat); return false }
+    if direction<0.0 {
+        if d.stage.frame<=1 { return false }
+        let target = d.stage.frame-1
+        d.reset(true)
+        for _ in 1u64..target { d.advance(Command {}) }
+        d.card.paused = true
+    } else {
+        if d.at_end() { return false }
+        d.advance(Command {})
+    }
+    d.alternate = false
+    d.previous.x = direction
+    d.repeat = if first { 15u64 } else { 3u64 }
+    true
+}
+
+// Return true only at an audio boundary. Each half-speed demonstration
+// advances a real combat tick every other display frame. The player's
+// attempt runs at the normal rate.
+fn Dojo.update(mut d: Dojo, keys: u32) -> bool {
+    if keys & ENTER!=0u32 {
+        d.reset(!d.card.active || !d.card.demo)
+        return true
+    }
+    if !d.card.active {
+        d.select(controls(keys))
+        return false
+    }
+    if keys & 2u32!=0u32 {
+        d.reset(d.card.demo)
+        return true
+    }
+    if keys & 2048u32!=0u32 {
+        d.card.paused = !d.card.paused
+        d.previous = Command {}
+        d.repeat = 0
+    }
+    if keys & 8192u32!=0u32 { d.card.paused = true }
+    if d.card.paused {
+        if d.card.demo && keys & 8192u32==0u32 { return d.scrub(controls(keys).x) }
+        return false
+    }
+    if d.card.demo {
+        d.alternate = !d.alternate
+        if !d.alternate { return false }
+        if d.at_end() {
+            d.reset(true)
+            return true
+        }
+    } else if d.stage.end>=55 || (d.card.success && d.stage.frame>=d.last+105) ||
+        (d.card.missed && d.stage.frame>=d.last+41) {
+        d.reset(false)
+        return true
+    }
+    d.advance(controls(keys).in_view(d.stage.orbit))
+    false
+}

@@ -1,0 +1,15 @@
+Package {
+    name: "game2d.skyward"
+    version: "0.1.0"
+    entry: "game2d.skyward.main"
+    deps: [
+        Dep { name: "game2d.types" }
+        Dep { name: "game2d.audio" }
+        Dep { name: "game2d.audio3d" }
+        Dep { name: "game2d.math3d" }
+        Dep { name: "game2d.physics3d" }
+        Dep { name: "game2d.sim3d" }
+        Dep { name: "game2d.render3d" }
+        Dep { name: "game2d.metal", allow_ffi: true }
+    ]
+}

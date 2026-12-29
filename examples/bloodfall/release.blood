@@ -1,0 +1,155 @@
+namespace game2d.bloodfall
+
+// The balance point of the katana is 17 cm beyond the guard. On release
+// the weapon inherits motion from the hand. Its spin and contact impulses
+// are resolved once per simulation tick, independent of render frequency.
+struct Drop {
+    age: u64 = 0
+    center: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    speed: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    yaw: f64 = 0.0
+    pitch: f64 = 0.0
+    roll: f64 = 0.0
+    turn: f64 = 0.0
+    spin: f64 = 0.0
+    tumble: f64 = 0.0
+    contact: u64 = 0
+    spark: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+fn Drop.direction(d: Drop) -> game2d.math3d.Vec3 {
+    v(sin(d.yaw)*cos(d.pitch),sin(d.pitch),-cos(d.yaw)*cos(d.pitch))
+}
+
+fn Drop.bend(d: Drop) -> game2d.math3d.Vec3 {
+    let up = v(-sin(d.yaw)*sin(d.pitch),cos(d.pitch),cos(d.yaw)*sin(d.pitch))
+    up.scale(cos(d.roll)).add(d.direction().cross(up).scale(sin(d.roll)))
+}
+
+fn Drop.grip(d: Drop) -> game2d.math3d.Vec3 {
+    d.center.sub(d.direction().scale(0.38))
+}
+
+fn Blade.let_go(mut b: Blade, f: Form) {
+    let d = f.direction
+    let yaw = std.f64.atan2(d.x,-d.z)
+    let pitch = std.f64.atan2(d.y,std.f64.sqrt(d.x*d.x+d.z*d.z))
+    let up = v(-sin(yaw)*sin(pitch),cos(pitch),cos(yaw)*sin(pitch))
+    let roll = std.f64.atan2(f.bend.dot(d.cross(up)),f.bend.dot(up))
+    let side = b.motion.side
+    // Throw to the open side of the duelling lane, clear of the legs.
+    let outside = if f.hips.x.z<0.0 { -1.0 } else { 1.0 }
+    let pop = if b.motion.slammed { v(outside*0.115,0.088,-0.045) } else { v(outside*0.065,0.03,0.012) }
+    let speed = b.velocity.scale(0.32).add(f.hips.direction(pop))
+    let carry = f.grip.sub(b.motion.last_grip)
+    if carry.len_sq()<0.25 { speed = speed.add(carry.scale(0.21)) }
+    b.drop = Drop { age: 1, center: f.grip.add(d.scale(0.38)), speed, yaw, pitch, roll,
+        turn: (if b.motion.slammed { 0.048 } else { 0.031 })*outside,
+        spin: if b.motion.slammed { -0.085 } else { -0.062 }, tumble: 0.129*side }
+}
+
+// Test the pommel, the round guard, and the curved distal edge. Resolve
+// the deepest point first. A tip-first landing transfers more of the
+// impulse into angular motion than an impact close to the balance point.
+fn Drop.lowest(d: Drop) -> game2d.math3d.Vec3 {
+    let axis = d.direction()
+    let h = d.grip()
+    let low = h.add(axis.scale(0.21))
+    low.y = low.y-0.099*std.f64.abs(cos(d.pitch))
+    let pommel = h.sub(axis.scale(0.25))
+    pommel.y = pommel.y-0.032
+    if pommel.y<low.y { low = pommel }
+    for t in [0.35f64,0.70f64,1.0f64] {
+        let q = h.add(axis.scale(0.21+1.24*t)).add(d.bend().scale(0.09*t*t))
+        q.y = q.y-0.018
+        if q.y<low.y { low = q }
+    }
+    low
+}
+
+fn Drop.fall(mut d: Drop, tick: u64) {
+    if d.age==0 || d.age>=92 { return }
+    d.age = d.age+1
+    d.speed.y = d.speed.y-0.0058
+    d.center = d.center.add(d.speed)
+    d.yaw = d.yaw+d.turn
+    d.roll = d.roll+d.tumble
+    d.pitch = d.pitch+d.spin
+    let q = d.lowest()
+    let floor: f64 = 0.012
+    if q.y>floor { return }
+    let arm = q.sub(d.center).dot(v(sin(d.yaw),0.0,-cos(d.yaw)))
+    let vn = d.speed.y+d.spin*arm
+    let impulse = -std.f64.min(0.0,vn)*1.31/(1.0+arm*arm*6.37)
+    d.center.y = d.center.y+(floor-q.y)
+    d.speed.y = d.speed.y+impulse
+    d.spin = (d.spin+arm*6.37*impulse)*0.81
+    d.speed.x = d.speed.x*0.814
+    d.speed.z = d.speed.z*0.814
+    d.tumble = d.tumble*0.76
+    d.turn = d.turn*0.798
+    if d.contact==0 {
+        d.contact = tick
+        d.spark = v(q.x,floor,q.z)
+    }
+}
+
+// Rotate the elbow or knee along the circle of valid hinge positions
+// to clear the paving without changing either bone length.
+fn grounded_joint(shoulder: game2d.math3d.Vec3, hand: game2d.math3d.Vec3,
+    hinge: game2d.math3d.Vec3, floor: f64) -> game2d.math3d.Vec3 {
+    if hinge.y>=floor { return hinge }
+    let axis = hand.sub(shoulder).normalized()
+    let center = shoulder.add(axis.scale(axis.dot(hinge.sub(shoulder))))
+    let arm = hinge.sub(center)
+    let up = v(0.0,1.0,0.0).sub(axis.scale(axis.y)).normalized()
+    if up.y<0.0001 { return hinge }
+    let tangent = axis.cross(up)
+    let r = std.f64.sqrt(arm.len_sq())
+    let rise = std.f64.clamp((floor-center.y)/up.y,-r,r)
+    let sign = if tangent.dot(arm)<0.0 { -1.0 } else { 1.0 }
+    center.add(up.scale(rise)).add(tangent.scale(sign*std.f64.sqrt(std.f64.max(0.0,r*r-rise*rise))))
+}
+
+fn Form.open(f: Form, side: f64) -> f64 {
+    if side<0.0 { f.offhand } else { f.release }
+}
+
+fn Form.loose_hand(f: Form, side: f64) -> game2d.math3d.Vec3 {
+    let flung = side<0.0 && f.spread>0.0
+    let offset = v(-0.415,0.082-0.354*f.spread,-0.382)
+    let reach = f.socket(side).add(f.hips.direction(offset))
+    if f.release==0.0 {
+        if flung { return reach }
+        if f.gesture.len_sq()>0.0 {
+            let palm = f.socket(side).add(f.hips.direction(f.gesture))
+            palm.y = std.f64.max(0.096,palm.y)
+            return palm
+        }
+        return f.pelvis.point(v(-0.334,0.184,-0.239))
+    }
+    let front = 0.5+0.5*side*f.impact
+    // The leading arm flies wide while the trailing elbow buckles.
+    let spread = f.hips.direction(v((0.31+0.178*front)*side,-0.146,-0.495+0.233*front))
+    let goal = f.socket(side).add(spread)
+    let point = f.hips.direction(v((0.38+0.22*front)*side,0.02+0.16*front,-0.26))
+    let lift = sin(3.14159*f.dead)
+    goal = mix3(goal,f.socket(side).add(point),lift)
+    if flung { goal = mix3(reach,goal,f.release) }
+    goal.y = std.f64.max(0.099,goal.y)
+    goal
+}
+
+fn Painter.clatter(mut p: Painter, d: Drop, tick: u64) {
+    if d.contact==0 || tick>=d.contact+16 { return }
+    let r = Scatter { state: 54987u32 }
+    let t = (tick+1-d.contact).to_f64()/60.0
+    for _ in 0..15 {
+        let vel = v(r.pick(-2.2,2.2),r.pick(0.46,2.82),r.pick(-2.31,2.47))
+        let q = ballistics(d.spark,vel,t)
+        if q.y<0.01 { continue }
+        let start = ballistics(d.spark,vel,t-0.016)
+        p.link(p.s.drop,q,start,0.012,0.012,BRASS)
+        p.glow(p.s.gem,q,uniform(0.021),LIGHT,3.8)
+    }
+}

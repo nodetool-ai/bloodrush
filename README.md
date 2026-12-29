@@ -1,8 +1,20 @@
 ![Bloodrush — a knight and a dragon charge across a red eclipse](docs/images/bloodrush.webp)
 
-**Bloodrush** is a deterministic game engine written in Blood. Its 60 Hz simulation lets you record a fight as player inputs and render it again with synchronized audio.
+**Bloodrush** is a 2D and 3D game engine written in Blood. Open the project in your AI coding agent, describe a game, play the result and ask for changes. You can record a fight and shoot it again from another angle with synchronized audio.
 
-[Build the demo](#play-sunder-on-macos) · [Engine overview](#engine-overview) · [Record a replay](examples/sunder/README.md#capture)
+[Try a prompt](#try-a-prompt) · [Play Sunder](#play-sunder-on-macos) · [Replay a samurai duel](examples/bloodfall/REPLAY.md) · [Engine overview](#engine-overview)
+
+## Try a prompt
+
+On a Metal-capable Mac with Xcode command line tools and Blood 0.0.25, open this folder in a coding agent such as Codex. Give it a small, playable goal. For a first game, try this.
+
+> Make a 3D samurai duel with Bloodrush. Start from Bloodfall. Let me play Frost Wolf against the Ronin. Open the fight and show me how to freeze him with my sword.
+
+Press **V** at close range. Try a follow-up request after playing.
+
+> Give me a longer window to follow the ice attack with a cut. Rebuild, test the change and let me try it.
+
+Your agent works in the project files. Bloodrush runs the game and records the fight. Press **Y** to replay it, then **N** to pin feedback on a frame. **Copy for agent** brings the shot details back to your conversation. [More starter prompts](docs/PROMPTS.md)
 
 ## Sunder · The Last Sky Serpent
 
@@ -29,7 +41,7 @@ See the [Sunder guide](examples/sunder/README.md) for controls, headless tests a
 
 ## Engine overview
 
-Standalone deterministic 2D game engine written in pure Blood (`v0.0.25`).
+The [2D and 3D simulations](#architecture) run in pure Blood (`v0.0.25`) at 60 Hz. The 3D renderer uses Metal on macOS.
 
 Zero NodeTool, Qt, Jolt, EnTT, or Luau dependencies. Core simulation, generational ECS, swept-AABB 2D physics, typed documents/prefabs/transactions, and 48 kHz fixed-step stereo PCM audio mixing are pure Blood packages with explicit effect boundaries (`needs` / `provide`) and zero FFI.
 
@@ -43,10 +55,18 @@ Dependencies flow strictly downward across workspace packages (`workspace.blood`
 | `game2d.ecs` | `src/ecs/` | Generational `EntityId` allocator, dense sparse-set `ComponentPool<T>`, `SceneRegistry`, iterative hierarchy depth tracking, and 16-round two-phase cascade destruction |
 | `game2d.physics2d` | `src/physics2d/` | Fixed 60 Hz swept-AABB `World2D`, spatial hash broadphase, one-way platforms, moving static platform carry/push, tilemap seam suppression, raycast queries, `Enter`/`Stay`/`Exit` contacts, and `snapshot`/`restore` |
 | `game2d.document` | `src/document/` | Typed `Document2D`/`Scene2D`/`Prefab2D`, iterative 3-color DFS prefab & parent cycle rejection, `resolve_prefabs`, `validate_and_expand_spawn`, transactional `Document` with exact inverse undo/redo, and boundary-only `@derive(std.Json)` codecs |
+| `game2d.audio3d` | [src/audio3d](src/audio3d/README.md) | 64 spatial voices, 16 buses, Doppler, headphone cues, occlusion, first reflections, blended reverb zones, EQ, dynamics and adaptive WAV layers |
 | `game2d.audio` | `src/audio/` | Pure zero-FFI deterministic 48 kHz stereo PCM mixer (800 frames per 60 Hz tick), PCM16/float32 WAV decode/encode, bus volume/mute routing, spatial pan/attenuation, and voice `snapshot`/`restore` |
 | `game2d.sim` | `src/sim/` | Fixed 60 Hz 9-phase `Session`, typed `BehaviorHost` interface (8 lifecycle hooks returning `Vec<Command>`), pure `SaveStore`/`GameAssets` capabilities, `@overflow(wrap)` LCG RNG, lazy atomic tick rollback, `SessionSnapshot`, and `run_replay` with digests |
 | `game2d.render2d` | `src/render2d/` | Stateless `Frame2D -> DrawList` compiler, deterministic zero-FFI software rasterizer & binary PPM P6 renderer with SHA-256 frame digest, procedural canvases and sprite atlases |
 | `game2d.gpu` | `src/gpu/` | Native GPU backend using `pkg/ui` and `pkg/ui.app` |
+| `game2d.math3d` | `src/math3d/` | Right-handed vectors, view and projection matrices |
+| `game2d.physics3d` | `src/physics3d/` | Continuous box sweeps and sliding against static boxes |
+| `game2d.sim3d` | `src/sim3d/` | Configurable 60 Hz character controller with serializable state |
+| `game2d.render3d` | `src/render3d/` | Procedural, OBJ and glTF meshes, animation, skinning, cameras, lights and instancing |
+| `game2d.metal` | `src/metal/` | macOS window, 2D effects, HDR 3D rendering, cascaded shadows, temporal filtering and capture |
+| `game2d.skyward` | `examples/skyward/` | A seven-island 3D platformer with checkpoints and a scripted playthrough |
+| `game2d.bloodfall` | [examples/bloodfall](examples/bloodfall/README.md) | Samurai duels, eight fighters, replay editing, camera tracks and pinned feedback |
 | `game2d.chrono` | `examples/chrono_dash/core/` | Chrono Dash gameplay, rewind, sprites and audio shared by the Blood host and Apple FFI |
 | `game2d.cli` | `src/cli/` | Standalone CLI (`check`, `replay`, `run`) |
 | `game2d.demo` | `examples/demo/` | Standalone playable 2D platformer demo (**Ember Leap**) authored with typed Blood behaviors and zero external assets |
@@ -72,7 +92,24 @@ blood build game2d.cli.main -o build/cli
 blood build game2d.demo.main -o build/demo
 blood build game2d.ants.main -o build/ants
 blood build game2d.chrono_dash.main -o build/chrono_dash
+blood build game2d.skyward.main -o build/skyward
 ```
+
+## [Bloodfall · The Hollow Shrine](examples/bloodfall/README.md)
+
+Pick one of eight samurai and fight through the seven-rival Gauntlet, challenge a single CPU fighter or revisit the original three-duel Shrine. Build with `scripts/build-bloodfall.sh` and launch `open build/Bloodfall.app` on macOS. **W/S** chooses a fighter, **A/D** chooses the match and **Return** starts it. Press **B** during a fight to reopen the roster.
+
+Press **V** for your fighter’s signature or **L** at full focus for their finisher. On the roster those keys preview the moves. **Tab** opens 28 playable drills. Press Return to watch one at half speed and again to try it. Move with WASD, cut with J, deflect with K and dash with Space. Try **V → G → L** with Jade Viper to pull someone into a throw. Run `build/bloodfall --fighter fox --gauntlet --showcase` for a seven-duel replay.
+
+Press **Y** to open the [replay editor](examples/bloodfall/REPLAY.md) or run `build/bloodfall --editor` for a sample. **A** creates a camera track, **R** switches to square and **⌘E** exports the selected clip. The editor checks the recorded 60 Hz inputs against the simulation before playback.
+
+## [Skyward](examples/skyward/README.md)
+
+The [3D visual roadmap](docs/AAA_VISUAL_ROADMAP.md) covers rendering priorities, art direction and engineering estimates.
+
+Run `scripts/build-skyward.sh` and `open build/Skyward.app` on macOS. Collect five crystals and jump through the sun gate. Move with WASD or the arrows, jump with Space and orbit with Q and E. Use `build/skyward --showcase` to watch a run or `build/skyward --headless` to check the course without a GPU.
+
+Press H for the live [3D mixer](src/audio3d/README.md), B for headphone or speaker output and M to mute. Run `scripts/capture-skyward.sh` to export synchronized video and stereo sound.
 
 ## Standalone CLI (`game2d.cli`)
 

@@ -1,0 +1,173 @@
+namespace game2d.bloodfall
+
+// Align dress meshes with anatomical axes, so a bracer can't spin around
+// the forearm when a cut passes through the camera's viewing direction.
+fn limb_frame(a: game2d.math3d.Vec3, z: game2d.math3d.Vec3, right: game2d.math3d.Vec3) -> game2d.render3d.Pose {
+    let y = z.sub(a).normalized()
+    let x = right.sub(y.scale(y.dot(right)))
+    if x.len_sq()<0.00001 {
+        x = y.cross(if std.f64.abs(y.z)<0.95 { v(0.0,0.0,1.0) } else { v(0.0,1.0,0.0) })
+    }
+    x = x.normalized()
+    game2d.render3d.Pose { pos: mix3(a,z,0.5), x, y, z: x.cross(y) }
+}
+
+fn Painter.glove(mut p: Painter, f: Form, side: f64, elbow: game2d.math3d.Vec3, plate: u32) {
+    let hand = f.hand(side)
+    let forearm = elbow.sub(hand)
+    let up = v(0.0,1.0,0.0)
+    let relaxed = forearm.cross(up).normalized().scale(side)
+    let sheath = f.pelvis.direction(v(0.0,0.28,-0.96))
+    let open = f.open(side)
+    let loose = if f.release>0.0 || f.spread>0.0 || f.gesture.len_sq()>0.0 { relaxed } else { sheath }
+    let y = mix3(f.direction,loose,open).add(up.scale(0.46*open*(1.0-open))).normalized()
+    let bias = f.chest.direction(v(0.22*side,-0.73,0.51))
+    let rear = forearm.add(bias.scale(0.109))
+    let x = y.cross(rear).normalized()
+    if side<0.0 && f.brace>0.0 {
+        // Flatten the glove on the ground, with the plates facing up.
+        x = mix3(x,up.scale(-1.0),f.brace).normalized()
+        y = mix3(y,f.hips.x,f.brace).cross(x).normalized()
+        y = x.cross(y)
+    }
+    let z = x.cross(y)
+    p.root = game2d.render3d.Pose { pos: hand, x, y, z }
+    p.material = 8u32
+    let s = side
+    p.draw(p.s.sphere,v(0.044*s,-0.001,0.017),v(0.084,0.149,0.13),INK)
+    p.draw(p.s.sphere,v(0.013*s,-0.028,0.068),v(0.109,0.107,0.111),INK)
+    // Curl the index, middle, ring and little finger around the common
+    // grip, then uncurl them in sequence as the weapon leaves the palm.
+    for i in 0..4 {
+        let t = i.to_f64()
+        let at = 0.051-0.032*t
+        let r = 0.034-0.001*t
+        let root = v(0.054*s,at,0.008)
+        let release = ease(open*1.52-t*0.174)
+        let spread = 1.0+0.236*release
+        let knuckle = v(0.041*s,at*spread-0.002,-0.039+t*0.002)
+        let hinge = mix3(v(-0.02*s,at-0.004,-0.046+t*0.002),v(0.029*s,at*spread,-0.095+t*0.004),release)
+        let pad = mix3(v(-0.044*s,at-0.003,0.013),v(-0.006*s,at*spread,-0.127+t*0.006),release)
+        p.link(p.s.cuff,root,knuckle,r,r,IRON)
+        p.draw(p.s.stud,knuckle,uniform(r*1.04),plate)
+        p.link(p.s.cuff,hinge,knuckle,r,r+0.006,plate)
+        p.draw(p.s.stud,hinge,uniform(r*0.96),INK)
+        p.link(p.s.cuff,pad,hinge,r*0.88,r,IRON)
+        p.link(p.s.cuff,mix3(knuckle,hinge,0.29).sub(v(0.0,0.0,0.019)),mix3(knuckle,hinge,0.51).sub(v(0.0,0.0,0.019)),0.009,0.009,0x92745au32)
+    }
+    let thumb = v(-0.035*s,0.067+0.025*f.release,0.042)
+    let tip = v(-0.046*s,0.027+0.082*f.release,-0.014)
+    p.link(p.s.cuff,v(0.032*s,0.047,0.053),thumb,0.048,0.052,plate)
+    p.link(p.s.cuff,tip,thumb,0.041,0.044,IRON)
+    p.material = 3u32
+    p.turn(p.s.dome,v(0.078*s,0.0,0.006),v(0.094,0.027,0.107),plate,0.0,0.0,-s*1.571)
+    p.draw(p.s.gem,v(0.095*s,0.001,0.007),v(0.014,0.072,0.032),BRASS)
+    p.root = game2d.render3d.Pose {}
+}
+
+// The plane of the two bones fixes the inside of the fold at local +Z.
+// The solver leaves a slight bend at full extension, so this frame stays
+// well-defined even at the furthest point of a lunge.
+fn Painter.fold(mut p: Painter, mesh: game2d.render3d.Mesh, joint: game2d.math3d.Vec3,
+    root: game2d.math3d.Vec3, end: game2d.math3d.Vec3, size: game2d.math3d.Vec3, color: u32, trim: bool) {
+    let up = root.sub(joint).normalized()
+    let down = end.sub(joint).normalized()
+    let compression = ease((up.dot(down)+0.956)/1.61)
+    let basis = limb_frame(joint,root,up.cross(down))
+    p.layer = if trim { 8.0 } else { 9.0 }
+    p.put(mesh,basis,size,color,-compression)
+    p.layer = 1.0
+}
+
+fn Painter.arm(mut p: Painter, f: Form, side: f64, cloth: u32, plate: u32) {
+    let shoulder = f.shoulder(side)
+    let hand = f.hand(side)
+    let elbow = f.elbow(side)
+    let width = f.build
+    let axis = f.chest.x
+    p.material = 8u32
+    p.fold(p.s.sleeve,elbow,shoulder,hand,v(0.285*width,HUMERUS*1.113,0.303*width),cloth,width==1.0)
+    p.draw(p.s.sphere,elbow,v(0.208,0.193,0.193).scale(width),IRON)
+    let edge = elbow.sub(hand).normalized()
+    let wrist = hand.add(edge.scale(0.085))
+    let bracer = limb_frame(wrist,elbow,axis.add(f.bend.scale(0.3)))
+    p.link(p.s.cuff,hand.add(edge.scale(0.028)),wrist.add(edge.scale(0.036)),0.117,0.124,INK)
+    p.root = bracer
+    p.material = 3u32
+    let length = FOREARM-0.085
+    p.draw(p.s.greave,v(0.0,0.0,0.0),v(0.174*width,length,0.196*width),plate)
+    for j in 0..4 {
+        let t = j.to_f64()/3.0
+        let y = length*(t*0.892-0.461)
+        let diameter = (0.138+0.051*ease(t))*width
+        p.draw(p.s.ring,v(0.0,y,0.0),v(diameter,if j==0 { 0.022 } else { 0.014 },diameter*1.098),if j==0 || j==3 { BRASS } else { CORD })
+    }
+    for j in 0..5 {
+        let a = (j.to_f64()-2.0)*0.43
+        let spoke = v(side*cos(a),0.0,sin(a))
+        let top = spoke.scale(0.089*width).add(v(0.0,0.101,0.0))
+        let bottom = spoke.scale(0.064*width).sub(v(0.0,0.111,0.0))
+        p.link(p.s.cuff,bottom,top,0.017,0.014,IRON)
+        p.draw(p.s.sphere,top,uniform(0.014),BRASS)
+    }
+    p.root = game2d.render3d.Pose {}
+    p.glove(f,side,elbow,plate)
+}
+
+// Loft a boot over cross sections from heel to split toe. The local origin
+// is the ankle pivot, with the outsole resting 0.09 below it.
+fn boot_shape(mut b: game2d.render3d.MeshBank, sole: bool) -> game2d.render3d.Mesh {
+    let grid: Vec<game2d.math3d.Vec3> = []
+    let z = [0.102f64,0.096,0.063,0.014,-0.04,-0.093,-0.162,-0.201,-0.223,-0.227]
+    let widths = [0.013f64,0.049,0.067,0.072,0.069,0.078,0.091,0.077,0.054,0.009]
+    let heights = [-0.015f64,0.045,0.124,0.156,0.122,0.056,0.021,0.017,0.002,-0.013]
+    for k in 0u64..z.len() {
+        for i in 0u64..24u64 {
+            let a = TAU*i.to_f64()/24.0
+            let u = cos(a)
+            let w = sin(a)
+            let span = widths[k]+(if sole { 0.006 } else { 0.0 })
+            let bottom = if sole { -0.09 } else { -0.061 }
+            let top = if sole { -0.044 } else { heights[k] }
+            let rise = ease((k.to_f64()-6.5)/2.5)*0.021
+            let height = (bottom+top)*0.5+(top-bottom)*0.5*w*(1.0+0.38*u*u)
+            grid.push(v(span*u*(1.0+0.32*w*w),height+rise,z[k]))
+        }
+    }
+    let plain: Vec<f64> = []
+    weld(mut b,grid,24,true,false,if sole { 0.72 } else { 0.4 },plain)
+}
+
+fn Painter.leg(mut p: Painter, b: Blade, f: Form, i: u64, hero: bool, plate: u32) {
+    let side = 2.0*i.to_f64()-1.0
+    let hip = f.hip(side)
+    let sole = if b.feet.is_empty() { b.home(side) } else { b.feet[i].clone() }
+    let foot = sole.ankle
+    let knee = f.knee(side,sole)
+    let boot = game2d.render3d.Pose.at(foot,sole.yaw,sole.pitch,0.0)
+    let lower = limb_frame(foot,knee,boot.x)
+    p.material = 8u32
+    p.fold(p.s.trouser,knee,hip,foot,v(0.351*f.build,THIGH*1.169,0.389*f.build),plate,false)
+    p.root = lower
+    p.material = 3u32
+    p.draw(p.s.greave,uniform(0.0),v(0.185,SHIN,0.207),IRON)
+    for j in 0..5 {
+        let t = 0.085+0.18*j.to_f64()
+        let size = if j<2 { 0.149 } else { 0.193 }
+        p.draw(p.s.ring,v(0.0,(t-0.48)*SHIN,0.0),v(size,0.017,size*1.126),if j==4 { BRASS } else { CORD })
+    }
+    p.link(p.s.cuff,v(0.0,-0.17,-0.06),v(0.0,0.193,-0.099),0.107,0.053,plate)
+    p.turn(p.s.dome,v(0.0,0.219,-0.075),v(0.187,0.135,0.204),plate,0.0,-1.571,0.0)
+    p.draw(p.s.gem,v(0.0,0.219,-0.144),v(0.036,0.092,0.028),BRASS)
+    p.root = move boot
+    p.material = 8u32
+    p.draw(p.s.boot,uniform(0.0),uniform(1.0),INK)
+    p.draw(p.s.outsole,uniform(0.0),uniform(1.0),0x975937u32)
+    for s in [-1.0f64,1.0f64] {
+        let tie = if hero { 0xcbb89eu32 } else { CORD }
+        p.link(p.s.cuff,v(-0.009*side,0.02,-0.162),v(s*0.068,0.052,-0.074),0.021,0.021,tie)
+        p.link(p.s.cuff,v(s*0.068,0.052,-0.074),v(s*0.076,-0.041,-0.031),0.022,0.022,tie)
+    }
+    p.link(p.s.pillar,v(-0.019*side,0.02,-0.162),v(-0.022*side,0.014,-0.214),0.012,0.012,0x130e18u32)
+    p.root = game2d.render3d.Pose {}
+}

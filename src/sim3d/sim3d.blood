@@ -1,0 +1,87 @@
+namespace game2d.sim3d
+
+/// World-space movement on the XZ plane. Jump is a held button.
+@derive(Copy, Eq, Show, std.Json)
+pub struct CharacterInput {
+    pub x: f64 = 0.0
+    pub z: f64 = 0.0
+    pub jump: bool = false
+}
+
+/// Speeds and accelerations use world units and seconds. Use positive box
+/// half extents, nonnegative speeds and accelerations, and a turn fraction
+/// in [0,1]. Zero grace or buffer ticks disables that extra jump window.
+@derive(Eq, Show, std.Json)
+pub struct CharacterConfig {
+    pub half: game2d.math3d.Vec3 = game2d.math3d.Vec3 { x: 0.35, y: 0.775, z: 0.35 }
+    pub speed: f64 = 7.6
+    pub ground_acceleration: f64 = 56.0
+    pub air_acceleration: f64 = 31.0
+    pub turn_fraction: f64 = 0.3
+    pub jump_speed: f64 = 10.0
+    pub gravity: f64 = 24.0
+    pub max_fall_speed: f64 = 24.0
+    pub grace_ticks: u8 = 6
+    pub buffer_ticks: u8 = 6
+}
+
+/// Complete dynamic state for snapshotting. Replay with the same config,
+/// obstacle layout and input sequence. Set grounded on a supported spawn.
+/// Yaw is in radians about +Y, facing -Z at zero.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Character {
+    pub feet: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub velocity: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub yaw: f64 = 0.0
+    pub grounded: bool = false
+    pub grace: u8 = 0
+    pub jump_buffer: u8 = 0
+    pub jump_held: bool = false
+}
+
+pub fn Character.center(p: Character, config: CharacterConfig) -> game2d.math3d.Vec3 {
+    p.feet.add(game2d.math3d.Vec3.new(0.0, config.half.y, 0.0))
+}
+
+/// Advance one 60 Hz tick. The initial box must not overlap a solid.
+pub fn Character.step(
+    mut p: Character,
+    input: CharacterInput,
+    config: CharacterConfig,
+    obstacles: [game2d.physics3d.Aabb],
+) {
+    let dt = game2d.types.FIXED_DT
+    let aim = game2d.math3d.Vec3.new(input.x, 0.0, input.z)
+    if aim.len_sq() > 1.0 { aim = aim.normalized() }
+
+    // Limit acceleration as a vector to keep diagonal movement fair.
+    let planar = game2d.math3d.Vec3.new(p.velocity.x, 0.0, p.velocity.z)
+    let change = aim.scale(config.speed).sub(planar)
+    let cap = dt * (if p.grounded { config.ground_acceleration } else { config.air_acceleration })
+    if change.len_sq() > cap * cap { change = change.normalized().scale(cap) }
+    p.velocity = p.velocity.add(change)
+    if aim.len_sq() > 0.001 {
+        let turn = std.f64.atan2(-aim.x, -aim.z) - p.yaw
+        p.yaw = p.yaw + config.turn_fraction * std.f64.atan2(std.f64.sin(turn), std.f64.cos(turn))
+    }
+
+    // Consume a press once, including a press just before landing or
+    // just after walking off a ledge. Holding jump never repeats it.
+    let pressed = input.jump && !p.jump_held
+    p.jump_held = input.jump
+    if (p.grounded || p.grace > 0) && (pressed || p.jump_buffer > 0) {
+        p.velocity.y = config.jump_speed
+        p.grace = 0
+        p.jump_buffer = 0
+    } else {
+        if p.grounded { p.grace = config.grace_ticks }
+        else if p.grace > 0 { p.grace = p.grace - 1 }
+        if pressed { p.jump_buffer = config.buffer_ticks }
+        else if p.jump_buffer > 0 { p.jump_buffer = p.jump_buffer - 1 }
+    }
+    p.velocity.y = std.f64.max(-config.max_fall_speed, p.velocity.y - config.gravity * dt)
+    let body = game2d.physics3d.sweep_and_slide(p.center(config), config.half, p.velocity, dt, obstacles)
+    p.feet = body.center.sub(game2d.math3d.Vec3.new(0.0, config.half.y, 0.0))
+    p.grounded = body.grounded
+    p.velocity = body.velocity
+}

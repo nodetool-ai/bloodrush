@@ -1,0 +1,24 @@
+Package {
+    name: "game2d.bloodfall"
+    version: "0.1.0"
+    entry: "game2d.bloodfall.main"
+    deps: [
+        Dep { name: "game2d.types" }
+        Dep { name: "game2d.audio" }
+        Dep { name: "game2d.audio3d" }
+        Dep { name: "game2d.math3d" }
+        Dep { name: "game2d.physics3d" }
+        Dep { name: "game2d.render3d" }
+        Dep { name: "game2d.metal", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["bf_*"]
+        macos: Link {
+            c_sources: ["studio.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Cocoa", "QuartzCore", "AVFoundation", "CoreMedia", "CoreVideo"]
+        }
+        linux: Link { c_sources: ["studio_portable.c"] }
+        windows: Link { c_sources: ["studio_portable.c"] }
+    }
+}

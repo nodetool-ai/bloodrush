@@ -1,0 +1,155 @@
+namespace game2d.bloodfall
+
+// The Heron's pinions arc upwards on the lift and scatter low and
+// wide on the landing. The rachis and barbs share the falling frame.
+fn Painter.pinions(mut p: Painter, e: Burst, age: f64) {
+    if age>40.0 { return }
+    let time = age/40.0
+    let r = Scatter { state: e.seed }
+    let up = v(0.0,1.0,0.0)
+    for i in 0..28 {
+        let a = r.pick(0.0,TAU)
+        let axis = v(cos(a),0.0,sin(a))
+        let spin = a+time*r.pick(4.83,10.43)
+        let shot = r.pick(0.395,2.38)*(0.117+std.f64.sqrt(time))
+        let height = (if e.slam { -1.32 } else { 1.073 })*time+sin(3.14*time)*r.pick(0.13,1.191)-1.2*time*time
+        let q = e.origin.add(axis.scale(shot)).add(up.scale(height))
+        if q.y<0.042 { continue }
+        let length = r.pick(0.103,0.334)*ease(1.0-time)
+        let stem = up.scale(cos(spin)).add(axis.scale(sin(spin))).scale(length)
+        let across = up.scale(-sin(spin)).add(axis.scale(cos(spin)))
+        p.streak(q,q.add(stem),0.124*length,0xdfffffu32,1.193)
+        for j in 0..4 {
+            let at = q.add(stem.scale(0.079+0.148*j.to_f64()))
+            let to = at.add(stem.scale(0.39))
+            let wing = across.scale(0.169*length)
+            p.streak(at,to.add(wing),0.156*length,0x68ecffu32,1.123)
+            p.streak(at,to.sub(wing),0.127*length,0xbeeeffu32,0.789)
+        }
+    }
+}
+
+fn Painter.shards(mut p: Painter, e: Burst, age: f64, eye: game2d.math3d.Vec3) {
+    let t = age/26.0
+    if t>=1.0 { return }
+    let fade = ease(1.0-t)
+    let plane = impact_frame(e.origin,eye)
+    let r = Scatter { state: e.seed }
+    if e.art==.Whiteout {
+        let sign = if plane.x.dot(e.dir)>0.0 { 1.0 } else { -1.0 }
+        let passes = if e.beat==2 { 3u64 } else { 1u64 }
+        for i in 0u64..passes {
+            let tilt = if passes==3 && i==2 { 0.073 } else if (i+e.beat)%2==0 { -0.866 } else { 0.812 }
+            let axis = plane.x.scale(sign).add(plane.y.scale(tilt)).normalized()
+            let size = (if i==2 { 2.297 } else { 1.794 })*ease(0.34+5.0*t)
+            let c = plane.pos.add(plane.z.scale(0.213))
+            let line = axis.scale(size)
+            let stroke = 0.094*ease(1.0-t*2.15)
+            p.streak(c.sub(line),c.add(line),stroke,0x2d98ffu32,4.2)
+            let front = c.add(plane.z.scale(0.043))
+            p.streak(front.sub(line),front.add(line),stroke*0.339,0xdaeeffu32,5.4)
+        }
+    }
+    for i in 0..61 {
+        let a = r.pick(0.0,TAU)
+        let axis = plane.direction(v(cos(a),sin(a),r.pick(-0.74,0.74)))
+        let fly = r.pick(0.761,3.713)*(0.103+std.f64.sqrt(t))
+        let q = e.origin.add(axis.scale(fly)).sub(v(0.0,2.27*t*t,0.0))
+        if q.y<0.028 { continue }
+        let len = r.pick(0.086,0.361)*fade
+        let end = q.add(axis.scale(len))
+        p.streak(q,end,len*0.443,if i%3==0 { 0xb9edffu32 } else { 0x3086e3u32 },1.162)
+        p.streak(q,end.add(plane.y.scale(len*0.214)),0.013*fade,0xbfeaffu32,3.453)
+    }
+}
+
+// The UVs and ink gradient are shared with the sword trail. Keep the
+// previous edge at each joint, including where the curve turns end-on.
+@derive(Copy)
+struct Ribbon {
+    at: game2d.math3d.Vec3
+    axis: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+fn Ribbon.extend(mut r: Ribbon, mut p: Painter, eye: game2d.math3d.Vec3,
+    to: game2d.math3d.Vec3, step: u64, width: f64, tint: u32, strength: f64) {
+    let up = to.sub(r.at).cross(eye.sub(to)).normalized()
+    if up.dot(r.axis)<0.0 { up = up.scale(-1.0) }
+    let axis = up.add(r.axis.normalized().scale(0.42)).normalized().scale(0.5*width)
+    let first = p.s.stroke.first+step*6
+    let a = r.at.add(r.axis)
+    let z = to.sub(axis)
+    p.layer = 6.0
+    p.stain = strength
+    p.patch(first,a,r.at.sub(r.axis),z,tint)
+    p.patch(first+3,a,z,to.add(axis),tint)
+    p.stain = 0.0
+    p.layer = 0.0
+    r.axis = axis
+    r.at = to
+}
+
+fn Painter.spirits(mut p: Painter, e: Burst, age: f64, b: Blade, eye: game2d.math3d.Vec3) {
+    let t = age/29.0
+    if t>=1.0 { return }
+    let scatter = e.beat>0
+    let c = b.pos.add(v(0.0,1.127,0.0))
+    let origin = if scatter { e.origin } else { c }
+    let fade = ease((1.0-t)*1.311)
+    let forward = e.dir.scale(if scatter { -1.0 } else { 1.0 })
+    let right = v(-forward.z,0.0,forward.x)
+    // Nine ribbons follow the pass in a fan. On the reverse strike
+    // they unfurl from the cut instead of tracking the attacker.
+    for i in 0..9 {
+        let a = TAU*i.to_f64()/9.0
+        let rad = right.scale(cos(a)).add(v(0.0,sin(a),0.0))
+        let tail = Ribbon { at: origin }
+        let color = if i%3==0 { 0xff2365u32 } else if i%3==1 { 0xca42ffu32 } else { 0xff44bbu32 }
+        let grow = ease(0.139+3.72*t-0.052*cos(3.0*a))
+        for j in 0u64..26 {
+            let q = (j+1).to_f64()/26.0
+            let length = q*grow
+            let shift = 0.201*sin(2.0*a+q*7.82-10.51*t)*ease(3.0*q)
+            let splay = grow*((if scatter { 1.47 } else { 0.768 })*q+shift)
+            let at = origin.sub(forward.scale((2.26+0.438*cos(a*3.0))*length)).add(rad.scale(splay))
+                .add(v(0.0,(0.421+shift+0.413*q*q)*length,0.0))
+            if p.review && e.art==.Tails {
+                let back = origin.sub(eye).normalized()
+                at = at.add(back.scale(1.43*ease(length*2.85)))
+            }
+            let w = (0.023+0.149*sin(3.14159*q))*fade*grow
+            tail.extend(mut p,eye,at,j,w,color,fade)
+            if j==25 { p.glow(p.s.gem,at,uniform(0.055*fade),0xffcfebu32,3.9) }
+        }
+    }
+    let r = Scatter { state: e.seed }
+    for i in 0..40 {
+        let drift = v(r.pick(-2.51,2.51),r.pick(-1.61,1.617),r.pick(-1.578,1.578))
+        let q = e.origin.add(drift.scale(t+0.087))
+        let a = 0.34*i.to_f64()+t*6.23
+        let to = q.add(right.scale(0.094*cos(a))).add(v(0.0,0.121*sin(a),0.0))
+        p.streak(q,to,0.054*fade,if i%3==0 { 0xffecfau32 } else { 0xff4c89u32 },2.312)
+    }
+}
+
+fn Painter.bloom(mut p: Painter, e: Burst, age: f64, eye: game2d.math3d.Vec3) {
+    if age>21.0 { return }
+    let t = age/21.0
+    let plane = impact_frame(e.origin,eye)
+    let radius = (if e.beat==0 { 0.898 } else { 1.336 })*std.f64.sqrt(t)
+    for i in 0..8 {
+        let a = i.to_f64()*0.7854+0.321*e.beat.to_f64()+t*0.42
+        let dir = plane.x.scale(cos(a)).add(plane.y.scale(sin(a)))
+        let across = plane.y.scale(cos(a)).sub(plane.x.scale(sin(a)))
+        for sign in [-1.0f64,1.0f64] {
+            let from = plane.pos.add(dir.scale(radius*0.128))
+            for j in 1..10 {
+                let u = j.to_f64()/9.0
+                let pos = plane.pos.add(dir.scale(radius*(0.128+u)))
+                    .add(across.scale(radius*0.264*sign*sin(3.14*u)))
+                p.streak(from,pos,0.039*(1.0-t),if sign>0.0 { 0xff193bu32 } else { 0xff5334u32 },2.23)
+                from = pos
+            }
+        }
+    }
+}

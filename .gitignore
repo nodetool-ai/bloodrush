@@ -12,4 +12,6 @@ target/
 *.ppm
 *.wav
 .DS_Store
+*.webm
+src/metal/vendor/
 !examples/sunder/assets/flight.wav

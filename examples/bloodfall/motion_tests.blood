@@ -1,0 +1,406 @@
+namespace game2d.bloodfall
+
+test "planted boots stay fixed in world space through turns, strafes and stops" {
+    for dir in [v(0.0,0.0,-1.0),v(-1.0,0.0,0.0),v(0.0,0.0,1.0),v(1.0,0.0,0.0)] {
+        let b = Blade { pos: uniform(0.0) }
+        b.track(b.pos,v(0.0,0.0,-1.0),0,0)
+        let contacts: u64 = 0
+        let peak: f64 = 0.0
+        for t in 1u64..161u64 {
+            let prev = b.pos
+            let feet = b.feet.clone()
+            if t<95 { b.walk(dir,0.081) }
+            if t>=113 && t<131 { b.yaw = b.yaw+0.152 }
+            let target = b.pos.add(v(-sin(b.yaw),0.0,-cos(b.yaw)).scale(4.0))
+            b.track(prev,target,t,0)
+            for i in 0u64..2u64 {
+                let s = b.feet[i]
+                if feet[i].planted && s.planted {
+                    contacts = contacts+1
+                    assert feet[i].ankle.sub(s.ankle).len_sq()<1e-14 && feet[i].yaw==s.yaw
+                }
+                if s.planted { assert s.pitch==0.0 && std.f64.abs(s.ankle.y-0.092)<1e-9 }
+                peak = std.f64.max(peak,s.ankle.y)
+                assert s.ankle.y>=0.089 && s.ankle.y<0.56
+            }
+        }
+        if std.f64.abs(dir.x)>0.5 {
+            assert peak>0.19 && peak<0.25
+        } else {
+            assert peak>0.26
+        }
+        assert contacts>84
+        assert b.feet[0].planted && b.feet[1].planted
+    }
+}
+
+test "the curved outsole rolls from a fixed push-off to the landing heel" {
+    let b = game2d.render3d.MeshBank {}
+    let mesh = boot_shape(mut b,true)
+    for sign in [1.0f64,-1.0f64] {
+        let s = Sole { ankle: v(0.0,0.092,0.0), yaw: 0.0 }
+        let end = v(0.0,0.092,-1.63*sign)
+        s.swing(16)
+        for i in 1u64..17u64 {
+            s.travel(end,0.0,0.24,i)
+            let boot = game2d.render3d.Pose.at(s.ankle,s.yaw,s.pitch,0.0)
+            if i==1 {
+                assert sign*s.pitch<0.0
+                assert s.ankle.sub(s.pivot(true)).len_sq()<1e-10
+            }
+            if i==15 {
+                assert sign*s.pitch>0.0
+                assert s.ankle.sub(s.pivot(false)).len_sq()<1e-6
+            }
+            for j in mesh.first..(mesh.first+mesh.count) {
+                let k = 8*j
+                let at = v(b.vertices[k].to_f64(),b.vertices[k+1].to_f64(),b.vertices[k+2].to_f64())
+                assert boot.point(at).y>0.0009
+            }
+        }
+        assert s.planted && s.ankle.sub(end).len_sq()<1e-10
+    }
+}
+
+test "two hand grip and anatomical bone lengths survive the full campaign" {
+    let g = Duel.new()
+    for _ in 0..1800 {
+        g.step(g.pilot())
+        for b in [g.hero.clone(),g.foe.clone()] {
+            let f = b.form(g.tick.to_f64()/60.0,g.end)
+            let saya = f.scabbard(b.gear.sheath)
+            let mouth = saya.point(saya_point(0.0))
+            let end = saya.point(saya_point(1.0))
+            assert std.f64.abs(end.sub(mouth).len_sq()-SAYA*SAYA)<1e-8
+            assert mouth.y>0.04 && end.y>0.04
+            assert std.f64.abs(f.direction.len_sq()-1.0)<1e-8
+            assert std.f64.abs(f.bend.len_sq()-1.0)<1e-8
+            assert std.f64.abs(f.direction.dot(f.bend))<1e-8
+            if b.drop.age==0 { assert f.edge(g.tick).tip.y>=0.065 }
+            for i in 0u64..2u64 {
+                let side = 2.0*i.to_f64()-1.0
+                let knee = f.knee(side,b.feet[i])
+                let elbow = f.elbow(side)
+                let palm = f.hand(side)
+                assert std.f64.abs(knee.sub(f.hip(side)).len_sq()-THIGH*THIGH)<1e-6
+                assert std.f64.abs(b.feet[i].ankle.sub(knee).len_sq()-SHIN*SHIN)<1e-6
+                assert std.f64.abs(elbow.sub(f.shoulder(side)).len_sq()-HUMERUS*HUMERUS)<1e-6
+                assert std.f64.abs(palm.sub(elbow).len_sq()-FOREARM*FOREARM)<1e-6
+                assert knee.y>0.09 && elbow.y>0.086 && palm.y>0.076
+                if f.open(side)==0.0 {
+                    assert palm.sub(f.grip).sub(f.direction.scale(PALM*side)).len_sq()<1e-12
+                }
+            }
+        }
+        if g.finished() && g.end>=90 { break }
+    }
+    assert g.finished() && g.end==90
+}
+
+test "scarf and coat stay pinned with fixed segment lengths through aerial pursuit" {
+    let g = Duel.new()
+    for _ in 0..153 {
+        g.step(g.pilot())
+        let f = g.hero.form(g.tick.to_f64()/60.0,g.end)
+        assert g.hero.strips.len()==4
+        for i in 0u64..4u64 {
+            let nodes = g.hero.strips[i].knots
+            assert nodes.len()==LINKS+1
+            assert nodes[0].point.sub(f.pin(i)).len_sq()<1e-12
+            let length = Strip.length(i)/LINKS.to_f64()
+            for j in 1u64..nodes.len() {
+                let d = nodes[j].point.sub(nodes[j-1].point)
+                assert std.f64.abs(d.len_sq()-length*length)<1e-8
+                assert nodes[j].point.y>=0.051
+            }
+        }
+    }
+}
+
+test "blood travels from the hit and tracks the wound through multiple freezes" {
+    let g = Duel.new()
+    for _ in 0..154 {
+        let held = g.freeze>0
+        let prev = g.tick
+        let tip = g.hero.motion.tip
+        g.step(g.pilot())
+        if held {
+            assert g.tick==prev && tip.sub(g.hero.motion.tip).len_sq()==0.0
+        }
+        for e in g.bursts {
+            if e.sparks {
+                assert e.exit.is_empty()
+                continue
+            }
+            assert !e.exit.is_empty() && e.exit.len()<=6 && e.exit.len()<=e.age+1
+            for j in 0u64..e.exit.len() {
+                let pair = e.exit[j]
+                assert pair.before.tick+1==pair.after.tick
+                assert pair.start>=0.0 && pair.start<=1.0
+                if j==0 {
+                    assert pair.after.point(pair.start).sub(e.origin).len_sq()<1e-5
+                } else {
+                    assert pair.before.tick==e.exit[j-1].after.tick
+                    assert pair.time>e.exit[j-1].time
+                }
+            }
+            assert e.sweep.len_sq()>0.999
+            assert e.origin.sub(e.samples[0].pos).len_sq()<1e-9
+            let i = e.samples.len()-1
+            let last = e.samples[i]
+            assert e.nozzle((last.time+1.23)/60.0).sub(last.pos).len_sq()<1e-9
+            if i>0 {
+                let a = e.samples[i-1]
+                assert last.time>a.time && last.time-a.time<=1.00001
+                let t = (1.23+0.5*(last.time+a.time))/60.0
+                assert e.nozzle(t).sub(mix3(a.pos,last.pos,0.5)).len_sq()<1e-9
+            }
+        }
+    }
+    assert g.bursts.len()==3 && g.bursts[1].rising && g.bursts[2].fatal && !g.spills.is_empty()
+    for speed in [-4.3f64,0.0f64,7.19f64] {
+        let t = touchdown(1.24,speed)
+        assert t>0.0 && std.f64.abs(ballistics(v(0.0,1.24,0.0),v(0.0,speed,0.0),t).y)<1e-8
+    }
+}
+
+test "fatal strikes release the weapon continuously and it lands clear of the floor" {
+    let g = Duel.new()
+    let released = false
+    let flick = false
+    for _ in 0..219 {
+        g.step(g.pilot())
+        if g.foe.drop.age>0 {
+            let d = g.foe.drop
+            if !released {
+                let f = g.foe.form(g.tick.to_f64()/60.0,g.end)
+                assert d.grip().sub(f.grip).len_sq()<1e-10
+                assert d.direction().sub(f.direction).len_sq()<1e-10
+                assert d.bend().sub(f.bend).len_sq()<1e-10
+                released = true
+            }
+            assert d.lowest().y>=0.0 && std.f64.abs(d.direction().dot(d.bend()))<1e-9
+            if g.end>73 {
+                assert d.contact>0 && d.lowest().y<0.021 && d.speed.len_sq()<0.0002
+                for s in g.spills { if s.edge.len_sq()>0.0 { flick = true } }
+                break
+            }
+        }
+    }
+    assert released && flick
+}
+
+priv fn viewport_y(shot: Shot, point: game2d.math3d.Vec3) -> f64 {
+    let c = shot.camera
+    let forward = c.target.sub(c.eye).normalized()
+    let x = forward.cross(v(0.0,1.0,0.0)).normalized()
+    let up = x.cross(forward).scale(cos(shot.roll)).add(x.scale(sin(shot.roll)))
+    let d = point.sub(c.eye)
+    0.5-0.5*d.dot(up)/(d.dot(forward)*std.f64.tan(c.fov_y*0.5))
+}
+
+test "blade path clears the chest and head and stays between the HUD bars" {
+    let g = Duel.new()
+    for _ in 0..1800 {
+        g.step(g.pilot())
+        if g.finished() { break }
+        if g.end>0 { continue }
+        let shot = g.shot()
+        for b in [g.hero.clone(),g.foe.clone()] {
+            let f = b.form(g.tick.to_f64()/60.0,g.end)
+            let edge = f.edge(g.tick)
+            let head = f.chest.child(f.look)
+            let face = head.point(v(0.0,0.847,-0.05))
+            let rib = f.chest.point(v(0.0,0.412,0.0))
+            let hat = head.child(hat_pose())
+            let above = hat.y.normalized()
+            let brim = hat.point(v(0.0,-0.049,0.0))
+            for side in [-1.0f64,1.0f64] {
+                assert f.hand(side).sub(rib).len_sq()>0.091
+                assert f.hand(side).sub(face).len_sq()>0.0441
+                if b.style==2 {
+                    let helmet = head.child(helmet_pose())
+                    for j in 1..13 {
+                        let point = helmet.point(heron_crest(side,j.to_f64()/12.0))
+                        assert edge.closest(point).sub(point).len_sq()>0.004
+                        assert edge.guard.sub(point).len_sq()>0.015
+                    }
+                }
+            }
+            for i in 0..16 {
+                let t = i.to_f64()/15.0
+                let at = edge.guard.add(f.direction.scale(1.24*t)).add(f.bend.scale(0.09*t*t))
+                let size = if i==0 { 0.084 } else { 0.019 }
+                let radius = size+0.139
+                assert at.sub(face).len_sq()>radius*radius
+                if b.style==0 {
+                    let rel = at.sub(brim)
+                    let height = rel.dot(above)
+                    let distance = std.f64.sqrt(rel.sub(above.scale(height)).len_sq())
+                    let cone = 0.169*(1.0-distance/0.399)
+                    assert distance>0.387+size || std.f64.abs(height-cone)>size+0.01
+                } else {
+                    let helmet = face.add(above.scale(0.139))
+                    let limit = size+0.182
+                    assert at.sub(helmet).len_sq()>limit*limit
+                }
+            }
+            for point in [edge.tip,face,b.feet[0].ankle,b.feet[1].ankle] {
+                let y = viewport_y(shot,point)
+                assert y>100.0/900.0 && y<826.0/900.0
+            }
+        }
+    }
+}
+
+test "the parry spark and the wound lie on the two curved cutting paths" {
+    let g = Duel.new()
+    let deflects: u64 = 0
+    for _ in 0..1800 {
+        let hero = g.hero.form(g.tick.to_f64()/60.0,g.end).direction
+        let foe = g.foe.form(g.tick.to_f64()/60.0,g.end).direction
+        g.step(g.pilot())
+        for e in g.bursts {
+            if e.born!=g.frame { continue }
+            let a = g.hero.form(g.tick.to_f64()/60.0,g.end).edge(g.tick)
+            let b = g.foe.form(g.tick.to_f64()/60.0,g.end).edge(g.tick)
+            let eye = g.shot().camera.eye
+            let plane = impact_frame(e.origin,eye)
+            assert plane.pos.sub(eye).normalized().dot(e.origin.sub(eye).normalized())>0.999999
+            assert std.f64.abs(plane.x.dot(plane.z))<1e-10
+            assert plane.x.cross(plane.y).dot(plane.z)>0.999999
+            // A well aimed cut cannot teleport sideways into its target.
+            let actor = if e.player { g.hero.form(g.tick.to_f64()/60.0,g.end) } else { g.foe.form(g.tick.to_f64()/60.0,g.end) }
+            assert actor.direction.dot(if e.player { hero } else { foe })>0.64
+            if e.art==.Throw {
+                let back = g.foe.form(g.tick.to_f64()/60.0,0).chest.point(v(0.0,0.493,0.168))
+                assert e.player && !e.sparks && e.origin.sub(back).len_sq()<1e-10
+                assert e.landing.y==0.0 && e.landing.x==back.x && e.landing.z==back.z
+            } else if e.art==.Bind {
+                assert e.player && e.art.blunt() && !e.sparks
+                assert actor.hand(-1.0).sub(e.origin).len_sq()<1e-10
+            } else if e.art.blunt() {
+                let foot = if e.player { g.hero.feet[1] } else { g.foe.feet[1] }
+                let heel = game2d.render3d.Pose.at(foot.ankle,foot.yaw,foot.pitch,0.0)
+                assert !foot.planted && !e.sparks && e.exit.is_empty() && e.samples.is_empty()
+                assert heel.point(v(0.0,-0.088,0.019)).sub(e.origin).len_sq()<1e-10
+            } else if e.sparks {
+                deflects = deflects+1
+                for edge in [a,b] {
+                    let t = edge.along(e.origin)
+                    assert t>0.11 && t<0.9
+                    assert edge.point(t).sub(e.origin).len_sq()<1e-5
+                }
+            } else {
+                let edge = if e.player { a } else { b }
+                assert edge.closest(e.origin).sub(e.origin).len_sq()<1e-5
+            }
+        }
+        if g.finished() { break }
+    }
+    assert deflects==g.parries && deflects>=3
+}
+
+test "a launched fighter releases the off hand, flinches and recovers without pursuit" {
+    let g = Duel.new()
+    let hit = false
+    let open = false
+    let pain = false
+    let settled = false
+    for _ in 0..150 {
+        g.step(if hit { Command {} } else { g.pilot() })
+        if g.foe.air>0 { hit = true }
+        if !hit { continue }
+        let f = g.foe.form(g.tick.to_f64()/60.0,g.end)
+        let expression = g.foe.expression(g.tick,g.end)
+        if expression.open<0.24 && expression.jaw>0.5 { pain = true }
+        if g.foe.height()>1.19 && f.open(-1.0)>0.92 {
+            assert f.hand(-1.0).sub(f.grip).len_sq()>0.2
+            assert f.hand(1.0).sub(f.grip).sub(f.direction.scale(PALM)).len_sq()<1e-10
+            open = true
+        }
+        if g.foe.air==0 && g.foe.motion.land==0 {
+            assert f.open(-1.0)==0.0 && f.open(1.0)==0.0
+            assert g.foe.health>0 && g.foe.drop.age==0
+            settled = true
+            break
+        }
+    }
+    assert hit && open && pain && settled
+}
+
+test "a defeated ronin drops the hat and sword and both settle on the paving" {
+    let g = Duel.new()
+    let free = false
+    let last = uniform(0.0)
+    for _ in 0..1100 {
+        g.step(Command {})
+        if g.hero.health>0 { continue }
+        let b = g.hero
+        let f = b.form(g.tick.to_f64()/60.0,g.end)
+        let head = f.chest.child(f.look)
+        let h = b.hat
+        assert h.lowest().y>=0.0109
+        if h.age==1 {
+            let mount = head.child(hat_pose())
+            assert h.pose.pos.sub(mount.pos).len_sq()<1e-10
+            assert h.pose.y.sub(mount.y).len_sq()<1e-10
+            free = true
+        }
+        if g.end>0 {
+            let brow = head.point(v(0.0,0.844,-0.05))
+            if g.end>1 { assert brow.sub(last).len_sq()<0.105 }
+            last = brow
+        }
+        if g.end>=110 {
+            assert free && h.contact>0 && h.still && h.lowest().y<0.013
+            assert h.pose.pos.sub(last).len_sq()>0.36
+            assert b.drop.contact>0 && b.drop.lowest().y>0.0
+            assert b.expression(g.tick,g.end).open==0.0
+            break
+        }
+    }
+    assert g.finished() && g.hero.health==0 && g.end>=110
+}
+
+test "camera and directional controls turn smoothly through a complete orbit" {
+    let g = Duel.new()
+    let cmd = Command { x: 1.0, cut: true, roll: true }
+    let forward = Command { z: -1.0 }
+    for i in 0..410 {
+        let angle = i.to_f64()*0.036
+        let offset = v(cos(angle),0.0,-sin(angle))
+        g.foe.pos = g.hero.pos.add(offset.scale(3.0))
+        let before = g.orbit
+        g.follow_lane()
+        assert std.f64.abs(wrap_angle(g.orbit-before))<0.075
+        let right = cmd.in_view(g.orbit)
+        let up = forward.in_view(g.orbit)
+        assert right.cut && right.roll
+        let a = v(right.x,0.0,right.z)
+        let b = v(up.x,0.0,up.z)
+        assert std.f64.abs(a.dot(b))<1e-9 && a.dot(offset)>0.858
+        assert std.f64.abs(a.len_sq()-1.0)<1e-9 && std.f64.abs(b.len_sq()-1.0)<1e-9
+    }
+}
+
+test "reversing a sidestep leaves room for both boots and knees" {
+    let g = Duel.new()
+    g.wait = 360
+    let left = false
+    let right = false
+    for n in 0..290 {
+        let d = g.foe.pos.sub(g.hero.pos).normalized()
+        let dir = if n%61<30 { 1.0 } else { -1.0 }
+        g.step(Command { x: -dir*d.z, z: dir*d.x })
+        let f = g.hero.form(g.tick.to_f64()/60.0,g.end)
+        let a = g.hero.feet[0]
+        let b = g.hero.feet[1]
+        if g.hero.motion.gait.support>0.6 { right = true }
+        if g.hero.motion.gait.support< -0.6 { left = true }
+        assert a.ankle.sub(b.ankle).len_sq()>0.035
+        assert f.knee(-1.0,a).sub(f.knee(1.0,b)).len_sq()>0.08
+        assert std.f64.abs(a.ankle.y-b.ankle.y)<0.196
+    }
+    assert left && right
+}

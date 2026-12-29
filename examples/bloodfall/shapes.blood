@@ -1,0 +1,213 @@
+namespace game2d.bloodfall
+
+const TAU: f64 = 6.283185307179586
+const GOLD: u32 = 0xe2ad5cu32
+const LIGHT: u32 = 0xfff1aeu32
+const JADE: u32 = 0x1d6267u32
+
+fn v(x: f64, y: f64, z: f64) -> game2d.math3d.Vec3 {
+    game2d.math3d.Vec3.new(x,y,z)
+}
+fn uniform(s: f64) -> game2d.math3d.Vec3 { v(s,s,s) }
+fn sin(a: f64) -> f64 { std.f64.sin(a) }
+fn cos(a: f64) -> f64 { std.f64.cos(a) }
+
+struct Shapes {
+    strip: game2d.render3d.Mesh
+    stroke: game2d.render3d.Mesh
+    drop: game2d.render3d.Mesh
+    spot: game2d.render3d.Mesh
+    box: game2d.render3d.Mesh
+    rock: game2d.render3d.Mesh
+    mask: game2d.render3d.Mesh
+    sphere: game2d.render3d.Mesh
+    cone: game2d.render3d.Mesh
+    pillar: game2d.render3d.Mesh
+    crown: game2d.render3d.Mesh
+    gem: game2d.render3d.Mesh
+    ring: game2d.render3d.Mesh
+    tuft: game2d.render3d.Mesh
+    ridge: game2d.render3d.Mesh
+    cedar: game2d.render3d.Mesh
+    lock: game2d.render3d.Mesh
+    saya: game2d.render3d.Mesh
+    // One per fighter, indexed by style.
+    blades: Vec<game2d.render3d.Mesh>
+    stud: game2d.render3d.Mesh
+    vein: game2d.render3d.Mesh
+    cowl: game2d.render3d.Mesh
+    lame: game2d.render3d.Mesh
+    faces: Vec<game2d.render3d.Mesh>
+    robe: game2d.render3d.Mesh
+    boot: game2d.render3d.Mesh
+    outsole: game2d.render3d.Mesh
+    trouser: game2d.render3d.Mesh
+    sleeve: game2d.render3d.Mesh
+    cuff: game2d.render3d.Mesh
+    greave: game2d.render3d.Mesh
+    sole: game2d.render3d.Mesh
+    dome: game2d.render3d.Mesh
+    skirt: game2d.render3d.Mesh
+    hat: game2d.render3d.Mesh
+    square: game2d.render3d.Mesh
+}
+
+fn Shapes.build(mut b: game2d.render3d.MeshBank) -> Shapes {
+    let first = b.start()
+    b.quad(v(-0.5,-0.5,0.0),v(0.5,-0.5,0.0),v(0.5,0.5,0.0),v(-0.5,0.5,0.0))
+    let square = b.finish(first)
+    let grass = b.start()
+    for i in 0..9 {
+        let a = i.to_f64()*2.4
+        let r = v(cos(a),0.0,sin(a))
+        let base = r.scale(0.25+0.15*sin(8.7*a))
+        let side = v(-r.z,0.0,r.x).scale(0.079)
+        let tip = r.scale(0.74+0.19*cos(2.7*a)).add(v(0.0,0.77+0.23*sin(5.3*a),0.0))
+        b.triangle(base.sub(side),base.add(side),tip)
+    }
+    let tuft = b.finish(grass)
+    // A fractured highland silhouette with a recessed saddle and a second peak.
+    let ridge = b.start()
+    let summit = v(-0.15,0.5,-0.05)
+    let saddle = v(0.09,0.21,0.01)
+    let spur = v(0.24,0.34,0.0)
+    for sign in [-1.0f64,1.0f64] {
+        let a = v(-0.53,-0.5,0.0)
+        let c = v(-0.41,-0.5,sign*0.43)
+        let d = v(-0.08,-0.5,sign*0.51)
+        let e = v(0.23,-0.5,sign*0.37)
+        let f = v(0.55,-0.5,0.0)
+        let shoulder = v(-0.27,0.21,sign*0.19)
+        if sign > 0.0 {
+            b.triangle(a,c,shoulder)
+            b.triangle(a,shoulder,summit)
+            b.triangle(c,d,shoulder)
+            b.triangle(shoulder,d,summit)
+            b.triangle(d,saddle,summit)
+            b.triangle(d,e,saddle)
+            b.triangle(e,spur,saddle)
+            b.triangle(e,f,spur)
+        } else {
+            b.triangle(c,a,shoulder)
+            b.triangle(shoulder,a,summit)
+            b.triangle(d,c,shoulder)
+            b.triangle(d,shoulder,summit)
+            b.triangle(saddle,d,summit)
+            b.triangle(e,d,saddle)
+            b.triangle(spur,e,saddle)
+            b.triangle(f,e,spur)
+        }
+    }
+    let mountain = b.finish(ridge)
+    let blades: Vec<game2d.render3d.Mesh> = []
+    for style in 0u64..FIGHTERS { blades.push(katana(mut b,style)) }
+    Shapes {
+        blades: move blades
+        hat: kasa(mut b)
+        stud: ball(mut b,10,6)
+        vein: turned(mut b,10,[-0.5,-0.47,-0.4,0.4,0.47,0.5],[0.0,0.3,0.48,0.48,0.3,0.0])
+        cowl: cowl(mut b)
+        lame: lame(mut b)
+        faces: jaw_poses(mut b)
+        robe: garment(mut b,9.0,[-0.5,-0.4,-0.2,0.0,0.21,0.32,0.4,0.5],[0.12,0.33,0.303,0.413,0.536,0.52,0.39,0.04],[0.01,0.02,0.018,0.033,0.021,0.012,0.01,0.0])
+        skirt: garment(mut b,14.0,[-0.48,-0.5,-0.46,-0.41,-0.12,0.19,0.45,0.5],[0.12,0.49,0.51,0.51,0.43,0.39,0.34,0.11],[0.0,0.049,0.05,0.051,0.046,0.025,0.014,0.0])
+        boot: boot_shape(mut b,false)
+        outsole: boot_shape(mut b,true)
+        trouser: garment(mut b,11.0,[-0.5,-0.483,-0.462,-0.43,-0.37,-0.304,-0.19,0.025,0.23,0.42,0.5],[0.06,0.29,0.386,0.427,0.445,0.429,0.502,0.481,0.469,0.415,0.09],[0.0,0.01,0.04,0.043,0.031,0.044,0.049,0.046,0.041,0.015,0.0])
+        sleeve: garment(mut b,8.0,[-0.5,-0.49,-0.38,-0.27,-0.12,0.12,0.34,0.46,0.54,0.58],[0.15,0.354,0.445,0.429,0.514,0.497,0.47,0.43,0.311,0.04],[0.0,0.023,0.04,0.03,0.06,0.04,0.035,0.024,0.017,0.0])
+        cuff: turned(mut b,24,[-0.5,-0.5,-0.43,-0.27,0.32,0.46,0.5,0.5],[0.0,0.37,0.42,0.4,0.5,0.52,0.49,0.0])
+        greave: turned(mut b,28,[-0.5,-0.5,-0.37,-0.16,0.19,0.36,0.47,0.5],[0.0,0.34,0.38,0.36,0.51,0.49,0.44,0.0])
+        sole: turned(mut b,36,[-0.5,-0.5,-0.32,0.0,0.35,0.5],[0.0,0.45,0.5,0.49,0.36,0.0])
+        dome: turned(mut b,48,[-0.5,-0.5,-0.42,-0.37,-0.16,0.08,0.3,0.43,0.5,0.5],[0.0,0.5,0.515,0.48,0.47,0.42,0.33,0.22,0.09,0.0])
+        ridge: mountain
+        cedar: cedar_mesh(mut b)
+        lock: lock_mesh(mut b)
+        saya: saya_mesh(mut b)
+        strip: strip_mesh(mut b,LINKS)
+        stroke: strip_mesh(mut b,ARC_STEPS*7)
+        drop: turned(mut b,10,[-0.5,-0.47,-0.39,-0.24,-0.03,0.2,0.4,0.5],[0.0,0.24,0.41,0.5,0.4,0.21,0.075,0.0])
+        spot: puddle_mesh(mut b)
+        box: b.cube()
+        rock: b.sphere(7,4)
+        mask: ball(mut b,40,22)
+        sphere: ball(mut b,20,12)
+        cone: b.lathe(8,[-0.5,-0.5,0.5],[0.0,0.5,0.0])
+        pillar: turned(mut b,8,[-0.5,-0.5,0.5,0.5],[0.0,0.5,0.5,0.0])
+        crown: b.lathe(7,[-0.5,0.22,0.5,0.5],[0.0,0.51,0.48,0.0])
+        gem: b.lathe(6,[-0.5,0.08,0.5],[0.0,0.5,0.0])
+        ring: turned(mut b,48,[-0.5,-0.5,0.5,0.5,-0.5],[0.458,0.5,0.5,0.458,0.458])
+        tuft, square
+    }
+}
+
+// Reduce only foreground spray on the line of sight to a performer's
+// face or chest. Keep the wide arcs and the full shower behind them.
+fn spray_clearance(ray: game2d.math3d.Vec3, distance: f64, anchor: game2d.math3d.Vec3) -> f64 {
+    let along = anchor.dot(ray)
+    if along<distance-0.09 { return 1.0 }
+    let off = anchor.sub(ray.scale(along))
+    return ease((std.f64.sqrt(off.len_sq())-0.241)/0.447)
+}
+
+struct Painter {
+    screening: bool = false
+    review: bool = false
+    eye: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    anchors: Vec<game2d.math3d.Vec3> = []
+    s: Shapes
+    clearance: f64 = 0.0
+    layer: f64 = 0.0
+    stain: f64 = 0.0
+    material: u32 = 0u32
+    scene: game2d.render3d.Scene = game2d.render3d.Scene {}
+    root: game2d.render3d.Pose = game2d.render3d.Pose {}
+}
+
+fn Painter.put(mut p: Painter, mesh: game2d.render3d.Mesh, local: game2d.render3d.Pose,
+    size: game2d.math3d.Vec3, color: u32, emissive: f64) {
+    // ink3d reserves the negative half of the distance-fade channel for
+    // surface treatments. Keep the fractional amount attached to the mesh.
+    let fade = if p.layer>0.0 { -p.layer-0.875*std.f64.clamp(p.stain,0.0,1.0) } else { p.clearance }
+    let scale = size
+    if p.screening && p.layer==3.0 {
+        let offset = local.pos.sub(p.eye)
+        let ray = offset.normalized()
+        let distance = std.f64.sqrt(offset.len_sq())
+        let visible = 1.0
+        for anchor in p.anchors { visible = std.f64.min(visible,spray_clearance(ray,distance,anchor)) }
+        let gain = 0.095+0.905*visible
+        scale = v(size.x*gain,size.y*(0.39+0.61*gain),size.z*gain)
+    }
+    p.scene.objects.push(game2d.render3d.Instance {
+        mesh, pose: p.root.child(local).scaled(scale), color, emissive, fade_near: fade, material: p.material
+    })
+}
+fn Painter.draw(mut p: Painter, mesh: game2d.render3d.Mesh, pos: game2d.math3d.Vec3, size: game2d.math3d.Vec3, color: u32) {
+    p.put(mesh,game2d.render3d.Pose { pos },size,color,0.0)
+}
+fn Painter.turn(mut p: Painter, mesh: game2d.render3d.Mesh, pos: game2d.math3d.Vec3,
+    size: game2d.math3d.Vec3, color: u32, yaw: f64, pitch: f64, roll: f64) {
+    p.put(mesh,game2d.render3d.Pose.at(pos,yaw,pitch,roll),size,color,0.0)
+}
+
+/// Align local Y to the line segment, preserving an orthonormal basis.
+fn Painter.link(mut p: Painter, mesh: game2d.render3d.Mesh, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    width: f64, depth: f64, color: u32) {
+    let delta = b.sub(a)
+    let y = delta.normalized()
+    let axis = if std.f64.abs(y.z) > 0.99 { v(1.0,0.0,0.0) } else { v(0.0,0.0,1.0) }
+    let x = y.cross(axis).normalized()
+    let local = game2d.render3d.Pose { pos: a.add(b).scale(0.5), x, y, z: x.cross(y) }
+    p.put(mesh,local,v(width,std.f64.sqrt(delta.len_sq()),depth),color,0.0)
+}
+// Seeded decorative placement is independent of the simulation.
+@derive(Copy)
+struct Scatter {
+    state: u32 = 347u32
+}
+@overflow(wrap)
+fn Scatter.pick(mut r: Scatter, lo: f64, hi: f64) -> f64 {
+    r.state = 1664525u32*r.state+1013904223u32
+    lo+(hi-lo)*r.state.to_f64()/4294967296.0
+}
+

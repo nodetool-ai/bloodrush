@@ -1,0 +1,63 @@
+namespace game2d.physics3d
+
+priv fn v(x: f64, y: f64, z: f64) -> game2d.math3d.Vec3 { game2d.math3d.Vec3.new(x, y, z) }
+
+test "continuous sweep against thin wall preserves tangential travel" {
+    let wall = Aabb { center: v(0.0, 0.0, -4.5), half: v(8.0, 2.0, 0.001) }
+    let body = Aabb { center: v(0.0, 0.0, 0.0), half: v(0.5, 0.5, 0.5) }
+    let velocity = v(3.0, 1.0, -6000.0)
+    let result = sweep_and_slide(body.center, body.half, velocity, 0.5, [wall])
+    assert result.center.sub(v(1.5, 0.5, -4.5 + 0.501)).len_sq() < 1e-24
+    assert result.velocity == v(3.0, 1.0, 0.0)
+    assert !result.grounded
+}
+
+test "corner impacts stop all three axes and choose nearest obstacle" {
+    let floor = Aabb { center: v(0.0, -1.0, 0.0), half: v(20.0, 1.0, 20.0) }
+    let wall = Aabb { center: v(3.0, 0.0, 0.0), half: v(0.5, 4.0, 20.0) }
+    let back = Aabb { center: v(0.0, 0.0, 4.0), half: v(20.0, 4.0, 0.5) }
+    let far = Aabb { center: v(8.0, 0.0, 0.0), half: wall.half }
+    let p = v(0.0, 1.5, 0.0)
+    let half = v(0.5, 0.5, 0.5)
+    let velocity = v(8.0, -4.0, 8.0)
+    let a = sweep_and_slide(p, half, velocity, 1.0, [far, floor, wall, back])
+    let b = sweep_and_slide(p, half, velocity, 1.0, [back, wall, floor, far])
+    assert a == b
+    assert a.center == v(2.0, 0.5, 3.0)
+    assert a.velocity == v(0.0, 0.0, 0.0) && a.grounded
+    // Both contacts occur exactly at the tick boundary.
+    let c = sweep_and_slide(p, half, velocity, 0.25, [wall, floor])
+    assert c == sweep_and_slide(p, half, velocity, 0.25, [floor, wall])
+    assert c.velocity == v(0.0, 0.0, 8.0) && c.grounded
+}
+
+test "ceiling contact at the exact end of a step permits subsequent fall" {
+    let ceiling = Aabb { center: v(0.0, 3.0, 0.0), half: v(5.0, 0.5, 5.0) }
+    let half = v(0.25, 0.5, 0.25)
+    let up = sweep_and_slide(v(0.0, 1.0, 0.0), half, v(0.0, 60.0, 0.0), 1.0 / 60.0, [ceiling])
+    assert up.center.y == 2.0 && up.velocity.y == 0.0 && !up.grounded
+    let down = sweep_and_slide(up.center, half, v(0.0, -2.0, 0.0), 0.5, [ceiling])
+    assert down.center.y == 1.0 && down.velocity.y == -2.0 && !down.grounded
+}
+
+test "resting contact crosses seams and clears on walking off the edge" {
+    let left = Aabb { center: v(-1.0, 0.0, 0.0), half: v(1.0, 0.4, 1.0) }
+    let right = Aabb { center: v(1.0, 0.0, 0.0), half: left.half }
+    let half = v(0.3, 0.7, 0.3)
+    let still = sweep_and_slide(v(-1.0, 1.1, 0.0), half, v(0.0, 0.0, 0.0), 1.0, [left, right])
+    assert still.grounded
+    let walking = sweep_and_slide(still.center, half, v(2.0, -0.5, 0.0), 1.0, [left, right])
+    assert walking.grounded && walking.center.x == 1.0
+    let off = sweep_and_slide(walking.center, half, v(2.0, -0.5, 0.0), 1.0, [left, right])
+    assert !off.grounded && off.center.x == 3.0
+}
+
+test "parallel face grazing and single-point corner contact do not block travel" {
+    let a = Aabb { center: v(0.0, 0.0, 0.0), half: v(0.5, 0.5, 0.5) }
+    let b = Aabb { center: v(2.0, 0.0, 1.0), half: a.half }
+    assert a.sweep(b, v(4.0, 0.0, 0.0)) is .None
+    let c = Aabb { center: v(2.0, 0.0, 0.0), half: a.half }
+    assert a.sweep(c, v(2.0, 0.0, 2.0)) is .None
+    let hit = a.sweep(c, v(2.0, 0.0, 1.0))
+    assert hit == .Some(SweepHit { fraction: 0.5, normal: v(-1.0, 0.0, 0.0) })
+}

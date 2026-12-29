@@ -1,0 +1,316 @@
+namespace game2d.skyward
+
+// Routing: 0 landscape, 1 courier, 2 physical impacts, 3 goals, 8+ stems.
+// Keep the sample bank alive across restarts. Reset every time-dependent part.
+struct Soundscape {
+    mix: game2d.audio3d.SpatialMixer
+    room: game2d.audio3d.Acoustics
+    fx: game2d.audio3d.Master
+    layers: game2d.audio3d.Layers
+    names: Vec<str> = []
+    clips: Vec<u64> = []
+    last_l: f32 = 0.0f32
+    last_r: f32 = 0.0f32
+    bed: Vec<u64> = []
+    levels: Vec<f64> = [1.0,1.0,1.0,1.0,1.0]
+    active: bool = false
+    muted: bool = false
+    panel: bool = false
+    ticks: u64 = 0
+    last_tick: u64 = 0
+    last_falls: u64 = 0
+    picked: Vec<bool> = []
+    stride: u64 = 0
+    cooldown: Vec<u64> = []
+    duck: f64 = 0.0
+    output: f64 = 0.0
+    left: f64 = 0.0
+    right: f64 = 0.0
+    peak: f64 = 0.0
+    voices: u64 = 0
+}
+
+fn Soundscape.new() -> Soundscape {
+    Soundscape {
+        mix: game2d.audio3d.SpatialMixer.new()
+        room: game2d.audio3d.Acoustics {}
+        layers: game2d.audio3d.Layers.new()
+        fx: game2d.audio3d.Master.new()
+    }
+}
+
+fn Soundscape.clip(s: Soundscape, name: str, variant: u64) -> u64 {
+    for i in 0u64..s.names.len() {
+        if s.names[i] == name { return s.clips[i+variant] }
+    }
+    0u64
+}
+
+fn Soundscape.prepare(mut s: Soundscape, o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    s.panel = o.meters
+    s.muted = o.mute
+    s.mix.binaural = !o.stereo
+    let duration: f64 = 0.0
+    for path in o.stems {
+        let clip = try { game2d.audio.decode_wav(std.sys.Fs.read(path)?)? } catch {
+            _ => { std.sys.Stdio.eprintln("Cannot decode WAV stem $path"); return false }
+        }
+        let seconds = clip.frame_count().to_f64()/clip.sample_rate.to_f64()
+        if duration > 0.0 && std.f64.abs(duration-seconds) > 0.00001 {
+            std.sys.Stdio.eprintln("Stems must have matching durations")
+            return false
+        }
+        duration = seconds
+        let id = s.mix.add(move clip)
+        if id == 0 { std.sys.Stdio.eprintln("Cannot register stem $path"); return false }
+        s.layers.clips.push(id)
+    }
+    for name in ["wind","waterfall","foliage","hum","jump","land","fall","crystal","bell","crate","ball","unlock","win","wing","step","bird"] {
+        let variants = if name == "step" || name == "land" || name == "jump" || name == "crystal" || name == "bird" { 4u64 } else { 1u64 }
+        for i in 0u64..variants {
+            let samples = foley(name,i)
+            let id = s.mix.mono(move samples)
+            if id == 0 { std.sys.Stdio.eprintln("Cannot register $name"); return false }
+            s.names.push(name.clone())
+            s.clips.push(id)
+        }
+    }
+    s.active = true
+    true
+}
+
+fn Soundscape.ambient(mut s: Soundscape, name: str, pos: game2d.math3d.Vec3,
+    gain: f64, pitch: f64, radius: f64, range: f64) -> u64 {
+    let id = s.clip(name,0)
+    s.mix.play(id,game2d.audio3d.Emitter {
+        position: pos, gain, pitch, radius, range, looping: true, priority: 10, send: 0.28
+    })
+}
+
+fn Soundscape.reset(mut s: Soundscape, g: Game) {
+    if !s.active { return }
+    s.layers.stop(mut s.mix)
+    s.mix.clear()
+    s.fx = game2d.audio3d.Master.new()
+    s.fx.volume = 1.33
+    s.room = game2d.audio3d.Acoustics { solids: g.islands.clone() }
+    s.room.zones.push(game2d.audio3d.Zone {
+        bounds: game2d.physics3d.Aabb { center: g.gate, half: v(7.0,6.0,7.0) }
+        wet: 0.46, decay: 2.8
+    })
+    for i in 0u64..4u64 {
+        let origin = spring(i).pos
+        s.room.solids.push(game2d.physics3d.Aabb { center: origin.sub(v(0.0,5.0,0.0)), half: v(3.2,4.7,3.2) })
+    }
+    for _ in 0u64..g.islands.len() {
+        s.room.surfaces.push(game2d.audio3d.Surface { absorption: 0.54, density: 1.2 })
+    }
+    s.ticks = 0
+    s.last_tick = 0
+    s.last_falls = 0
+    s.picked = g.collected.clone()
+    s.stride = 0
+    s.cooldown = [0u64,0,0,0,0]
+    s.duck = 0.0
+    s.last_l = 0.0f32
+    s.last_r = 0.0f32
+    s.left = 0.0
+    s.right = 0.0
+    s.output = 0.0
+    s.bed = []
+    let _ = s.layers.start(mut s.mix)
+    for i in 0u64..2u64 {
+        let handle = s.ambient("wind",g.player.feet,0.0,0.91+0.15*i.to_f64(),4.0,24.0)
+        s.bed.push(handle)
+    }
+    let gate = s.ambient("hum",g.gate,0.0,1.0,4.0,24.0)
+    s.bed.push(gate)
+    for i in 0u64..4u64 {
+        let source = spring(i).pos.add(v(if i%2 == 0 { -3.4 } else { 3.4 },-1.6,3.0))
+        let _ = s.ambient("waterfall",source,0.34,0.87+i.to_f64()*0.083,7.0,37.0)
+    }
+    for i in 0u64..g.islands.len() {
+        let _ = s.ambient("foliage",canopy(g.islands[i],i).add(v(0.0,2.4,0.0)),0.13,0.84+0.039*(i%9).to_f64(),3.4,15.0)
+    }
+}
+
+fn Soundscape.play(mut s: Soundscape, name: str, variant: u64, bus: u64, pos: game2d.math3d.Vec3, gain: f64, pitch: f64) {
+    let id = s.clip(name,variant)
+    let _ = s.mix.play(id,game2d.audio3d.Emitter {
+        bus, position: pos, gain, pitch, priority: 20+bus
+        radius: if bus == 3 { 6.0 } else { 2.5 }
+        range: 40.0, send: if bus == 3 { 0.55 } else { 0.24 }
+    })
+}
+
+fn Soundscape.contacts(mut s: Soundscape, props: RigidProps) {
+    // At most one transient per object in a short window, including seams.
+    for i in [1u64,2,4] {
+        if s.ticks < s.cooldown[i] { continue }
+        let impact = 0.0
+        let pos = props.world.bodies[i].center
+        for c in props.world.contacts {
+            if (c.a == i || (!c.mesh && c.b == i)) && c.impulse > impact {
+                impact = c.impulse
+                pos = c.point.add(v(0.0,0.05,0.0))
+            }
+        }
+        if impact < 0.27 { continue }
+        let clip = if i == 1 { "bell" } else if i == 2 { "ball" } else { "crate" }
+        s.play(clip,0,2,pos,std.f64.min(0.83,0.1+impact*0.16),0.94+0.02*(s.ticks%7).to_f64())
+        s.cooldown[i] = s.ticks+(if i == 1 { 16u64 } else { 5u64 })
+    }
+}
+
+fn Soundscape.events(mut s: Soundscape, g: Game, m: MotionState, props: RigidProps) {
+    if g.tick == s.last_tick { return }
+    s.last_tick = g.tick
+    let feet = g.player.feet.add(v(0.0,0.08,0.0))
+    let phase = ((m.phase+TAU*0.25)/(TAU*0.5)).to_u64()
+    if g.falls != s.last_falls {
+        s.play("fall",0,1,feet,0.62,1.0)
+        s.last_falls = g.falls
+    } else if m.takeoff == 1.0 { s.play("jump",g.tick%4,1,feet,0.36,0.92+0.026*(g.tick%7).to_f64()) }
+    else if m.landing == 1.0 { s.play("land",phase%4,1,feet,0.38,0.94+0.025*(g.tick%5).to_f64()) }
+    else if g.player.grounded && phase != s.stride && m.run > 0.1 {
+        let side = if phase%2 == 0 { 0.17 } else { -0.17 }
+        let foot = feet.add(v(side*cos(g.player.yaw),0.0,-side*sin(g.player.yaw)))
+        s.play("step",phase%4,1,foot,0.29*m.run,0.93+0.022*(phase%7).to_f64())
+    }
+    s.stride = phase
+    for i in 0u64..g.collected.len() {
+        if g.collected[i] && !s.picked[i] {
+            s.picked[i] = true
+            s.play("crystal",i%4,3,g.crystals[i],0.48,0.91+0.031*((i*3)%7).to_f64())
+            s.duck = 1.0
+            if g.score == g.crystals.len() { s.play("unlock",0,3,g.gate.add(v(0.0,2.0,0.0)),0.86,1.0) }
+        }
+    }
+    if g.won { s.play("win",0,3,feet,0.78,1.0); s.duck = 1.0 }
+    s.contacts(props)
+}
+
+@derive(Copy)
+struct Listening {
+    editing: bool = false
+    paused: bool = false
+}
+
+fn Soundscape.render(mut s: Soundscape, g: Game, props: RigidProps, motion: MotionState,
+    camera: game2d.render3d.Camera, state: Listening) -> Vec<f32> {
+    let paused = state.paused
+    let editing = state.editing
+    let pos = if editing { camera.eye } else { g.player.feet.add(v(0.0,1.34,0.0)) }
+    let velocity = if editing || g.won { v(0.0,0.0,0.0) } else { g.player.velocity }
+    let listener = game2d.audio3d.Listener { position: pos, velocity, forward: camera.target.sub(camera.eye).normalized() }
+    let pcm = Vec.filled<f32>(1600,0.0f32)
+    if !paused {
+        s.events(g,motion,props)
+        let t = s.ticks.to_f64()/60.0
+        for i in 0u64..2u64 {
+            let side = if i == 0 { -1.0 } else { 1.0 }
+            let _ = s.mix.update(s.bed[i],game2d.audio3d.Emitter {
+                position: pos.add(v(side*3.0,0.8,sin(t*0.4+side))), velocity
+                gain: 0.095+0.026*sin(t*0.71+side)+0.085*motion.flight
+                pitch: 0.91+0.15*i.to_f64()+0.08*motion.flight
+                radius: 4.0, range: 24.0, looping: true, priority: 10, send: 0.16
+            })
+        }
+        let open = g.score == g.crystals.len()
+        let _ = s.mix.update(s.bed[2],game2d.audio3d.Emitter {
+            position: g.gate.add(v(0.0,2.4,0.0)), gain: if open { 0.16 } else { 0.08 }
+            pitch: if open { 1.13 } else { 0.88 }, radius: 4.0, range: 24.0
+            looping: true, priority: 10, send: 0.56, bus: 3
+        })
+        for i in 0u64..3u64 {
+            if (s.ticks+17*i)%51 != 11 { continue }
+            let j = i.to_f64()
+            let a = 0.32*(t+7.13*j)
+            let x = if i%2 == 0 { 7.8 } else { -7.8 }
+            let bird = v(x+7.48*cos(a),4.1+j+0.66*sin(3.0*a),-16.0-21.0*j+7.48*sin(a))
+            if bird.sub(pos).len_sq() < 225.0 {
+                let id = s.clip("wing",0)
+                let _ = s.mix.play(id,game2d.audio3d.Emitter {
+                    position: bird, velocity: v(-2.39*sin(a),0.63*cos(3.0*a),2.39*cos(a))
+                    gain: 0.27, radius: 4.0, range: 15.0, pitch: 0.90+j*0.1
+                })
+            }
+        }
+        if s.ticks%143 == 31 {
+            let j = s.ticks/143
+            let perch = canopy(g.islands[std.num.min(g.score+1,g.islands.len()-1)],std.num.min(g.score+1,g.islands.len()-1))
+            s.play("bird",j%4,0,perch.add(v(0.0,3.8,0.0)),0.29,0.89+0.05*(j%5).to_f64())
+        }
+        s.duck = s.duck*0.93
+        for i in 0u64..4u64 {
+            let _ = s.mix.set_bus(i,s.levels[i]*(if i == 0 { 1.0-0.44*s.duck } else { 1.0 }))
+        }
+        s.layers.update(mut s.mix,if g.won { 0.0 } else { motion.run*0.8+motion.flight*0.2 },s.levels[4]*0.37*(1.0-0.65*s.duck))
+        let block = s.mix.mix_scene(listener,s.room)
+        s.fx.process(mut block.dry,block.send,s.room.zone(pos))
+        pcm = move block.dry
+        s.ticks = s.ticks+1
+        s.voices = s.mix.voice_count()
+    }
+    if paused {
+        // Freeze playheads and fade the last stereo sample into silence.
+        for i in 0u64..96u64 {
+            let k = (1.0-i.to_f64()/96.0).to_f32()
+            pcm[2*i] = s.last_l*k
+            pcm[2*i+1] = s.last_r*k
+        }
+    }
+    s.last_l = pcm[1598]
+    s.last_r = pcm[1599]
+    let target = if s.muted || paused { 0.0 } else { 1.0 }
+    let old = s.output
+    s.left = s.left*0.84
+    s.right = s.right*0.84
+    for i in 0u64..800u64 {
+        let volume = (old+(target-old)*(i+1).to_f64()/800.0).to_f32()
+        pcm[2*i] = pcm[2*i]*volume
+        pcm[2*i+1] = pcm[2*i+1]*volume
+        s.left = std.f64.max(s.left,std.f64.abs(pcm[2*i].to_f64()))
+        s.right = std.f64.max(s.right,std.f64.abs(pcm[2*i+1].to_f64()))
+    }
+    s.output = target
+    s.peak = std.f64.max(s.peak,std.f64.max(s.left,s.right))
+    pcm
+}
+
+fn Soundscape.controls(mut s: Soundscape, keys: u32) {
+    if keys & 4096u32 != 0u32 { s.muted = !s.muted }
+    if keys & 8388608u32 != 0u32 { s.panel = !s.panel }
+    if keys & 16777216u32 != 0u32 { s.mix.binaural = !s.mix.binaural }
+    if !s.panel { return }
+    for i in 0u64..5u64 {
+        if keys & (33554432u32 << i.to_u32()) != 0u32 {
+            s.levels[i] = if s.levels[i] <= 0.0 { 1.0 } else { s.levels[i]-0.25 }
+        }
+    }
+}
+
+fn Soundscape.draw(s: Soundscape, mut data: Vec<f32>, square: game2d.render3d.Mesh) {
+    if !s.panel { return }
+    let h = Hud { square }
+    h.plate(mut data,220.0,320.0,370.0,412.0,14.0,HUD_INK,0.94)
+    let mode = if s.muted { "MUTED" } else if s.mix.binaural { "BINAURAL" } else { "STEREO" }
+    h.label(mut data,"$mode   ${s.voices} VOICES",220.0,152.0,14.0,HUD_GOLD)
+    for i in 0u64..2u64 {
+        let y = 194.0+25.0*i.to_f64()
+        let level = std.f64.min(1.0,std.f64.sqrt(if i == 0 { s.left } else { s.right }))
+        h.label(mut data,if i == 0 { "L" } else { "R" },76.0,y,11.0,HUD_PAPER)
+        h.rect(mut data,231.0,y,263.0,12.0,HUD_PAPER,0.15)
+        if level > 0.0 { h.rect(mut data,99.5+131.5*level,y,263.0*level,12.0,0x68e4cbu32,1.0) }
+    }
+    let names = ["1 WORLD","2 FOOTSTEPS","3 IMPACTS","4 GOALS","5 STEMS"]
+    for i in 0u64..5u64 {
+        let y = 264.0+39.0*i.to_f64()
+        h.label(mut data,names[i],145.0,y,12.0,HUD_PAPER)
+        for k in 0u64..4u64 {
+            h.rect(mut data,258.0+29.0*k.to_f64(),y,24.0,12.0,HUD_GOLD,if k.to_f64() < s.levels[i]*4.0 { 1.0 } else { 0.15 })
+        }
+    }
+    h.label(mut data,"M MUTE   B SPATIAL",220.0,467.0,12.0,HUD_PAPER)
+    h.label(mut data,"H HIDE MIXER",220.0,495.0,11.0,HUD_GOLD)
+}

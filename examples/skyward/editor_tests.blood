@@ -1,0 +1,92 @@
+namespace game2d.skyward
+
+test "editor transforms rebuild spawn, pickups and gate with collision" {
+    let e = Editor.new("")
+    assert e.history[0].valid()
+    assert e.history[0].build() == Game.new()
+    assert e.click(1520.0,295.0,0.0)
+    assert e.history[1].build().player.feet == v(0.25,0.0,0.0)
+    assert !e.click(1291.0,195.0,0.0)
+    assert e.selected == 1
+    assert e.adjust(1,0.25)
+    let g = e.history[2].build()
+    assert std.f64.abs(g.crystals[0].y-2.05) < 0.00001
+    e.selected = 6
+    assert e.adjust(2,0.25)
+    assert e.history[3].build().gate.z == -57.75
+    assert !e.adjust(3,100.0)
+    assert e.cursor == 3
+    provide { std.sys.Host, game2d.metal.Metal } {
+        assert e.input(524288u32,0.0) && e.cursor == 2
+        assert e.input(1048576u32,0.0) && e.cursor == 3
+        assert e.input(524288u32,0.0)
+        assert e.adjust(0,0.25)
+        assert !e.input(1048576u32,0.0)
+    }
+}
+
+test "course live reload preserves unsaved edits and refuses stale writes" {
+    provide { std.sys.Host } {
+        let path = "skyward-reload-test.json"
+        assert !std.sys.Fs.exists(path)?
+        let e = Editor.new(path)
+        e.save()
+        assert e.status == "SAVED"
+        let second = Editor.new(path)
+        assert second.reload(false)
+        assert second.adjust(0,0.25)
+        second.save()
+        assert e.reload(false)
+        assert e.saved == second.saved
+        assert e.adjust(0,0.25)
+        assert second.adjust(1,0.25)
+        second.save()
+        assert !e.reload(false) && e.dirty()
+        e.save()
+        assert e.status == "DISK CHANGED"
+        assert e.reload(true) && e.saved == second.saved
+        std.sys.Fs.write_atomic(path,"{}")?
+        assert !e.reload(false) && e.saved == second.saved
+        std.sys.Fs.remove(path)?
+    }
+}
+
+test "variable course length preserves endpoints and bounded selection" {
+    let e = Editor.new("")
+    assert !e.remove_island()
+    for _ in 0u64..7u64 {
+        e.selected = e.history[e.cursor].islands.len()-1
+        assert e.click(1274.0,620.0,0.0)
+    }
+    assert !e.insert()
+    let large = e.history[e.cursor].build()
+    assert large.islands.len() == 14 && large.crystals.len() == 12
+    assert !e.click(1521.0,238.0,0.0) && e.selected == 13
+    assert !e.remove_island()
+    provide { std.sys.Host, game2d.metal.Metal } {
+        assert e.input(524288u32,0.0) && e.selected == 12
+        assert e.input(1048576u32,0.0)
+    }
+    for _ in 0u64..12u64 {
+        e.selected = 1
+        assert e.click(1383.0,620.0,0.0)
+    }
+    let small = e.history[e.cursor].build()
+    assert small.islands.len() == 2 && small.crystals.is_empty()
+    assert !e.remove_island()
+    for _ in 0u64..small.pilot_limit() { small.step(small.pilot()) }
+    assert small.won
+    for _ in 0u64..large.pilot_limit() { large.step(large.pilot()) }
+    assert large.won && large.score == 12
+}
+
+test "editor pilot check never mutates the authored layout" {
+    let e = Editor.new("")
+    assert !e.click(1492.0,620.0,0.0)
+    assert e.status == "PILOT OK  476 TICKS"
+    assert !e.dirty() && e.cursor == 0
+    e.selected = 6
+    assert e.adjust(2,-40.0)
+    e.check_route()
+    assert e.status == "PILOT MISSED GATE"
+}

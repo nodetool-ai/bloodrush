@@ -2,9 +2,36 @@ namespace game2d.metal
 
 pub extern service Metal {
     fn open(width: u64, height: u64, shader: [u8], capture: [u8]) -> i32 = "g2_open"
+    /// Dedicated depth-tested 3D renderer. Empty capture opens the interactive window.
+    fn open3d(width: u64, height: u64, capture: [u8]) -> i32 = "g2_open3d"
+    /// Upload three consecutive 256x256 RGBA8 maps before the first draw.
+    /// Base RGB + emission, intensity + tangent normal XY + roughness,
+    /// occlusion + metalness + height + parallax amount. Slots 1..9.
+    fn material3d(slot: u32, maps: [u8]) -> i32 = "g2_material3d"
+    /// Triangle vertices [xyz, u, normal.xyz, v]. Instances are three affine rows,
+    /// [sRGB, emission], [firstVertex, vertexCount, kind, fadeNearOrHudOpacity]. HUD uses normalized
+    /// top-left coordinates. Frame data is camera and sun VP matrices (column-major),
+    /// [eye.xyz, seconds], [directionToSun.xyz, fogDensity], [forward.xyz, tan(fovY/2)].
+    /// Optional trailer of up to eight Light records. Kind 1 selects HUD,
+    /// kind 0 plain geometry, and 2..10 select material slots 1..9.
+    /// Kind 11 marks a solid unit cube occluder with rock shading.
+    fn draw3d(vertices: [f32], instances: [f32], data: [f32]) -> i32 = "g2_draw3d"
+    fn skin3d(source: [f32], palette: [f32], mut target: [f32]) -> i32 = "g2_skin3d"
+    /// Same layout as draw3d, with the vermilion sky and wet ink lighting.
+    /// Negative fadeNear values select ink layers as described by render3d.Instance.
+    /// On folded cloth (layers 8 and 9) negative emission drives compression.
+    fn ink3d(vertices: [f32], instances: [f32], data: [f32]) -> i32 = "g2_ink3d"
+    /// Opt-in variant of ink3d with polished steel, clear-coated armor, soft
+    /// contact shadows and muted scenery. Focus is [center.xyz, radius] in world
+    /// units and sizes the near shadow map. On layer 4, mesh U runs from the
+    /// cutting edge to the back of the blade and V from guard to point.
+    fn lacquer3d(vertices: [f32], instances: [f32], data: [f32], focus: [f32]) -> i32 = "g2_lacquer3d"
+    fn home(mut path: [u8]) -> u64 = "g2_home"
     fn resources(mut path: [u8]) -> u64 = "g2_resources"
     fn title(text: [u8]) = "g2_title"
     fn poll() -> u32 = "g2_poll"
+    /// Fighting layout with C in the B slot and U, I, O, G and Return on 1..5.
+    fn poll_combat() -> u32 = "g2_poll_combat"
     fn draw(tris: [ui.engine.TriInst], data: [f32]) -> i32 = "g2_draw"
     /// Optional instanced pass. The custom shader supplies spriteVertex and spriteFragment.
     /// Six vertices per instance, 16 floats per record, premultiplied RGBA textures in slots 0..7.

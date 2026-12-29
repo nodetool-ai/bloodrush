@@ -1,0 +1,188 @@
+namespace game2d.bloodfall
+
+fn complexion(style: u64) -> u32 {
+    match style {
+        0 => 0xc4815au32
+        2 => 0xd49a73u32
+        3 => 0x9f533bu32
+        4 => 0xd79770u32
+        5 => 0x90472eu32
+        6 => 0xb87755u32
+        7 => 0xcb8052u32
+        _ => 0xb76f4bu32
+    }
+}
+
+// Sculpt the two halves from chin to hairline. Columns follow the nose,
+// nasal fold, inner eye, cheek, jaw hinge, ear and back of the skull.
+fn surface_mid(a: game2d.math3d.Vec3, b: game2d.math3d.Vec3, c: game2d.math3d.Vec3, d: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    b.add(c).scale(0.5625).sub(a.add(d).scale(0.0625))
+}
+
+const JAWS: u64 = 7
+
+fn jaw_poses(mut b: game2d.render3d.MeshBank) -> Vec<game2d.render3d.Mesh> {
+    let meshes: Vec<game2d.render3d.Mesh> = []
+    for role in 0u64..FIGHTERS {
+        for i in 0u64..JAWS { meshes.push(visage(mut b,role,i.to_f64()/(JAWS-1).to_f64())) }
+    }
+    meshes
+}
+
+// Sculpt the mandibular angle and nasal bridge independently of the
+// outer head scale. Keep the lips and eye sockets at the rig landmarks.
+fn landmark(role: u64, row: u64, col: u64, pos: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let q = pos
+    let jaw = ease((0.802-q.y)/0.12)*ease((q.x-0.052)/0.072)
+    if role==1 {
+        q.x = q.x+0.009*jaw
+        if row==7 && col<2 { q.z = q.z+0.011 }
+        if row==8 && col==0 { q.z = q.z-0.007 }
+        if row==5 && col==4 { q.z = q.z+0.009 }
+    } else if role==2 {
+        q.x = q.x-0.014*jaw
+        if row==7 && col==0 { q.z = q.z-0.011 }
+        if row==7 && col==4 { q.x = q.x+0.008 }
+        if row<2 { q.y = q.y-0.014*(1.0-row.to_f64()*0.5) }
+    } else if role==3 {
+        q.x = q.x+0.016*jaw
+        if row<3 && col==0 { q.z = q.z+0.009 }
+        if row>5 && row<9 && col==1 { q.x = q.x+0.006 }
+        if row==6 && col==1 { q.z = q.z-0.008 }
+        if row==11 && col<4 { q.z = q.z-0.006 }
+    } else if role==WOLF {
+        q.x = q.x+0.006*jaw
+        if row==7 && col==4 { q.z = q.z-0.011 }
+        if row==7 && col<2 { q.z = q.z-0.008 }
+        if row==0 { q.y = q.y-0.005 }
+    } else if role==MONK {
+        q.x = q.x+0.018*jaw
+        if row==6 && col==1 { q.x = q.x+0.007 }
+        if row==11 && col<4 { q.z = q.z-0.009 }
+        if row>=12 { q.x = q.x*1.044 }
+    } else if role==VIPER {
+        q.x = q.x-0.007*jaw
+        if row==7 && col==4 { q.z = q.z-0.012 }
+        if row==11 && col==3 { q.z = q.z-0.007 }
+    } else if role==FOX {
+        q.x = q.x-0.01*jaw
+        if row==7 && col==0 { q.z = q.z-0.014 }
+    }
+    q
+}
+
+fn visage(mut b: game2d.render3d.MeshBank, role: u64, open: f64) -> game2d.render3d.Mesh {
+    let first = b.start()
+    let x = [0.0f64,0.023,0.044,0.092,0.135,0.157,0.126,0.0]
+    let y = [0.632f64,0.65,0.683,0.708,0.733,0.757,0.773,0.8,0.827,0.846,0.864,0.886,0.94,1.01,1.051]
+    let width = [0.47f64,0.71,0.924,0.945,0.94,0.929,0.922,0.976,1.0,0.99,0.97,1.0,0.973,0.783,0.28]
+    let depth = [
+        0.172f64,0.166,0.16,0.14,0.121,0.09,0.065,0.052,
+        0.204,0.203,0.201,0.177,0.138,0.081,0.013,-0.01,
+        0.21,0.21,0.205,0.176,0.12,0.05,-0.047,-0.069,
+        0.201,0.201,0.198,0.171,0.103,0.035,-0.061,-0.109,
+        0.216,0.212,0.206,0.174,0.107,0.035,-0.079,-0.123,
+        0.216,0.211,0.201,0.169,0.111,0.028,-0.093,-0.139,
+        0.24,0.222,0.214,0.178,0.126,0.032,-0.103,-0.151,
+        0.265,0.233,0.197,0.193,0.144,0.038,-0.11,-0.158,
+        0.24,0.211,0.196,0.194,0.154,0.043,-0.121,-0.163,
+        0.224,0.191,0.176,0.172,0.142,0.045,-0.125,-0.172,
+        0.215,0.201,0.197,0.191,0.151,0.046,-0.128,-0.173,
+        0.214,0.213,0.216,0.202,0.162,0.049,-0.13,-0.176,
+        0.198,0.195,0.189,0.179,0.135,0.039,-0.112,-0.169,
+        0.142,0.14,0.136,0.113,0.093,0.031,-0.07,-0.126,
+        0.064,0.062,0.059,0.053,0.046,0.019,-0.01,-0.032
+    ]
+
+    // Insert an interpolated ring between landmarks and smooth the normals
+    // around the cheeks. Preserve the edge along the bridge of the nose.
+    let rows: Vec<game2d.math3d.Vec3> = []
+    for j in 0u64..y.len() {
+        let controls: Vec<game2d.math3d.Vec3> = []
+        for i in 0u64..8u64 {
+            let z = depth[j*8+i]
+            let jaw = open*ease((0.756-y[j])/0.039)*ease((z-0.037)/0.158)
+            let control = landmark(role,j,i,v(x[i]*width[j],y[j],-z))
+            controls.push(control.add(v(0.0,-0.033*jaw,0.006*jaw)))
+        }
+        for i in 0u64..8u64 {
+            rows.push(controls[i])
+            if i<7 {
+                let left = if i==0 { v(-controls[1].x,controls[1].y,controls[1].z) } else { controls[i-1] }
+                let right = if i==6 { v(-controls[6].x,controls[6].y,controls[6].z) } else { controls[i+2] }
+                rows.push(surface_mid(left,controls[i],controls[i+1],right))
+            }
+        }
+    }
+    let grid: Vec<game2d.math3d.Vec3> = []
+    for j in 0u64..(2*y.len()-1) {
+        for i in 0u64..15u64 {
+            let row = j/2
+            let k = row*15+i
+            if j%2==0 { grid.push(rows[k]) }
+            else {
+                grid.push(surface_mid(rows[dec(row)*15+i],rows[k],rows[k+15],rows[std.num.min(y.len()-1,row+2)*15+i]))
+            }
+        }
+    }
+    let last = 2*y.len()-2
+    for side in [-1.0f64,1.0f64] {
+        let normals: Vec<game2d.math3d.Vec3> = []
+        for j in 0u64..(last+1) {
+            for i in 0u64..15u64 {
+                let k = j*15+i
+                let up = grid[std.num.min(last,j+1)*15+i].sub(grid[dec(j)*15+i])
+                let along = if i==0 { v(1.0,0.0,0.0) } else if i==14 { v(-1.0,0.0,0.0) } else { grid[k+1].sub(grid[k-1]) }
+                let normal = up.cross(along).normalized()
+                normal.x = normal.x*side
+                normals.push(normal)
+            }
+        }
+        for j in 0u64..last {
+            for i in 0u64..14u64 {
+                for n in [0u64,1u64,3u64,0u64,3u64,2u64] {
+                    let col = i+n/2
+                    let row = j+(if side>0.0 { n%2 } else { 1-n%2 })
+                    let k = row*15+col
+                    let at = grid[k]
+                    at.x = at.x*side
+                    seam(mut b,at,normals[k],col.to_f64()/14.0,row.to_f64()/last.to_f64())
+                }
+            }
+        }
+    }
+    b.finish(first)
+}
+
+fn Painter.features(mut p: Painter, style: u64, e: Expression) {
+    p.material = 0u32
+    let skin = complexion(style)
+    let hair = if style==WOLF { 0x615768u32 } else if style==2 { 0x4e3e3eu32 } else if style==3 { 0x321720u32 } else if style==1 { 0x655956u32 } else { 0x20161du32 }
+    let key = (e.jaw*(JAWS-1).to_f64()+0.5).to_u64()
+    let jaw = key.to_f64()/(JAWS-1).to_f64()
+    p.layer = 2.0
+    p.draw(p.s.faces[style*JAWS+key],v(0.0,0.0,0.0),uniform(1.0),skin)
+    p.layer = 1.0
+    let blood = p.stain
+    p.stain = 0.0
+    p.draw(p.s.sphere,v(0.0,0.944,0.014),v(0.334,0.27,0.382),if style==MONK { skin } else if style==WOLF { 0xbbb8d2u32 } else { hair })
+    p.mouth(jaw)
+    for side in [-1.0f64,1.0f64] {
+        p.turn(p.s.sphere,v(side*0.153,0.789,-0.032),v(0.059,0.114,0.063),skin,0.0,0.21,-side*0.26)
+        p.turn(p.s.sphere,v(side*0.172,0.79,-0.042),v(0.018,0.075,0.041),0x743c2bu32,0.0,0.21,-side*0.26)
+        p.eye(side,hair,e,style)
+        p.draw(p.s.sphere,v(side*0.024,0.782,-0.232),v(0.025,0.01,0.019),0x602d22u32)
+        if style!=MONK {
+            p.link(p.s.cone,v(side*0.147,0.883,-0.088),v(side*0.145,0.735,-0.067),0.064,0.053,hair)
+        }
+        if style==RONIN || style==ASH || style==CINDERS || style==MONK { p.whiskers(side,hair,style,jaw) }
+        if style==2 {
+            p.link(p.s.cone,v(side*0.134,0.824,-0.162),v(side*0.092,0.794,-0.195),0.008,0.008,0x854433u32)
+        }
+    }
+    if style==RONIN || style==CINDERS {
+        p.link(p.s.cuff,v(0.119,0.827,-0.18),v(0.068,0.772,-0.2),0.008,0.008,0x80362bu32)
+        p.link(p.s.cone,v(0.115,0.826,-0.181),v(0.076,0.779,-0.201),0.004,0.005,0xf29871u32)
+    }
+    p.stain = blood
+}

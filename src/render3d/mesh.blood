@@ -1,0 +1,101 @@
+namespace game2d.render3d
+
+/// A contiguous range of triangles in one MeshBank, measured in vertices.
+@derive(Copy, Eq, Show)
+pub struct Mesh {
+    pub first: u64
+    pub count: u64
+}
+
+/// Interleaved float4 position and normal pairs for the Metal mesh pass.
+/// Faces wind counterclockwise when viewed from the outside.
+pub struct MeshBank {
+    pub vertices: Vec<f32> = []
+}
+
+pub fn MeshBank.start(bank: MeshBank) -> u64 { bank.vertices.len() / 8 }
+pub fn MeshBank.finish(bank: MeshBank, first: u64) -> Mesh {
+    Mesh { first, count: bank.start() - first }
+}
+
+priv fn MeshBank.vertex(mut bank: MeshBank, p: game2d.math3d.Vec3, n: game2d.math3d.Vec3) {
+    bank.vertices.push(p.x.to_f32())
+    bank.vertices.push(p.y.to_f32())
+    bank.vertices.push(p.z.to_f32())
+    bank.vertices.push(1.0f32)
+    bank.vertices.push(n.x.to_f32())
+    bank.vertices.push(n.y.to_f32())
+    bank.vertices.push(n.z.to_f32())
+    bank.vertices.push(0.0f32)
+}
+
+/// Append a flat-shaded triangle. Degenerate triangles at a pole produce no vertices.
+pub fn MeshBank.triangle(mut bank: MeshBank, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3, c: game2d.math3d.Vec3) {
+    let n = b.sub(a).cross(c.sub(a)).normalized()
+    if n.len_sq() == 0.0 { return }
+    bank.vertex(a,n)
+    bank.vertex(b,n)
+    bank.vertex(c,n)
+}
+
+pub fn MeshBank.quad(mut bank: MeshBank, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3, c: game2d.math3d.Vec3, d: game2d.math3d.Vec3) {
+    bank.triangle(a,b,c)
+    bank.triangle(a,c,d)
+}
+
+priv fn point(x: f64, y: f64, z: f64) -> game2d.math3d.Vec3 { game2d.math3d.Vec3.new(x,y,z) }
+
+/// Unit cube centered at the origin.
+pub fn MeshBank.cube(mut bank: MeshBank) -> Mesh {
+    let first = bank.start()
+    let a = point(-0.5,-0.5, 0.5)
+    let b = point( 0.5,-0.5, 0.5)
+    let c = point( 0.5, 0.5, 0.5)
+    let d = point(-0.5, 0.5, 0.5)
+    let e = point(-0.5,-0.5,-0.5)
+    let f = point( 0.5,-0.5,-0.5)
+    let g = point( 0.5, 0.5,-0.5)
+    let h = point(-0.5, 0.5,-0.5)
+    bank.quad(a,b,c,d)
+    bank.quad(f,e,h,g)
+    bank.quad(e,a,d,h)
+    bank.quad(b,f,g,c)
+    bank.quad(d,c,g,h)
+    bank.quad(e,f,b,a)
+    bank.finish(first)
+}
+
+/// Revolve a bottom-to-top profile around +Y. Use zero radii for caps.
+/// Closed profiles (last point == first) can also build hollow rings.
+pub fn MeshBank.lathe(mut bank: MeshBank, sides: u64, heights: [f64], radii: [f64]) -> Mesh {
+    let first = bank.start()
+    if sides < 3 || heights.len() != radii.len() || heights.len() < 2 { return bank.finish(first) }
+    let step = 6.283185307179586 / sides.to_f64()
+    for i in 0..sides {
+        let a = i.to_f64()*step
+        let b = ((i+1)%sides).to_f64()*step
+        let u = point(std.f64.cos(a),0.0,std.f64.sin(a))
+        let v = point(std.f64.cos(b),0.0,std.f64.sin(b))
+        for j in 1..heights.len() {
+            let lo = point(0.0,heights[j-1],0.0)
+            let hi = point(0.0,heights[j],0.0)
+            bank.quad(lo.add(u.scale(radii[j-1])),hi.add(u.scale(radii[j])),
+                hi.add(v.scale(radii[j])),lo.add(v.scale(radii[j-1])))
+        }
+    }
+    bank.finish(first)
+}
+
+pub fn MeshBank.sphere(mut bank: MeshBank, sides: u64, rings: u64) -> Mesh {
+    if rings < 2 { return bank.finish(bank.start()) }
+    let h: Vec<f64> = [-0.5]
+    let r: Vec<f64> = [0.0]
+    for i in 1..rings {
+        let a = 3.141592653589793*i.to_f64()/rings.to_f64()
+        h.push(-0.5*std.f64.cos(a))
+        r.push(0.5*std.f64.sin(a))
+    }
+    h.push(0.5)
+    r.push(0.0)
+    bank.lathe(sides,h,r)
+}

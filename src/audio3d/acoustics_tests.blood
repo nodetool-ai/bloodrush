@@ -1,0 +1,130 @@
+namespace game2d.audio3d
+
+priv fn acoustic_point(x: f64, y: f64, z: f64) -> game2d.math3d.Vec3 {
+    game2d.math3d.Vec3 { x, y, z }
+}
+
+priv fn acoustic_wall() -> game2d.physics3d.Aabb {
+    game2d.physics3d.Aabb { center: acoustic_point(0.0,0.0,0.0), half: acoustic_point(0.5,2.0,2.0) }
+}
+
+test "acoustic path handles embedded, grazing and material-dependent obstructions" {
+    let a = acoustic_point(-2.0,0.0,0.0)
+    let b = acoustic_point(2.0,0.0,0.0)
+    let room = Acoustics { solids: [acoustic_wall()] }
+    let path = room.trace(a,b)
+    assert path.occlusion > 0.79 && path.occlusion < 0.81
+    assert path.reflection == 0.0
+    assert room.trace(a,acoustic_point(0.0,0.0,0.0)).occlusion > 0.0
+    assert room.trace(acoustic_point(-2.0,2.0,0.0),acoustic_point(2.0,2.0,0.0)).occlusion == 0.0
+    room.surfaces.push(Surface { density: 0.0 })
+    assert room.trace(a,b).occlusion == 0.0
+}
+
+test "image source return uses finite faces, excess distance and unobstructed legs" {
+    let room = Acoustics { solids: [acoustic_wall()] }
+    let a = acoustic_point(2.0,-1.0,0.0)
+    let b = acoustic_point(2.0,1.0,0.0)
+    let path = room.trace(a,b)
+    assert path.occlusion == 0.0 && path.reflection > 0.1
+    assert std.f64.abs(path.delay-(std.f64.sqrt(13.0)-2.0)/343.0) < 1e-10
+    assert room.trace(acoustic_point(2.0,4.0,0.0),acoustic_point(2.0,6.0,0.0)).reflection == 0.0
+    room.solids.push(game2d.physics3d.Aabb {
+        center: acoustic_point(1.25,0.5,0.0), half: acoustic_point(0.1,0.1,0.1)
+    })
+    room.surfaces = [Surface {},Surface { absorption: 1.0 }]
+    assert room.trace(a,b).reflection == 0.0
+}
+
+test "reverb zones interpolate from outdoor ambience over the inner edge" {
+    let z = Zone { bounds: acoustic_wall(), wet: 1.0, decay: 2.0, fade: 0.5 }
+    let room = Acoustics { outside: Zone { wet: 0.0, decay: 1.0 }, zones: [move z] }
+    assert room.zone(acoustic_point(1.0,0.0,0.0)).wet == 0.0
+    assert room.zone(acoustic_point(0.5,0.0,0.0)).wet == 0.0
+    let edge = room.zone(acoustic_point(0.25,0.0,0.0))
+    assert edge.wet == 0.5 && edge.decay == 1.5
+    assert room.zone(acoustic_point(0.0,0.0,0.0)).wet == 1.0
+}
+
+test "master limiter links stereo peaks and preserves balance, metering and clean bypass" {
+    let fx = Master.new()
+    let send: Vec<f32> = []
+    let quiet: Vec<f32> = [0.1,-0.2,0.25,0.0]
+    let copy = quiet.clone()
+    fx.process(mut quiet,send,Zone {})
+    assert quiet == copy
+    assert fx.peak == 0.25 && fx.gain == 1.0
+    let hot: Vec<f32> = [4.0,-2.0]
+    fx.ceiling = 0.8
+    fx.process(mut hot,send,Zone {})
+    assert hot[0] == 0.8f32 && hot[1] == -0.4f32
+    assert fx.gain == 0.2 && fx.rms > 0.63 && fx.rms < 0.64
+    let silence = Vec.filled<f32>(48000,0.0f32)
+    fx.process(mut silence,send,Zone {})
+    assert fx.gain > 0.99 && fx.peak == 0.0
+}
+
+test "master compression and complementary EQ respond to sustained levels" {
+    let fx = Master.new()
+    let send: Vec<f32> = []
+    let sustained = Vec.filled<f32>(16000,0.8f32)
+    fx.threshold = 0.2
+    fx.ratio = 2.0
+    fx.process(mut sustained,send,Zone {})
+    assert fx.gain > 0.49 && fx.gain < 0.51
+    fx.bass = 0.0
+    let dc = Vec.filled<f32>(1600,0.8f32)
+    fx.process(mut dc,send,Zone {})
+    assert std.f32.abs(dc[1599]) < 0.001f32
+}
+
+test "stereo FDN rings after its first line and a cloned tail replays exactly" {
+    let fx = Master.new()
+    let z = Zone { wet: 0.9, decay: 0.6 }
+    let dry = Vec.filled<f32>(1600,0.0f32)
+    let send = dry.clone()
+    send[0] = 1.0f32
+    fx.process(mut dry,send,z)
+    assert fx.peak == 0.0
+    let replay = fx.clone()
+    let silence: Vec<f32> = []
+    let a = Vec.filled<f32>(3200,0.0f32)
+    let b = a.clone()
+    fx.process(mut a,silence,z)
+    replay.process(mut b,silence,z)
+    assert a == b && fx.rms > 0.0001
+    assert a[606] != 0.0f32 && a[607] == 0.0f32
+    let late = Vec.filled<f32>(96000,0.0f32)
+    fx.process(mut late,silence,z)
+    let tail = Vec.filled<f32>(1600,0.0f32)
+    fx.process(mut tail,silence,z)
+    assert fx.peak < 0.0001
+}
+
+test "first return arrives sample accurately across a mixer tick after a short impulse" {
+    let room = Acoustics { solids: [acoustic_wall()] }
+    let position = acoustic_point(4.5,0.0,0.0)
+    let listener = Listener { position }
+    let mixer = SpatialMixer.new()
+    let source: Vec<f32> = [1.0,0.0]
+    let id = mixer.mono(move source)
+    assert mixer.play(id,Emitter { position }) != 0
+    let first = mixer.mix_scene(listener,room)
+    assert first.dry[0] > 0.0f32 && first.dry[1598] == 0.0f32
+    let second = mixer.mix_scene(listener,room)
+    let frame = (8.0f64*48000.0/343.0).to_u64()-800
+    assert second.dry[2u64*frame-2] == 0.0f32
+    assert second.dry[2u64*frame] > 0.0f32 && second.send[2u64*frame] > 0.0f32
+}
+
+test "nonfinite inputs do not contaminate master feedback or subsequent blocks" {
+    let fx = Master.new()
+    let bad: Vec<f32> = [std.f32.from_bits(0x7fc00000u32),std.f32.from_bits(0x7f800000u32)]
+    let input = bad.clone()
+    fx.process(mut bad,input,Zone {})
+    assert bad[0] == 0.0f32 && bad[1] == 0.0f32
+    let blank = Vec.filled<f32>(6000,0.0f32)
+    let send: Vec<f32> = []
+    fx.process(mut blank,send,Zone {})
+    assert fx.peak == 0.0 && fx.rms == 0.0
+}

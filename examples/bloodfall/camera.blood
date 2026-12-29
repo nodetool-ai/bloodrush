@@ -1,0 +1,166 @@
+namespace game2d.bloodfall
+
+// The editor works in degrees and lens magnification. Every rig samples
+// the original duel, even when the editor jumps directly to a frame.
+@repr(C)
+@derive(Copy)
+struct Rig {
+    preset: u64 = 0
+    yaw: f64 = 0.0
+    pitch: f64 = 0.0
+    zoom: f64 = 1.0
+    roll: f64 = 0.0
+    pan: f64 = 0.0
+    lift: f64 = 0.0
+}
+
+@repr(C)
+@derive(Copy)
+struct StudioFrame {
+    frame: u64 = 0
+    audio: u64 = 0
+    first: Rig = Rig {}
+    second: Rig = Rig {}
+    mix: f64 = 0.0
+    // The full editor can preview a square inside the landscape window.
+    square_preview: u64 = 0
+}
+
+priv fn radial(yaw: f64, pitch: f64, radius: f64) -> game2d.math3d.Vec3 {
+    let r = radius*cos(pitch)
+    v(r*sin(yaw),radius*sin(pitch),r*cos(yaw))
+}
+
+priv fn elevation(d: game2d.math3d.Vec3) -> f64 {
+    std.f64.atan2(d.y,std.f64.sqrt(d.x*d.x+d.z*d.z))
+}
+
+fn Rig.compose(r: Rig, g: Duel, square: bool) -> Shot {
+    let shot = g.shot()
+    let a = g.hero.pos
+    let b = g.foe.pos
+    let span = std.f64.sqrt(a.sub(b).len_sq())
+    let center = mix3(a,b,0.5)
+    let time = g.frame.to_f64()/60.0
+    let high = g.lift-0.31*g.gap_y
+    let distance = 4.12+0.58*span+0.58*high
+    let aim = center.add(v(0.0,1.08+0.64*high+0.16*g.headroom-0.12*g.lowline,0.0))
+    let focus = 0.619+0.084*g.gap_y+0.078*g.headroom
+    let degree = 0.017453292519943295
+    if r.preset!=0 {
+        let yaw = g.orbit
+        let pitch = 0.0
+        let radius = distance
+        let bank = 0.0
+        if r.preset==1 {
+            // Low dolly along the paving, with the point against the sky.
+            yaw = yaw-0.34+0.19*sin(time*1.35)
+            pitch = -0.162-0.045*high
+            radius = distance*0.955
+            bank = -0.082+0.064*sin(time*1.76)
+        } else if r.preset==2 {
+            // A long diagonal boom keeps airborne silhouettes off the roof.
+            yaw = yaw+0.82-0.16*sin(time*1.44)
+            pitch = 0.736+0.14*cos(time*1.14)
+            radius = distance*1.17
+            aim.y = aim.y-0.28
+            focus = focus-0.027
+            bank = 0.061
+        } else if r.preset==3 {
+            // The orbit is tied to tape time, independent of scrub direction.
+            yaw = yaw+1.18*sin(time*1.29-0.83)
+            pitch = 0.28+0.29*cos(time*1.76)
+            radius = distance*(1.0+0.079*cos(time*2.08))
+            bank = 0.118*sin(time*1.32)
+        } else if r.preset==4 {
+            yaw = yaw+3.46-0.18*cos(time*1.74)
+            pitch = 0.08+0.096*sin(time*1.09)
+            radius = distance*0.963
+            bank = -0.035
+        } else if r.preset==5 {
+            // From the hero's end of the lane, looking past the sword hand.
+            yaw = yaw-1.024
+            pitch = 0.221
+            aim = aim.add(b.sub(a).scale(0.147))
+            radius = distance*0.872
+            focus = focus+0.069
+            bank = 0.047
+        } else if r.preset==6 {
+            yaw = yaw-0.6+0.28*time
+            pitch = 1.467
+            radius = distance*1.31
+            aim.y = 0.46+0.53*high
+        } else {
+            // Tight two-shot. Aim between both chests instead of shaking
+            // the lens according to a previous rendered frame.
+            let t = g.tick.to_f64()/60.0
+            let left = g.hero.form(t,g.end).chest.point(v(0.0,0.34,0.0))
+            let right = g.foe.form(t,g.end).chest.point(v(0.0,0.34,0.0))
+            aim = mix3(left,right,0.5)
+            yaw = yaw+0.28*sin(time*1.43)
+            pitch = 0.067
+            radius = distance*0.796
+            focus = focus-0.088
+            bank = -0.084*cos(time*1.129)
+        }
+        shot.camera.target = aim
+        shot.camera.eye = aim.add(radial(yaw,pitch,radius))
+        shot.camera.fov_y = focus
+        shot.roll = bank
+    }
+    let d = shot.camera.eye.sub(shot.camera.target)
+    let theta = std.f64.atan2(d.x,d.z)+r.yaw*degree
+    let angle = std.f64.clamp(elevation(d)+r.pitch*degree,-1.47,1.529)
+    let shift = v(cos(theta)*r.pan,r.lift,-sin(theta)*r.pan)
+    shot.camera.target = shot.camera.target.add(shift)
+    if r.pitch!=0.0 || r.yaw!=0.0 {
+        shot.camera.eye = shot.camera.target.add(radial(theta,angle,std.f64.sqrt(d.len_sq())))
+    } else { shot.camera.eye = shot.camera.eye.add(shift) }
+    shot.camera.eye.y = std.f64.max(shot.camera.eye.y,0.105)
+    // Keep a wide standoff in the square frame, then push in for a hit.
+    if square && r.preset!=7 {
+        let room = ease((span-1.52)/3.16)
+        shot.camera.fov_y = shot.camera.fov_y+0.198*room
+    }
+    shot.camera.fov_y = std.f64.clamp(2.0*std.f64.atan2(std.f64.tan(shot.camera.fov_y*0.5),r.zoom),0.17,1.39)
+    shot.roll = shot.roll+r.roll*degree
+    move shot
+}
+
+// Interpolate around the performers, never down the chord through their
+// bodies. The editor sends zero blend for held shots and hard cuts.
+fn StudioFrame.compose(view: StudioFrame, g: Duel, square: bool) -> Shot {
+    let a = view.first.compose(g,square)
+    if view.mix<=0.0 { return a }
+    let b = view.second.compose(g,square)
+    if view.mix>=1.0 { return b }
+    let k = view.mix
+    let from = a.camera.eye.sub(a.camera.target)
+    let to = b.camera.eye.sub(b.camera.target)
+    let origin = std.f64.atan2(from.x,from.z)
+    let yaw = origin+wrap_angle(std.f64.atan2(to.x,to.z)-origin)*k
+    let pitch = (1.0-k)*elevation(from)+k*elevation(to)
+    let radius = (1.0-k)*std.f64.sqrt(from.len_sq())+k*std.f64.sqrt(to.len_sq())
+    a.camera.target = mix3(a.camera.target,b.camera.target,k)
+    a.camera.eye = a.camera.target.add(radial(yaw,pitch,radius))
+    a.camera.eye.y = std.f64.max(a.camera.eye.y,0.105)
+    a.camera.fov_y = a.camera.fov_y*(1.0-k)+b.camera.fov_y*k
+    a.roll = a.roll+wrap_angle(b.roll-a.roll)*k
+    move a
+}
+
+test "replay camera arcs never cross the fighters or change simulation" {
+    let t = sample_tape("wheel")
+    let .Some(p) = Playback.index(t) else { assert false; return }
+    assert p.seek(t,99)
+    let h = p.stage.checksum()
+    for i in 0u64..8u64 {
+        for j in 0..21 {
+            let frame = StudioFrame { first: Rig {preset: i}, second: Rig {preset: (i+4)%8}, mix: j.to_f64()/20.0 }
+            let c = frame.compose(p.stage,true).camera
+            assert c.eye.y>=0.1 && c.eye.sub(c.target).len_sq()>8.0
+            assert c.fov_y>0.1 && c.fov_y<1.4
+        }
+    }
+    assert h==p.stage.checksum()
+}

@@ -1,0 +1,350 @@
+namespace game2d.bloodfall
+
+// Design in a 1600 x 900 canvas. The renderer accepts fractions of the viewport.
+const HUD_INK: u32 = 0x102838u32
+const HUD_PAPER: u32 = 0xfff9e9u32
+const HUD_GOLD: u32 = 0xffd275u32
+
+@derive(Copy)
+struct Hud {
+    square: game2d.render3d.Mesh
+}
+
+priv fn hud_point(x: f64, y: f64) -> game2d.math3d.Vec3 {
+    game2d.math3d.Vec3.new(x / 1600.0, y / 900.0, 0.0)
+}
+
+fn Hud.rect(h: Hud, mut d: Vec<f32>, x: f64, y: f64, w: f64, height: f64, color: u32, alpha: f64) {
+    let pose = game2d.render3d.Pose { pos: hud_point(x,y), x: hud_point(w,0.0), y: hud_point(0.0,height) }
+    let item = game2d.render3d.Instance { mesh: h.square, pose, color }
+    item.overlay(mut d,alpha)
+}
+
+// Map the square's first triangle (-.5,-.5), (.5,-.5), (.5,.5) to a facet.
+fn Hud.facet(h: Hud, mut d: Vec<f32>, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, color: u32, alpha: f64) {
+    let pose = game2d.render3d.Pose {
+        pos: hud_point((ax+cx)*0.5,(ay+cy)*0.5), x: hud_point(bx-ax,by-ay), y: hud_point(cx-bx,cy-by)
+    }
+    let item = game2d.render3d.Instance { mesh: game2d.render3d.Mesh { first: h.square.first, count: 3 }, pose, color }
+    item.overlay(mut d,alpha)
+}
+
+fn Hud.stroke(h: Hud, mut d: Vec<f32>, x: f64, y: f64, x2: f64, y2: f64, width: f64, color: u32) {
+    let dx = x2-x
+    let dy = y2-y
+    let k = width / std.f64.sqrt(dx*dx+dy*dy)
+    let pose = game2d.render3d.Pose {
+        pos: hud_point((x+x2)*0.5,(y+y2)*0.5)
+        x: hud_point(dx*(1.0+k),dy*(1.0+k))
+        y: hud_point(-dy*k,dx*k)
+    }
+    let item = game2d.render3d.Instance { mesh: h.square, pose, color }
+    item.overlay(mut d,1.0)
+}
+
+// Glyphs are polylines, with pairs of digits giving points on a 6 x 8 grid.
+// Spaces lift the pen to start a new stroke.
+priv fn hud_glyph(c: u8) -> str {
+    match c {
+        'X' => "0068 6008"
+        'N' => "08006860"
+        'F' => "080060 0454"
+        'Z' => "00600868"
+        '-' => "1454"
+        '.' => "3738"
+        '+' => "0464 3137"
+        '>' => "115417"
+        'A' => "083068 1555"
+        'B' => "08005061635404 5465675808"
+        'C' => "6150100107185867"
+        'D' => "08004062664808"
+        'E' => "60000868 0454"
+        'G' => "61501001071858676434"
+        'H' => "0008 0464 6068"
+        'I' => "103050 3038 1858"
+        'J' => "106067581807"
+        'K' => "0008 0560 2468"
+        'L' => "000868"
+        'M' => "0800346068"
+        'O' => "011050616758180701"
+        'P' => "08005061635404"
+        'Q' => "011050616658180701 4568"
+        'R' => "08005061635404 3468"
+        'S' => "615010010314546567581807"
+        'T' => "0060 3038"
+        'U' => "000718586760"
+        'V' => "003860"
+        'W' => "0018345860"
+        'Y' => "003460 3438"
+        '0' => "022040626648280602"
+        '1' => "123038 1858"
+        '2' => "011050616353050868"
+        '3' => "01105061635424 546567581807"
+        '4' => "5058 500565"
+        '5' => "600003536467581807"
+        '6' => "60100107185867655414"
+        '7' => "006028"
+        '8' => "011050616354140301 1405071858676554"
+        '9' => "6761501001031464 675808"
+        ':' => "3233 3637"
+        _ => ""
+    }
+}
+
+fn Hud.label(h: Hud, mut d: Vec<f32>, text: str, x: f64, y: f64, height: f64, color: u32) {
+    let s = height/8.0
+    let bytes: [u8] = text
+    let left = x - (bytes.len().to_f64()*9.0-3.0)*s*0.5
+    for ch in bytes {
+        let path = hud_glyph(ch)
+        let points: [u8] = path
+        let i: u64 = 0
+        let down = false
+        let px = 0.0
+        let py = 0.0
+        while i < points.len() {
+            if points[i] == ' ' {
+                down = false
+                i = i+1
+                continue
+            }
+            let nx = left + (points[i]-'0').to_f64()*s
+            let ny = y + ((points[i+1]-'0').to_f64()-4.0)*s
+            if down { h.stroke(mut d,px,py,nx,ny,s*1.1,color) }
+            px = nx
+            py = ny
+            down = true
+            i = i+2
+        }
+        left = left + 9.0*s
+    }
+}
+
+// Clipped corners maintain an even opacity across the entire backing.
+fn Hud.plate(h: Hud, mut d: Vec<f32>, x: f64, y: f64, w: f64, height: f64, cut: f64, color: u32, alpha: f64) {
+    h.rect(mut d,x,y,w-2.0*cut,height,color,alpha)
+    for sign in [-1.0f64,1.0f64] {
+        let edge = x + sign*w*0.5
+        let inner = edge - sign*cut
+        h.rect(mut d,(inner+edge)*0.5,y,cut,height-2.0*cut,color,alpha)
+        for side in [-1.0f64,1.0f64] {
+            let outer = y + side*height*0.5
+            let mid = outer - side*cut
+            h.facet(mut d,inner,outer,inner,mid,edge,mid,color,alpha)
+        }
+    }
+}
+
+
+fn Hud.crest(h: Hud, mut d: Vec<f32>, x: f64, y: f64, r: f64, c: u32) {
+    for i in 0..24 {
+        let a = TAU*i.to_f64()/24.0
+        let b = a+TAU/24.0
+        h.stroke(mut d,x+r*cos(a),y+r*sin(a),x+r*cos(b),y+r*sin(b),2.0,c)
+    }
+    for i in 0..6 {
+        let a = TAU*i.to_f64()/6.0
+        let dx = r*cos(a)
+        let dy = r*sin(a)
+        h.facet(mut d,x+dx*0.17,y+dy*0.17,x+dx*0.81-dy*0.18,y+dy*0.81+dx*0.18,x+dx*0.68+dy*0.21,y+dy*0.68-dx*0.21,c,1.0)
+    }
+}
+
+priv fn Hud.vitality(h: Hud, mut d: Vec<f32>, side: f64, b: Blade, name: str) {
+    let x = 800.0+side*696.0
+    let length = 469.0
+    let ratio = b.health.to_f64()/b.maximum.to_f64()
+    h.mon(mut d,b.style,x+side*33.0,65.0,23.0,fighter(b.style).tint)
+    h.label(mut d,name,x-side*name.len().to_f64()*8.6,46.0,15.0,BONE)
+    h.rect(mut d,x-side*length*0.5,74.0,length+5.0,17.0,0x3c2022u32,1.0)
+    h.rect(mut d,x-side*length*0.5,86.0,length,1.0,GOLD,1.0)
+    if ratio > 0.0 {
+        let w = ratio*length
+        let color = if side < 0.0 { BONE } else { 0xe9181fu32 }
+        h.rect(mut d,x-side*w*0.5,74.0,w,10.0,color,1.0)
+        h.facet(mut d,x-side*w,69.0,x-side*w,79.0,x-side*(w+15.0),69.0,color,1.0)
+    }
+}
+
+@derive(Copy)
+struct Display {
+    review: StudioFrame = StudioFrame {}
+    square: bool = false
+    framed: bool = false
+    paused: bool
+    ready: bool
+    guide: bool = false
+    reel: bool = false
+    roster: bool = false
+    preview: bool = false
+    card: Card = Card {}
+}
+
+priv fn Hud.move_row(h: Hud, mut d: Vec<f32>, x: f64, y: f64, item: Lesson, chosen: bool) {
+    let key = item.sequence()
+    let w = 16.0*key.len().to_f64()+30.0
+    if chosen {
+        h.plate(mut d,x+81.0,y,566.0,35.0,7.0,0x822330u32,0.97)
+        h.label(mut d,">",x-std.f64.max(164.0,w+13.0),y,15.0,LIGHT)
+    }
+    h.plate(mut d,x-w*0.5,y,w,29.0,5.0,if chosen { LIGHT } else { 0x50202cu32 },0.98)
+    h.label(mut d,key,x-w*0.5,y,14.0,if chosen { INK } else { LIGHT })
+    h.label(mut d,item.name,x+24.0+9.0*item.name.len().to_f64()-3.0,y,16.0,if chosen { LIGHT } else { BONE })
+}
+
+priv fn Hud.moves(h: Hud, mut d: Vec<f32>, selected: u64, style: u64) {
+    h.rect(mut d,800.0,450.0,1600.0,900.0,0x0d0710u32,0.49)
+    h.plate(mut d,800.0,450.0,1264.0,715.0,35.0,GOLD,0.72)
+    h.plate(mut d,800.0,450.0,1260.0,711.0,34.0,0x140e18u32,0.985)
+    h.crest(mut d,567.0,146.0,24.0,GOLD)
+    h.crest(mut d,1033.0,146.0,24.0,GOLD)
+    h.label(mut d,"SWORD ARTS",800.0,146.0,27.0,BONE)
+    h.rect(mut d,800.0,187.0,1164.0,1.0,GOLD,0.59)
+    h.rect(mut d,800.0,436.0,1.0,442.0,GOLD,0.52)
+    h.label(mut d,"FUNDAMENTALS",493.0,222.0,14.0,GOLD)
+    h.label(mut d,"COMBINATIONS",1107.0,222.0,14.0,GOLD)
+    for i in 0u64..(2*ROWS) {
+        let x = if i<ROWS { 412.0 } else { 1026.0 }
+        h.move_row(mut d,x,255.0+30.9*(i%ROWS).to_f64(),drill(style,i),selected==i)
+    }
+    h.rect(mut d,800.0,686.0,1164.0,1.0,GOLD,0.59)
+    h.label(mut d,drill(style,selected).hint,800.0,721.0,14.0,BONE)
+    h.label(mut d,"WASD   SELECT       ENTER   WATCH AND TRY       TAB   RETURN",800.0,768.0,14.0,GOLD)
+}
+
+priv fn Hud.practice(h: Hud, mut d: Vec<f32>, card: Card, reel: bool, g: Duel, preview: bool) {
+    let item = drill(g.hero.style,card.selected)
+    h.label(mut d,item.name,800.0,41.0,18.0,LIGHT)
+    let mode = if card.paused && card.demo { "PAUSED   FRAME ${g.frame}" }
+        else if card.paused { "PAUSED" } else if card.demo && !reel { "DEMO   HALF SPEED    P PAUSE" }
+        else if card.demo { "DEMO   HALF SPEED" } else { "PRACTICE" }
+    h.label(mut d,mode,800.0,77.0,12.0,GOLD)
+    let length = item.keys.len()
+    let status = if card.paused { "P   RESUME" } else if card.success { "COMPLETE" }
+        else if card.demo { "WATCH" } else if card.missed { "TRY AGAIN" }
+        else { item.prompt(g,card.cursor) }
+    let first = item.control(0)
+    let extra = (first.len().to_f64()-1.0)*16.0
+    let x = 663.0-0.5*(length.to_f64()-1.0)*87.0
+    for i in 0u64..length {
+        let pressed = i<card.cursor
+        let key = item.control(i)
+        let w = if i==0 { 53.0+extra } else { 53.0 }
+        let hot = i==card.cursor
+        if hot && status=="NOW" {
+            h.plate(mut d,x,862.0,w+12.0,53.0,8.0,GOLD,0.99)
+        }
+        let bg = if pressed { LIGHT } else if hot { 0x9e2131u32 } else { 0x452331u32 }
+        h.plate(mut d,x,862.0,w,41.0,6.0,bg,0.99)
+        h.label(mut d,key,x,862.0,16.0,if pressed { INK } else { BONE })
+        if i+1<length { h.label(mut d,">",x+17.0+w*0.5,862.0,13.0,GOLD) }
+        x = x+60.5+w*0.5
+    }
+    if status=="NOW" { h.plate(mut d,1006.0,862.0,126.0,39.0,8.0,0x9e2131u32,0.99) }
+    h.label(mut d,status,1006.0,862.0,14.0,if card.success || status=="NOW" { LIGHT } else { GOLD })
+    if reel {
+        h.label(mut d,"BLOODFALL",1356.0,849.0,15.0,LIGHT)
+        h.label(mut d,"SWORD ARTS",1356.0,878.0,12.0,GOLD)
+        return
+    }
+    let key = if card.demo && card.paused { "A BACK   D STEP" }
+        else if card.demo { "ENTER   TRY" } else { "ENTER   WATCH" }
+    h.label(mut d,key,1338.0,849.0,13.0,BONE)
+    h.label(mut d,if preview { "R RESET   TAB FIGHTERS" } else { "R   RESET     TAB   MOVES" },1338.0,878.0,12.0,GOLD)
+}
+
+fn hud(mut d: Vec<f32>, square: game2d.render3d.Mesh, g: Duel, display: Display) {
+    let paused = display.paused
+    let ready = display.ready
+    let h = Hud { square }
+    if display.roster {
+        h.fighter_select(mut d,g)
+        if display.guide { h.moves(mut d,display.card.selected,g.hero.style) }
+        return
+    }
+    // A fan of tapered brush marks stays outside the central fighting area.
+    if g.freeze > 0 || g.hero.dash > 0 {
+        let energy = std.f64.min(1.0,g.freeze.to_f64()/5.0+sin(g.hero.dash.to_f64()*0.2244))
+        let r = Scatter {}
+        for i in 0..94 {
+            let a = r.pick(0.0,TAU)
+            let x = cos(a)*1100.0
+            let y = sin(a)*710.0
+            let reach = 0.81-r.pick(0.05,0.42)*energy
+            let w = r.pick(1.6,14.0)*energy
+            let ink = if i%5 == 0 { HUD_GOLD } else { 0x160312u32 }
+            h.facet(mut d,800.0+x,450.0+y,800.0+x-w*sin(a),450.0+y+w*cos(a),
+                800.0+x*reach,450.0+y*reach,ink,energy*0.56)
+        }
+    }
+    h.rect(mut d,800.0,50.0,1600.0,100.0,0x0d0911u32,0.78)
+    h.rect(mut d,800.0,863.0,1600.0,74.0,0x0d0911u32,0.86)
+    h.vitality(mut d,-1.0,g.hero,fighter(g.hero.style).name)
+    let name = fighter(g.foe.style).name
+    h.vitality(mut d,1.0,g.foe,name)
+    let threat = g.threat()
+    if display.card.active {
+        h.practice(mut d,display.card,display.reel,g,display.preview)
+    } else if g.end==0 && !threat.is_empty() {
+        let art = g.foe.art
+        let color = if art.powered() { fighter(g.foe.style).tint } else { LIGHT }
+        h.plate(mut d,800.0,41.0,362.0,48.0,16.0,0x651327u32,0.96)
+        h.label(mut d,threat,800.0,41.0,18.0,HUD_PAPER)
+        let hint = if art.powered() { art.label() } else { "DUEL   0${g.round}" }
+        h.label(mut d,hint,800.0,78.0,13.0,color)
+    } else if g.flash>0 && !g.message.is_empty() && g.end==0 {
+        h.plate(mut d,800.0,41.0,348.0,48.0,16.0,INK,0.78)
+        h.label(mut d,g.message,800.0,41.0,19.0,LIGHT)
+    } else { h.label(mut d,"BLOODFALL",800.0,40.0,21.0,BONE) }
+    if !display.card.active && (g.end>0 || threat.is_empty()) {
+        let label = if g.route<FIGHTERS { "SINGLE DUEL" } else { "DUEL   0${g.round}   OF   0${g.matchup().rounds()}" }
+        h.label(mut d,label,800.0,76.0,12.0,GOLD)
+    }
+    for i in 0u64..3u64 {
+        let x = 84.0+39.0*i.to_f64()
+        let c = if g.focus > i { 0xf0201bu32 } else { 0x674747u32 }
+        h.facet(mut d,x-10.0,862.0,x,846.0,x,877.0,c,1.0)
+        h.facet(mut d,x+10.0,862.0,x,846.0,x,877.0,c,1.0)
+    }
+    let actor = fighter(g.hero.style)
+    let special = actor.skill
+    let finish = if g.focus==3 { "L   ${actor.finisher.label()}" } else { "FOCUS   ${g.focus} OF 3" }
+    let cooled = g.hero.recharge==0
+    let label = if cooled { "V   ${special.label()}" } else { "V   RECHARGING" }
+    h.left(mut d,label,205.0,846.0,13.0,if cooled { BONE } else { 0xcaa7a7u32 })
+    h.left(mut d,finish,205.0,879.0,13.0,if g.focus==3 { HUD_GOLD } else { GOLD })
+    let filled = 1.0-g.hero.recharge.to_f64()/special.recharge().to_f64()
+    h.rect(mut d,305.0,861.0,200.0,3.0,0x69414au32,0.9)
+    if filled>0.0 { h.rect(mut d,205.0+100.0*filled,861.0,200.0*filled,3.0,actor.tint,1.0) }
+    if display.card.active { return }
+    let prompt = g.next_input()
+    // Keep the middle of the footer clear during a counter cue. A full
+    // focus finisher still has its own slot beside the diamonds.
+    if g.hero.stun>0 && g.hero.health>0 && threat.is_empty() {
+        let state = if g.hero.frost>0 { "FROZEN" } else if g.hero.down>0 { "KNOCKED DOWN" } else { "STUNNED" }
+        h.label(mut d,state,875.0,862.0,16.0,GOLD)
+    } else if !prompt.is_empty() && (threat.is_empty() || !g.hero.free()) {
+        h.label(mut d,prompt,875.0,862.0,16.0,LIGHT)
+    } else if threat.is_empty() {
+        h.label(mut d,"WASD MOVE   SPACE DASH   J CUT   K DEFLECT   L HEAVY",875.0,862.0,14.0,BONE)
+    }
+    h.plate(mut d,1414.0,862.0,283.0,54.0,8.0,0x542029u32,0.91)
+    h.label(mut d,"B  FIGHTERS     Y  REPLAY",1414.0,850.0,12.0,BONE)
+    h.label(mut d,"TAB  MOVES     N  COMMENT",1414.0,874.0,12.0,LIGHT)
+    if g.cooldown > 0 { h.rect(mut d,800.0,819.0,142.0*g.cooldown.to_f64()/43.0,3.0,RED,0.95) }
+    if g.combo >= 2 && g.end == 0 {
+        h.label(mut d,"${g.combo} HITS",187.0,142.0,15.0,LIGHT)
+    }
+    if display.guide { h.moves(mut d,display.card.selected,g.hero.style) }
+    else if ready || paused || g.end > 30 {
+        let place = if g.route==GAUNTLET { "GAUNTLET" } else if g.route==SHRINE { "THE HOLLOW SHRINE" } else { "SINGLE DUEL" }
+        let title = if ready { place } else if paused { "PAUSED" } else if g.hero.health==0 { "FALLEN" }
+            else if g.finished() && g.route==GAUNTLET { "GAUNTLET CLEARED" }
+            else if g.finished() && g.route==SHRINE { "SHRINE CLEARED" } else { "DUEL WON" }
+        let hint = if ready { "MOVE OR STRIKE TO BEGIN" } else if paused { "P  RESUME     Y  REPLAY     N  COMMENT" }
+            else if g.finished() { "R  REMATCH    B  FIGHTERS    Y  REPLAY    N  COMMENT" } else { "NEXT   ${fighter(g.matchup().rival(g.round+1)).name}" }
+        h.plate(mut d,800.0,717.0,602.0,123.0,27.0,INK,0.91)
+        h.label(mut d,title,800.0,698.0,25.0,BONE)
+        h.label(mut d,hint,800.0,747.0,13.0,GOLD)
+    }
+}

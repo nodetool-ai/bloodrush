@@ -1,0 +1,222 @@
+namespace game2d.bloodfall
+
+// The native surface owns the document UI. Only a frame number and two
+// camera rigs cross back into Blood. The live Duel stays suspended.
+extern service Studio {
+    fn install() = "bf_install"
+    fn request() -> u32 = "bf_request"
+    fn location(kind: u32, label: [u8], mut target: [u8]) -> u64 = "bf_location"
+    fn begin(config: [u8]) -> i32 = "bf_begin"
+    fn next(mut view: StudioFrame) -> i32 = "bf_next"
+    fn paint(hero: [u8], rival: [u8], hp: u64, enemy: u64) -> i32 = "bf_paint"
+    fn finish() = "bf_finish"
+    fn alert(text: [u8]) = "bf_alert"
+}
+
+@derive(std.Json)
+struct StudioOptions {
+    editor: bool = false
+    replay: str = ""
+    take: str = ""
+    frame: u64 = 0
+    camera: str = ""
+    actions: str = ""
+    clean: bool = false
+    square: bool = false
+    comments: bool = false
+    note: str = ""
+}
+
+@derive(std.Json)
+struct StudioConfig {
+    options: StudioOptions
+    frames: u64
+    identity: str
+    moments: Vec<Moment>
+    offline: bool
+    stream: bool
+    muted: bool
+    compose: bool
+}
+
+fn StudioOptions.valid(e: StudioOptions, o: Options) -> bool {
+    if !e.editor {
+        return !e.clean && !e.square && e.frame==0 && e.actions.is_empty() && e.camera.is_empty() &&
+            !e.comments && e.note.is_empty() && (o.record.is_empty() || (!o.roster && o.lesson==NO_LESSON && o.portrait.is_empty()))
+    }
+    if o.direct || o.showcase || o.roster || o.lesson!=NO_LESSON || !o.portrait.is_empty() { return false }
+    if !e.replay.is_empty() && (!e.take.is_empty() || !o.record.is_empty()) { return false }
+    if !e.take.is_empty() && e.take!="wheel" && e.take!="steel" && e.take!="frost" && e.take!="fox" && e.take!="vault" { return false }
+    if !e.actions.is_empty() && (o.capture.is_empty() || o.ticks==0) { return false }
+    if o.headless && (e.comments || !e.note.is_empty() || !e.camera.is_empty() || e.square || e.clean) { return false }
+    if o.capture.is_empty() && (e.square || e.clean) { return false }
+    if !e.note.is_empty() && (e.frame>0 || !e.camera.is_empty() || e.replay.is_empty()) { return false }
+    if e.clean && e.comments { return false }
+    e.frame<=REPLAY_LIMIT
+}
+
+fn location(kind: u32, name: str) -> str needs { Studio } {
+    let path = Vec.filled<u8>(8192,0u8)
+    let n = Studio.location(kind,name,mut path.items.slice_mut(0,8192))
+    if n==0 { return "" }
+    try { std.text.from_utf8(path.slice(0,n))? } catch { _ => { "" } }
+}
+
+fn save_tape(t: Tape, path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if path.is_empty() || !t.valid() { return false }
+    let text = std.json.encode(t)
+    try {
+        if std.sys.Fs.exists(path)? {
+            if std.sys.Fs.read_text(path)?==text { return true }
+            std.sys.Stdio.eprintln("A different file already exists at $path")
+            return false
+        }
+        std.sys.Fs.write_atomic(path,text)?
+    } catch { _ => { std.sys.Stdio.eprintln("Could not save replay at $path"); return false } }
+    std.sys.Stdio.eprintln("Saved replay $path")
+    true
+}
+
+fn load_tape(path: str) -> Option<Tape> needs { std.sys.Fs } {
+    try {
+        let bytes = std.sys.Fs.read_regular_bounded(path,8388608)?
+        .Some(std.json.decode<Tape>(std.bytes.Bytes.into_str(move bytes)?)?)
+    } catch { _ => { .None } }
+}
+
+fn write_wave(mut samples: Vec<f32>, path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let fade = std.num.min(4800u64,samples.len()/2)
+    for i in 0u64..fade {
+        let j = samples.len()-2*(i+1)
+        let gain = (i.to_f64()/fade.to_f64()).to_f32()
+        samples[j] = samples[j]*gain
+        samples[j+1] = samples[j+1]*gain
+    }
+    try {
+        std.sys.Fs.write_atomic(path,game2d.audio.encode_wav(samples,48000u32)?)?
+    } catch { _ => { std.sys.Stdio.eprintln("WAV export failed"); return false } }
+    true
+}
+
+fn draw_review(o: Options, e: StudioOptions, t: Tape, compose: bool, b: game2d.render3d.MeshBank,
+    s: Shapes, world: Vec<f32>) -> i32 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, Studio } {
+    let .Some(p) = Playback.index(t) else {
+        std.sys.Stdio.eprintln("Invalid replay or game state diverged from the recording")
+        return -1
+    }
+    let count = t.frames.len()
+    if e.frame>count { std.sys.Stdio.eprintln("Frame must be between 1 and $count"); return -1 }
+    let offline = o.headless || !o.capture.is_empty()
+    let stream = o.capture=="-"
+    let conf = StudioConfig { options: e.clone(), frames: count, identity: "${p.identity}",
+        moments: p.moments.clone(), offline, stream, muted: o.mute, compose }
+    std.sys.Stdio.eprintln("Bloodfall replay verified frames=$count id=${p.identity} events=${std.json.encode(p.moments)}")
+    if !o.headless && Studio.begin(std.json.encode(conf))!=0 { return -1 }
+    defer { if !o.headless { Studio.finish() } }
+    let sound = Sound.new()
+    let audible = (!offline || !o.wav.is_empty()) && !o.mute
+    if audible { sound.prepare() }
+    let record: Vec<f32> = []
+    let n = 0u64
+    let result = 0
+    let prior = 0u64
+    let start = std.num.max(1u64,e.frame)
+    let view = StudioFrame {}
+    while true {
+        if o.headless {
+            if start+n>count { break }
+            view.frame = start+n
+            view.audio = 1
+        } else {
+            if !offline && game2d.metal.Metal.poll_combat()&1u32!=0u32 { return 1 }
+            let state = Studio.next(mut view)
+            if state!=1 { result = state; break }
+        }
+        if audible && n==0 && offline && view.frame>1 {
+            // Warm the deterministic mixer for an in-point export.
+            for f in 1u64..view.frame {
+                if !p.seek(t,f) { return -1 }
+                let _ = sound.render(p.stage,false)
+            }
+        }
+        if !p.seek(t,view.frame) { std.sys.Stdio.eprintln("Seek failed on frame ${view.frame}"); return -1 }
+        if audible {
+            if n>0 && prior+1!=view.frame && prior!=view.frame { sound.reset() }
+            let pcm = sound.render(p.stage,view.audio==0)
+            if !o.wav.is_empty() { record.append_copy(pcm) }
+            else if !offline { game2d.metal.Metal.audio(pcm) }
+        }
+        if !o.headless && (stream || !offline || !e.actions.is_empty() || n+1>=o.ticks) {
+            let display = Display { paused: false, ready: false, review: view, square: e.square, framed: !e.clean }
+            if Studio.paint(fighter(p.stage.hero.style).name,fighter(p.stage.foe.style).name,
+                p.stage.hero.health,p.stage.foe.health)!=0 { return -1 }
+            if !present(b,s,world,p.stage,"",display) { return -1 }
+        }
+        prior = view.frame
+        n = n+1
+        if offline && ((o.ticks>0 && n>=o.ticks) || (!stream && !o.headless && o.ticks==0)) { break }
+    }
+    if !o.wav.is_empty() && !write_wave(mut record,o.wav) { return -1 }
+    if offline {
+        std.sys.Stdio.eprintln("Replay rendered=$n frame=${p.stage.frame} health=${p.stage.hero.health} foe=${p.stage.foe.health} hits=${p.stage.hits} deflects=${p.stage.parries}")
+    }
+    result
+}
+
+fn review(o: Options, settings: StudioOptions, compose: bool, b: game2d.render3d.MeshBank,
+    s: Shapes, world: Vec<f32>) -> i32 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, Studio } {
+    let e = settings.clone()
+    let draft = compose
+    let first = true
+    while true {
+        let t = Tape.new(Match {})
+        if !e.replay.is_empty() {
+            let .Some(loaded) = load_tape(e.replay) else {
+                std.sys.Stdio.eprintln("Cannot read replay ${e.replay}")
+                return -1
+            }
+            t = move loaded
+        } else {
+            let take = if e.take.is_empty() { "wheel" } else { e.take.clone() }
+            t = sample_tape(take)
+            if first && !o.record.is_empty() { e.replay = o.record.clone() }
+            else if !o.headless && o.capture.is_empty() { e.replay = location(0u32,take) }
+            if !e.replay.is_empty() && !save_tape(t,e.replay) { return -1 }
+        }
+        let result = draw_review(o,e,t,draft,b,s,world)
+        if result!=2 && result!=3 { return result }
+        first = false
+        draft = false
+        e = StudioOptions {editor: true}
+        if result==2 {
+            e.replay = location(2u32,"")
+            if e.replay.is_empty() { return -1 }
+        } else { e.take = location(3u32,"") }
+    }
+    0
+}
+
+struct Recorder {
+    tape: Tape
+    path: str = ""
+    saved: u64 = 0
+    engaged: bool = false
+}
+
+fn Recorder.open(mut r: Recorder, request: u32, in_match: bool, muted: bool, b: game2d.render3d.MeshBank,
+    s: Shapes, world: Vec<f32>) -> i32 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, Studio } {
+    let e = StudioOptions {editor: true, comments: request==2u32}
+    if (r.engaged || in_match) && !r.tape.frames.is_empty() {
+        let count = r.tape.frames.len()
+        if r.saved!=count {
+            let title = fighter(r.tape.style).name
+            let path = location(1u32,title)
+            if !save_tape(r.tape,path) { return -1 }
+            r.saved = count
+            r.path = path.clone()
+        }
+        e.replay = r.path.clone()
+        e.frame = count
+    }
+    review(Options {mute: muted},e,request==2u32,b,s,world)
+}

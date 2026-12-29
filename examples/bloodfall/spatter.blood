@@ -1,0 +1,284 @@
+namespace game2d.bloodfall
+
+const VERMILION: u32 = 0xf00812u32
+const CRIMSON: u32 = 0xba000du32
+const OXBLOOD: u32 = 0x66000bu32
+
+// Resolve after both bodies and the blade have been posed on the impact tick.
+// Take the tangent at the part of the blade that actually crossed the target.
+fn Burst.align(mut e: Burst, attacker: Blade, target: Blade, tick: u64) {
+    if e.art.ranged() {
+        let f = target.form(tick.to_f64()/60.0,0)
+        e.origin = if e.art==.Bell { target.pos.add(v(0.0,0.214,0.0)) }
+            else if e.sparks { f.grip } else { f.chest.point(v(0.0,0.339,-0.202)) }
+        e.landing = target.pos
+        return
+    }
+    if e.art==.Throw {
+        let body = target.form(tick.to_f64()/60.0,0)
+        e.origin = body.chest.point(v(0.0,0.493,0.168))
+        e.landing = v(e.origin.x,0.0,e.origin.z)
+        return
+    }
+    if e.art==.Bind {
+        e.origin = attacker.form(tick.to_f64()/60.0,0).hand(-1.0)
+        return
+    }
+    if e.art.blunt() {
+        e.origin = attacker.feet[1].heel()
+        return
+    }
+    let time = tick.to_f64()/60.0
+    let edge = attacker.form(time,0).edge(tick)
+    let victim = target.form(time,0)
+    if e.sparks {
+        let other = victim.edge(tick)
+        let q = e.origin
+        for _ in 0..12 { q = other.closest(edge.closest(q)) }
+        e.origin = mix3(q,edge.closest(q),0.5)
+        return
+    }
+    let body = attacker.wound(target,victim)
+    let u = edge.along(body)
+    let point = edge.point(u)
+    e.origin = body.add(point.sub(body).normalized().scale(std.f64.min(0.073,std.f64.sqrt(point.sub(body).len_sq()))))
+    // Keep a sweep attached to the original support leg as the body rolls.
+    if e.art==.Sweep { e.rear = target.rear_planted() }
+    let seat = if e.art==.Sweep { target.shin(victim,e.rear) } else { victim.chest.clone() }
+    let wound = e.origin.sub(seat.pos)
+    e.locus = v(wound.dot(seat.x),wound.dot(seat.y),wound.dot(seat.z))
+    let n = attacker.trail.len()
+    if n>=2 {
+        let prev = attacker.trail[n-2]
+        e.sweep = point.sub(prev.point(u)).normalized()
+    } else { e.sweep = v(0.0,if e.rising { 1.0 } else { -1.0 },0.0) }
+}
+
+// Move the droplets a little through hit-stop while keeping the fighter
+// and the sword frozen. Old showers never rewind when another hit lands.
+fn Burst.clock(e: Burst, frame: u64) -> f64 {
+    let elapsed = (frame-e.born).to_f64()
+    e.age.to_f64()*0.62+elapsed*0.38
+}
+
+@derive(Copy)
+struct Emission {
+    time: f64
+    pos: game2d.math3d.Vec3
+}
+
+// Frame time and blood time differ in hit-stop. Look up the point on
+// the moving chest at emission, interpolating between adjacent samples.
+fn Burst.nozzle(e: Burst, seconds: f64) -> game2d.math3d.Vec3 {
+    if e.samples.is_empty() || seconds<=0.0 { return e.origin }
+    let t = std.f64.max(0.0,seconds*60.0-1.23)
+    let prev = e.samples[0]
+    for i in 1u64..e.samples.len() {
+        let q = e.samples[i]
+        if t<=q.time { return mix3(prev.pos,q.pos,(t-prev.time)/(q.time-prev.time)) }
+        prev = q
+    }
+    prev.pos
+}
+
+fn ballistics(p: game2d.math3d.Vec3, velocity: game2d.math3d.Vec3, t: f64) -> game2d.math3d.Vec3 {
+    p.add(velocity.scale(t)).sub(v(0.0,10.8*t*t,0.0))
+}
+
+fn touchdown(y: f64, vy: f64) -> f64 {
+    (vy+std.f64.sqrt(vy*vy+43.2*std.f64.max(0.0,y)))/21.6
+}
+
+// Blood caught on the blade leaves along the local velocity of the steel.
+// Keep the edge pairs, so a replay still has the exact exit arc after the
+// trail has expired. Frozen poses do not generate duplicate sprays.
+struct CastOff {
+    time: f64
+    before: Edge
+    after: Edge
+    start: f64
+}
+
+fn Burst.follow_edge(mut b: Burst, attacker: Blade, tick: u64, frame: u64) {
+    let n = attacker.trail.len()
+    if n<2 || attacker.trail[n-1].tick!=tick || attacker.trail[n-2].tick+1!=tick { return }
+    let before = attacker.trail[n-2]
+    let after = attacker.trail[n-1]
+    if before.tip.sub(after.tip).len_sq()<0.003 { return }
+    let u = if b.exit.is_empty() { after.along(b.origin) } else { b.exit[0].start }
+    b.exit.push(CastOff { before: before.clone(), after: after.clone(), start: u, time: b.clock(frame) })
+}
+
+fn Painter.cast_off(mut p: Painter, b: Burst, ticks: f64, size: f64) {
+    if ticks>117.0 { return }
+    let r = Scatter { state: b.seed+31893u32 }
+    let count = if b.fatal { 37u64 } else if b.power { 26u64 } else { 21u64 }
+    if p.review { count = count*2 }
+    let side = v(-b.dir.z,0.0,b.dir.x)
+    for j in 0u64..b.exit.len() {
+        let pair = b.exit[j]
+        let drainage = j.to_f64()/6.0
+        let first = std.f64.clamp(pair.start-0.17+0.524*drainage,0.16,0.921)
+        for i in 0u64..count {
+            let t = (ticks-pair.time+r.pick(0.055,0.904))/60.0
+            let u = r.pick(first,1.0)
+            let now = pair.after.point(u)
+            let prior = pair.before.point(u)
+            let from = mix3(prior,now,if j==0 { 1.0 } else { r.pick(0.0,1.0) })
+            let along = pair.after.tip.sub(pair.after.guard)
+            let sling = now.sub(prior).scale(r.pick(5.43,11.31)).add(along.scale(r.pick(0.5,2.7)))
+            let vel = sling.add(side.scale(r.pick(-1.68,1.68))).add(v(0.0,r.pick(-1.36,1.42),0.0))
+            let width = r.pick(0.013,0.047)*size*(if p.review { 1.43 } else { 1.0 })*(1.0-0.56*drainage)
+            let color = if i%4==0 { VERMILION } else if i%4==1 { OXBLOOD } else { CRIMSON }
+            let land = touchdown(from.y,vel.y)
+            if t<land {
+                let at = ballistics(from,vel,t)
+                let tail = ballistics(from,vel,std.f64.max(0.0,t-0.008-width*0.531))
+                if at.sub(tail).len_sq()<0.000001 { continue }
+                p.layer = 3.0
+                p.material = 0u32
+                p.link(p.s.drop,at,tail,width,width*0.76,color)
+                if i%3==0 { p.draw(p.s.stud,at,uniform(width*0.96),color) }
+            } else if width>0.026 && i%4==0 {
+                let wet = ballistics(from,vel,land)
+                let volume = width*(1.0+2.6*ease(25.0*(t-land)))*ease((117.0-ticks)/29.0)
+                p.material = 5u32
+                p.layer = 0.0
+                p.turn(p.s.spot,v(wet.x,0.014,wet.z),v(1.81*volume,0.003,0.73*volume),color,std.f64.atan2(-vel.z,vel.x),0.0,0.0)
+            }
+        }
+    }
+    p.layer = 0.0
+    p.material = 0u32
+}
+
+// Thin jets are emitted over several ticks, so the root stays near the
+// impact while the front curls away and breaks into droplets.
+fn Painter.jets(mut p: Painter, b: Burst, age: f64, size: f64) {
+    if age>=0.58 { return }
+    let r = Scatter { state: b.seed+3187u32 }
+    let cross = v(-b.dir.z,0.0,b.dir.x)
+    let count = if b.fatal { 24u64 } else if b.power { 18u64 } else { 14u64 }
+    if p.review { count = count*2 }
+    let tails = p.review && b.art==.Tails
+    let duration = if p.review { 0.47 } else { 0.41 }
+    for j in 0u64..count {
+        let delay = if j<7 { 0.0 } else { r.pick(0.019,0.14) }
+        let t = age-delay*(if tails { 0.55 } else { 1.0 })
+        let lift = r.pick(-2.31,6.51)
+        let jet = b.dir.scale(r.pick(2.07,8.48)*size).add(b.sweep.scale(r.pick(0.22,5.08)))
+            .add(cross.scale(r.pick(-2.4,2.4))).add(v(0.0,lift,0.0))
+        let burst = if j%4==0 { jet.sub(b.dir.scale(6.6)) } else { jet }
+        let length = r.pick(0.075,0.178)*(if p.review { 1.31 } else { 1.0 })
+        let diameter = r.pick(0.033,0.119)*size*(if tails { 1.84 } else if p.review { 1.49 } else { 1.0 })
+        let arc = r.pick(-0.174,0.174)
+        let color = if j%3==0 { VERMILION } else if j%3==1 { OXBLOOD } else { CRIMSON }
+        if t<=0.0 || t>=duration { continue }
+        let old = std.f64.max(0.0,t-length)
+        let q = ballistics(b.nozzle(age-old),burst,old)
+        let fade = ease(1.0-t/duration)
+        for k in 1..13 {
+            let f = k.to_f64()/12.0
+            let u = old+(t-old)*f
+            let tip = ballistics(b.nozzle(age-u),burst,u).add(cross.scale(arc*sin(3.14159*f)*std.f64.min(1.0,t*6.0)))
+            let width = diameter*fade*(0.095+0.905*(1.0-f))*(0.77+0.23*sin(12.0*f+t*81.0))
+            // Hold the ribbon together until it is thin enough to bead.
+            if tip.y>0.008 && q.y>0.0 && width>0.002 && (k%4!=3 || t<0.33) {
+                let stretch = tip.sub(q).scale(0.16)
+                p.link(p.s.vein,tip.add(stretch),q.sub(stretch),width,width*0.77,color)
+            }
+            q = tip
+        }
+        if q.y>0.0 { p.draw(p.s.stud,q,uniform(diameter*0.47*fade),color) }
+    }
+}
+
+fn Painter.spatter(mut p: Painter, b: Burst, age: f64, size: f64) {
+    let r = Scatter { state: b.seed }
+    let fan = v(-b.dir.z,0.0,b.dir.x)
+    let count = if b.fatal { 714u64 } else if b.power { 488u64 } else { 347u64 }
+    // Both Nine Tails contacts spend several ticks in hit-stop. Let the
+    // sheet break up early enough for the camera to move between drops.
+    let tails = p.review && b.art==.Tails
+    if tails { count = count*3 } else if p.review { count = count*2 }
+    let wet = ease(age/1.46)
+    for i in 0u64..count {
+        // The largest drops hit hardest. Fine mist follows the cutting plane.
+        let broad = i%4==0
+        let delay = if i%7==0 { 0.0 } else { r.pick(0.0,if tails { 0.086 } else { 0.153 }) }
+        let t = age-delay
+        let spread = r.pick(-1.0,1.0)
+        let jet = b.dir.scale(r.pick(-2.8,6.77)).add(fan.scale(spread*(if broad { 4.1 } else { 1.81 })))
+        let velocity = jet.add(b.sweep.scale(r.pick(-1.3,4.52))).add(v(0.0,r.pick(-2.3,7.89),0.0)).scale(size)
+        let radius = r.pick(0.007,if broad { 0.061 } else { 0.034 })*size*(if tails { 1.57 } else if p.review { 1.32 } else { 1.0 })
+        let color = if i%5==0 { OXBLOOD } else if i%3==0 { VERMILION } else { CRIMSON }
+        let start = b.nozzle(delay).add(b.sweep.scale(r.pick(-0.16,0.105))).add(fan.scale(r.pick(-0.123,0.161)))
+        if t<0.0 { continue }
+        let impact = touchdown(start.y,velocity.y)
+        if t<impact {
+            let pos = ballistics(start,velocity,t)
+            let trail = ballistics(start,velocity,std.f64.max(0.0,t-0.0043-radius*0.252))
+            let w = radius*(1.0-0.36*wet)
+            p.layer = 3.0
+            p.material = 0u32
+            if pos.sub(trail).len_sq()>0.00001 { p.link(p.s.drop,pos,trail,w,w,color) }
+            if broad || i%3==0 { p.draw(p.s.stud,pos,uniform(w*0.824),color) }
+        } else if broad || i%3==0 {
+            let at = ballistics(start,velocity,impact)
+            let ground = v(at.x,0.006,at.z)
+            let after = t-impact
+            let scale = 1.0+(if p.review { 3.46 } else { 2.65 })*ease(after*22.0)
+            let yaw = std.f64.atan2(-velocity.z,velocity.x)
+            p.layer = 0.0
+            p.material = 5u32
+            p.turn(p.s.spot,ground,v(radius*scale*(1.51+spread*0.36),0.004,radius*scale*0.81),color,yaw,0.0,0.0)
+            if broad && after<0.16 && radius>0.035 {
+                let bounce = velocity.scale(0.16).add(fan.scale(spread))
+                bounce.y = 1.61+spread*0.43
+                let pos = ballistics(ground,bounce,after)
+                if pos.y>0.0 {
+                    p.material = 0u32
+                    p.layer = 3.0
+                    p.draw(p.s.gem,pos,uniform(radius*0.61),color)
+                }
+            }
+        }
+    }
+    p.layer = 0.0
+    p.material = 0u32
+}
+
+// Low-poly, asymmetric floor prints. No closed bottom or sphere tessellation
+// for the thousands of splashes that may be visible late in a fight.
+fn puddle_mesh(mut b: game2d.render3d.MeshBank) -> game2d.render3d.Mesh {
+    let first = b.start()
+    let prev = v(0.526,0.0,0.0)
+    for i in 1..14 {
+        let a = TAU*i.to_f64()/13.0
+        let r = 0.472+0.054*cos(3.0*a)+0.061*sin(5.0*a)
+        let next = v(r*cos(a),0.0,r*sin(a))
+        b.triangle(v(0.0,0.48,0.0),next,prev)
+        prev = next
+    }
+    b.finish(first)
+}
+
+fn Painter.pool(mut p: Painter, b: Burst, age: f64, size: f64) {
+    let base = b.puddle()
+    let age_ground = if b.slam { (b.age.to_f64()-SLAM_CRASH.to_f64())/60.0 } else { age-0.117 }
+    if age_ground<=0.0 { return }
+    let flood = if p.review { 1.42*size*ease(age_ground/0.39) } else { size*ease(age_ground/0.514) }
+    let fan = v(-b.dir.z,0.0,b.dir.x)
+    let r = Scatter { state: b.seed+710u32 }
+    p.material = 5u32
+    for i in 0..28 {
+        let x = r.pick(-0.765,0.805)
+        let z = r.pick(-0.48,0.463)
+        let q = base.add(b.dir.scale(x*flood)).add(fan.scale(z*flood))
+        let w = r.pick(0.248,1.052)*flood
+        let h = r.pick(0.192,0.851)*flood
+        let color = if i%4==0 { OXBLOOD } else { 0x910008u32 }
+        p.turn(p.s.spot,v(q.x,0.007+0.00021*i.to_f64(),q.z),v(w,0.005,h),color,r.pick(0.0,TAU),0.0,0.0)
+    }
+    p.material = 0u32
+}

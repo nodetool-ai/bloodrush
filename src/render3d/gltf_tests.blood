@@ -1,0 +1,96 @@
+namespace game2d.render3d
+
+test "two link IK preserves segment lengths and handles a parallel pole" {
+    let a = point(0.0,2.0,0.0)
+    let b = point(0.0,1.0,0.0)
+    for pole in [a, point(0.0,0.0,-1.0)] {
+        let joint = bend_joint(a,b,pole,1.0)
+        assert std.f64.abs(joint.sub(a).len_sq()-1.0) < 1e-10
+        assert std.f64.abs(joint.sub(b).len_sq()-1.0) < 1e-10
+    }
+    assert bend_joint(a,b,a,0.1) == point(0.0,1.5,0.0)
+}
+
+priv fn fixture() -> str {
+    let text = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":184,\"uri\":\"sample.bin\"}],"
+    text.push("\"nodes\":[{\"children\":[1]},{},{\"mesh\":0,\"skin\":0}],\"skins\":[{\"joints\":[0,1]}],")
+    text.push("\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3}}]}],")
+    text.push("\"bufferViews\":[")
+    text.push("{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},")
+    text.push("{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24},")
+    text.push("{\"buffer\":0,\"byteOffset\":60,\"byteLength\":12},")
+    text.push("{\"buffer\":0,\"byteOffset\":72,\"byteLength\":48},")
+    text.push("{\"buffer\":0,\"byteOffset\":120,\"byteLength\":8},")
+    text.push("{\"buffer\":0,\"byteOffset\":128,\"byteLength\":24},")
+    text.push("{\"buffer\":0,\"byteOffset\":152,\"byteLength\":32}],\"accessors\":[")
+    text.push("{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]},")
+    text.push("{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},")
+    text.push("{\"bufferView\":2,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},")
+    text.push("{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},")
+    text.push("{\"bufferView\":4,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[1]},")
+    text.push("{\"bufferView\":5,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},")
+    text.push("{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"}],")
+    text.push("\"animations\":[{\"samplers\":[{\"input\":4,\"output\":5},{\"input\":4,\"output\":6}],\"channels\":[")
+    text.push("{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},")
+    text.push("{\"sampler\":1,\"target\":{\"node\":1,\"path\":\"rotation\"}}]},")
+    text.push("{\"samplers\":[{\"input\":4,\"output\":5}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}]}")
+    text
+}
+
+priv fn sample_data() -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let positions: Vec<f32> = [0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0]
+    let uv: Vec<f32> = [0.0,0.0, 1.0,0.25, 0.5,1.0]
+    for f in positions { bytes.push_u32_le(f.to_bits()) }
+    for f in uv { bytes.push_u32_le(f.to_bits()) }
+    for _ in 0..3 {
+        bytes.push(0u8)
+        bytes.push(1u8)
+        bytes.push(0u8)
+        bytes.push(0u8)
+    }
+    let stream: Vec<f32> = [
+        1.0,0.0,0.0,0.0, 0.5,0.5,0.0,0.0, 0.0,1.0,0.0,0.0
+        0.0,1.0
+        0.0,0.0,0.0, 2.0,0.0,0.0
+        0.0,0.0,0.0,1.0, 0.0,0.0,1.0,0.0
+    ]
+    for f in stream { bytes.push_u32_le(f.to_bits()) }
+    bytes
+}
+
+test "glTF linear translation quaternion slerp skin weights and vertex UVs" {
+    let model = Gltf.load(fixture(),sample_data())?
+    assert model.duration() == 1.0 && model.clip_count() == 2
+    let a = Playback { clip: 1 }
+    let b = Playback { seconds: 1.0 }
+    assert model.root_delta(0,a,b) == .Some(point(2.0,0.0,0.0))
+    let stream = model.skin_source()
+    let rows = model.skin_palette(a,b,0.5)
+    assert stream.len() == 39 && rows.len() == 24
+    assert stream[16] == 1.0f32 && stream[17] == 0.25f32
+    assert stream[22] == 0.5f32 && stream[23] == 0.5f32
+    assert rows[3] == 1.0f32 && rows[15] == 1.0f32
+    assert std.f32.abs(rows[12]) < 1e-6f32 && rows[16] == 1.0f32
+    let blend = MeshBank {}
+    let _ = model.mix(mut blend,a,b,0.5)
+    assert blend.vertices[8] == 1.5f32 && blend.vertices[9] == 0.5f32
+    let bank = MeshBank {}
+    let mesh = model.sample(mut bank,0.5)
+    assert mesh.count == 3 && mesh.first == 0
+    // At halfway the child rotates 90 degrees about +Z. Vertex 1 splits
+    // its weight equally between the parent translation and that rotation.
+    assert bank.vertices[0] == 1.0f32 && bank.vertices[1] == 0.0f32
+    assert bank.vertices[8] == 1.5f32 && bank.vertices[9] == 0.5f32
+    assert bank.vertices[11] == 1.0f32 && bank.vertices[15] == 0.25f32
+    assert std.f32.abs(bank.vertices[16]) < 1e-6f32 && std.f32.abs(bank.vertices[17]) < 1e-6f32
+}
+
+test "glTF rejects truncated buffers and invalid skin palette indices" {
+    let data = sample_data()
+    let truncated = try { let _ = Gltf.load(fixture(),data.slice(0,183))?; false } catch { e => !e.message.is_empty() }
+    assert truncated
+    data[60] = 2u8
+    let bad = try { let _ = Gltf.load(fixture(),data)?; false } catch { e => e.message == "Invalid influence" }
+    assert bad
+}

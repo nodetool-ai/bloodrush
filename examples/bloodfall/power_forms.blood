@@ -1,0 +1,151 @@
+namespace game2d.bloodfall
+
+// The second half of a crossing pair starts on the shoulder where the
+// preceding cut ended. Whiteout traces an X, then drives a level third cut.
+priv fn Blade.crossing_pair(b: Blade) -> Cut {
+    let left = b.beat==1
+    let frost = b.art==.Whiteout
+    let sign = if left { -1.0 } else { 1.0 }
+    let slope = if frost { 0.893 } else if left { -0.487 } else { 0.44 }
+    let depth = if frost { 0.098 } else { 0.153 }
+    Cut {
+        coil: Key { shift: v(-0.094*sign,-depth,0.062), pelvis: -0.41*sign,
+            torso: v(-0.81*sign,0.213,-0.23*sign), hands: v(0.407*sign,0.234*slope,-0.319),
+            steel: v(1.751*sign,slope,1.176*sign) }
+        contact: Key { shift: v(0.047*sign,-depth,-0.146), pelvis: 0.264*sign,
+            torso: v(0.424*sign,0.307,0.113*sign), hands: v(0.016*sign,-0.075,-0.658),
+            steel: v(0.017*sign,0.043,1.106*sign) }
+        finish: Key { shift: v(0.097*sign,-depth-0.084,-0.13), pelvis: 0.606*sign,
+            torso: v(0.974*sign,0.435,0.251*sign), hands: v(-0.376*sign,-0.103-0.216*slope,-0.379),
+            steel: v(-1.689*sign,-0.594*slope,1.374*sign) }
+    }
+}
+
+fn Blade.power_keys(b: Blade) -> Cut {
+    if b.art==.Lotus || (b.art==.Whiteout && b.beat<2) { return b.crossing_pair() }
+    if b.art==.Ward {
+        // Keep the guard above the eyes until the shoulders have
+        // braced against the first impact. Step through the recoil.
+        return Cut {
+            coil: Key { shift: v(-0.117,-0.203,0.132), pelvis: 0.438,
+                torso: v(0.602,0.151,0.156), hands: v(-0.141,0.198,-0.355),
+                steel: v(-1.357,1.842,-0.792) }
+            contact: Key { shift: v(0.073,-0.117,-0.166), pelvis: -0.134,
+                torso: v(-0.339,0.281,-0.137), hands: v(0.046,0.058,-0.636),
+                steel: v(0.033,0.017,-0.616) }
+            finish: Key { shift: v(0.093,-0.229,-0.143), pelvis: -0.483,
+                torso: v(-0.742,0.567,-0.217), hands: v(0.404,-0.373,-0.386),
+                steel: v(1.291,-0.456,-0.517) }
+        }
+    }
+    if b.art==.Bell {
+        // Drive the point into the courtyard. The elbows absorb the stop.
+        return Cut {
+            coil: Key { shift: v(0.014,-0.04,0.112), pelvis: -0.129,
+                torso: v(-0.284,-0.186,0.109), hands: v(0.461,0.454,-0.321),
+                steel: v(0.993,-0.753,0.187) }
+            contact: Key { shift: v(-0.077,-0.196,-0.076), pelvis: 0.215,
+                torso: v(0.345,0.327,-0.072), hands: v(0.121,0.043,-0.587),
+                steel: v(0.162,-1.194,-0.237) }
+            finish: Key { shift: v(-0.062,-0.323,-0.112), pelvis: 0.387,
+                torso: v(0.498,0.564,-0.111), hands: v(0.085,0.017,-0.431),
+                steel: v(0.109,-0.922,-0.173) }
+        }
+    }
+    if b.art==.Sundown || b.art==.Storm || (b.art==.Burial && b.beat>0) {
+        let fly = b.art==.Burial
+        let hammer = b.art==.Storm
+        let slope = if fly { 0.369 } else if hammer { 0.62 } else { 0.17 }
+        return Cut {
+            coil: Key { shift: v(0.063,if hammer { 0.009 } else { -0.091 },0.143), pelvis: -0.212,
+                torso: v(-0.32-slope,-0.19,-0.082), hands: v(0.256+0.211*slope,0.426,-0.351),
+                steel: v(-0.24-slope,if fly { 2.094 } else { 2.709 },-0.147) }
+            contact: Key { shift: v(0.058,-0.141,-0.179), pelvis: 0.284,
+                torso: v(0.391+slope*0.49,if fly { 0.593 } else { 0.424 },0.114),
+                hands: v(-0.048,if fly { -0.127 } else { 0.056 },-0.636), steel: v(-0.027,0.012,0.141) }
+            finish: Key { shift: v(-0.039,-0.313,-0.169), pelvis: 0.271+slope,
+                torso: v(0.763,if hammer { 0.836 } else { 0.711 },0.173),
+                hands: v(-0.247,-0.346,-0.438), steel: v(-0.23-1.534*slope,-0.56,0.29+slope) }
+        }
+    }
+    if b.art==.Wing {
+        // The left arm opens like a wing while the trailing knee folds.
+        return Cut {
+            coil: Key { shift: v(0.039,-0.103,0.068), pelvis: -0.498,
+                torso: v(-0.691,0.287,-0.407), hands: v(0.582,0.279,-0.187),
+                steel: v(1.627,0.724,1.061), loosen: 1.0, reach: v(-0.273,0.039,-0.471) }
+            contact: Key { shift: v(0.053,-0.192,-0.116), pelvis: 0.415,
+                torso: v(0.656,0.569,0.322), hands: v(0.123,-0.348,-0.59),
+                steel: v(-0.04,-0.298,1.134), loosen: 1.0, reach: v(-0.46,0.298,0.279) }
+            finish: Key { shift: v(0.044,-0.217,-0.063), pelvis: 0.716,
+                torso: v(1.118,0.753,0.392), hands: v(-0.214,-0.322,-0.318),
+                steel: v(-1.371,-0.869,1.06), loosen: 1.0, reach: v(-0.412,0.413,0.174) }
+        }
+    }
+    if b.art==.Burial || b.art==.Eruption {
+        let flame = b.art==.Eruption
+        let a = if flame { 1.0 } else { -1.0 }
+        return Cut {
+            coil: Key { shift: v(-0.093*a,-0.351,0.118), pelvis: -0.41*a,
+                torso: v(-0.833*a,0.68,-0.193*a), hands: v(0.387*a,-0.352,-0.34),
+                steel: v(1.689*a,-0.456,2.658*a) }
+            contact: Key { shift: v(0.064*a,-0.201,-0.184), pelvis: 0.33*a,
+                torso: v(0.294*a,0.472,0.172*a), hands: v(0.047*a,-0.257,-0.653),
+                steel: v(0.019*a,0.002,2.544*a) }
+            finish: Key { shift: v(0.088*a,0.022,-0.11), pelvis: 0.491*a,
+                torso: v(0.694*a,-0.224,0.362*a), hands: v(-0.199*a,0.324,-0.405),
+                steel: v(-0.73*a,if flame { 2.118 } else { 1.727 },2.731*a) }
+        }
+    }
+    if b.art==.Hook || b.art==.IceFang {
+        let pull = b.art==.Hook
+        let c = Cut {
+            coil: Key { shift: v(-0.134,-0.22,0.118), pelvis: -0.241,
+                torso: v(-0.768,0.271,-0.167), hands: v(0.481,0.159,-0.238),
+                steel: v(if pull { 1.216 } else { -0.134 },0.103,1.443),
+                loosen: 1.0, reach: v(-0.061,-0.038,-0.572) }
+            contact: Key { shift: v(0.071,-0.176,-0.232), pelvis: 0.483,
+                torso: v(0.851,0.438,0.095), hands: v(0.142,0.047,-0.741),
+                steel: v(-0.089,0.0,1.673), loosen: 1.0, reach: v(-0.537,-0.101,0.291) }
+            finish: Key { shift: v(0.086,-0.207,-0.209), pelvis: 0.546,
+                torso: v(0.939,0.478,0.107), hands: v(0.133,0.03,-0.726),
+                steel: v(-0.069,0.091,1.612), loosen: 1.0, reach: v(-0.491,-0.148,0.364) }
+        }
+        if pull {
+            c.finish = Key { shift: v(-0.084,-0.171,0.083), pelvis: 0.241,
+                torso: v(-0.231,-0.068,-0.143), hands: v(0.416,-0.122,-0.213),
+                steel: v(0.871,0.73,1.771), loosen: 1.0, reach: v(-0.265,-0.084,-0.376) }
+        }
+        return c
+    }
+    if b.art==.Siphon {
+        return Cut {
+            coil: Key { shift: v(-0.118,-0.308,0.062), pelvis: -0.263,
+                torso: v(-0.761,0.572,-0.32), hands: v(0.528,-0.16,-0.002),
+                steel: v(2.162,-0.28,1.836), loosen: 1.0, reach: v(-0.074,0.107,-0.504) }
+            contact: Key { shift: v(0.092,-0.239,-0.167), pelvis: 0.371,
+                torso: v(0.583,0.381,0.192), hands: v(0.152,-0.211,-0.616),
+                steel: v(-0.043,0.148,1.817), loosen: 1.0, reach: v(-0.24,0.025,-0.473) }
+            finish: Key { shift: v(0.101,-0.133,0.171), pelvis: 0.787,
+                torso: v(0.982,-0.194,0.248), hands: v(-0.186,0.128,-0.43),
+                steel: v(-1.514,1.106,1.846), loosen: 1.0, reach: v(-0.153,-0.062,-0.293) }
+        }
+    }
+    // A passing cut trails behind the hips. The returning stroke sweeps
+    // outwards on a higher line. Cinders releases the wave from a wide base.
+    let pass = b.art==.Veil || (b.art==.Tails && b.beat==0)
+    let fire = b.art==.FireWave
+    let low = if pass { 0.159 } else { 0.0 }
+    let slash = if fire { 1.0 } else { -1.0 }
+    Cut {
+        coil: Key { shift: v(-0.073*slash,-0.179-low,0.121), pelvis: -0.494*slash,
+            torso: v(-0.851*slash,0.384+low,-0.318*slash), hands: v(0.396*slash,0.027-low,-0.358),
+            steel: v(2.196*slash,0.176-low,1.53*slash) }
+        contact: Key { shift: v(-0.047*slash,-0.121-low,-0.188), pelvis: 0.261*slash,
+            torso: v(0.28*slash,0.411+low,0.072*slash), hands: v(0.021*slash,-0.046-low,-0.671),
+            steel: v(0.024*slash,0.01+low,1.517*slash) }
+        finish: Key { shift: v(0.099*slash,-0.171-low,-0.158), pelvis: 0.599*slash,
+            torso: v(0.813*slash,0.449+low,0.205*slash), hands: v(-0.442*slash,-0.096-low,-0.384),
+            steel: v(-2.379*slash,if pass { -0.22 } else { 0.391 },1.653*slash) }
+    }
+}

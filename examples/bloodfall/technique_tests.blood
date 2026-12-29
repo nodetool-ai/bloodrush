@@ -1,0 +1,458 @@
+namespace game2d.bloodfall
+
+// Suppress the AI while checking specific input timings. The same step,
+// collision, animation and camera paths run here and in the campaign.
+priv fn practice(distance: f64, style: u64) -> Duel {
+    let g = Duel.new()
+    g.wait = 500
+    g.round = style
+    g.foe.style = style
+    g.foe.maximum = 200
+    g.foe.health = 200
+    g.hero.pos = v(-0.5*distance,0.0,0.0)
+    g.foe.pos = v(0.5*distance,0.0,0.0)
+    g.hero.face(g.foe.pos)
+    g.foe.face(g.hero.pos)
+    for _ in 0..4 { g.step(Command {}) }
+    g
+}
+
+test "new attack keys are separate from direction, dash, guard and menu" {
+    assert controls(8388608u32).thrust
+    assert controls(16777216u32).slip
+    assert controls(33554432u32).sweep
+    assert controls(67108864u32).jump
+    assert controls(134217728u32).kick
+    assert controls(268435456u32).grab
+    assert !controls(2097152u32).action()
+    let arrow = controls(8u32 | 67108864u32 | 134217728u32)
+    assert arrow.x==1.0 && arrow.jump && arrow.kick
+    let g = practice(3.2,1)
+    g.step(arrow)
+    assert g.hero.hop>0 && g.hero.art==.FlyingKick
+}
+
+test "a chord cannot smuggle a new attack into a dash or a confirmed link" {
+    let g = practice(4.2,1)
+    g.step(Command { roll: true, x: 1.0 })
+    for _ in 0..4 { g.step(Command {}) }
+    assert g.can_act(Command { cut: true })
+    assert !g.can_act(Command { cut: true, grab: true })
+    assert !g.can_act(Command { cut: true, jump: true })
+    g.step(Command { cut: true, guard: true })
+    assert g.hero.dash>0 && g.hero.guard==0 && g.hero.windup==0
+    g = practice(2.4,1)
+    g.step(Command { thrust: true })
+    for _ in 0..30 {
+        if g.hero.in_window() { break }
+        g.step(Command {})
+    }
+    assert g.can_act(Command { cut: true })
+    for chord in [Command { cut: true, heavy: true },Command { cut: true, guard: true },Command { cut: true, kick: true }] {
+        assert !g.can_act(chord)
+        g.step(chord)
+    }
+    assert g.hero.art==.Thrust && g.hero.guard==0
+}
+
+test "the input buffer survives contact, expires on a miss and preserves a jump direction" {
+    let q = InputBuffer {}
+    let g = practice(5.1,2)
+    g.step(Command { thrust: true })
+    for _ in 0..14 { g.step(Command {}) }
+    assert g.hero.link==0 && g.foe.health==200
+    for i in 0..32 {
+        let c = q.read(g,Command { cut: i==0 })
+        g.step(c)
+        assert !c.action()
+    }
+    assert g.hero.free() && q.ticks==0
+    g.freeze = 4
+    for i in 0..4 {
+        let c = q.read(g,if i==0 { Command { jump: true, z: 1.0 } } else { Command { heavy: i==1 } })
+        assert !c.action() && q.ticks==8
+        g.step(c)
+    }
+    let air = q.read(g,Command {})
+    g.step(air)
+    assert g.hero.art==.Dive && g.hero.drift_step.z>0.08 && q.ticks==0
+}
+
+test "H J J L follows four distinct cutting planes and saves full focus" {
+    let g = practice(3.49,2)
+    let q = InputBuffer {}
+    g.focus = 3
+    g.step(Command { thrust: true })
+    let last: u64 = 0
+    for _ in 0..135 {
+        let raw = Command {}
+        if g.freeze>0 && g.bursts.len()>last {
+            last = g.bursts.len()
+            let e = g.bursts[last-1]
+            assert e.born==g.frame && !e.sparks && !e.art.blunt() && !e.samples.is_empty()
+            let edge = g.hero.form(g.tick.to_f64()/60.0,0).edge(g.tick)
+            assert edge.closest(e.origin).sub(e.origin).len_sq()<1e-5
+            if last==1 {
+                assert g.hero.art==.Thrust && g.foe.health==185 && edge.along(e.origin)>0.51
+            } else if last==2 {
+                assert g.hero.art==.Cross && g.foe.health==174
+            } else if last==3 {
+                assert g.hero.art==.Draw && g.foe.health==163
+            } else {
+                assert g.hero.art==.Moon && g.foe.health==139 && g.foe.down==DOWN_TIME && e.rising
+                break
+            }
+            raw = Command { cut: last<3, heavy: last==3 }
+        }
+        let c = q.read(g,raw)
+        g.step(c)
+    }
+    assert last==4 && g.focus==3 && g.combo==4 && g.hero.cuts==4 && g.foe.wounds==4
+}
+
+test "a reap beats a high guard, follows the shin and ends in a planted get-up" {
+    for style in 1u64..4u64 {
+        let g = practice(2.07,style)
+        g.step(Command { sweep: true })
+        for _ in 0..14 { g.step(Command {}) }
+        g.foe.guard = 8
+        g.step(Command {})
+        assert g.parries==0 && g.foe.health==181 && g.foe.down==DOWN_TIME
+        assert g.bursts.len()==1 && g.bursts[0].art==.Sweep
+        let lifted = false
+        let bounced = false
+        let locks: u64 = 0
+        for _ in 0..84 {
+            let age = DOWN_TIME-g.foe.down
+            let f = g.foe.form(g.tick.to_f64()/60.0,0)
+            let sole = g.foe.feet[1]
+            let e = g.bursts[0]
+            if e.samples.len()<32 {
+                assert !e.rear
+                let p = g.foe.shin(f,false).point(e.locus)
+                assert p.sub(e.samples[e.samples.len()-1].pos).len_sq()<1e-10
+            }
+            if sole.ankle.y>f.pelvis.pos.y+0.35 { lifted = true }
+            if age==FALL_HIT+3 && f.pelvis.pos.y>0.34 { bounced = true }
+            if age>=31 && age<=37 {
+                assert f.hand(-1.0).sub(g.foe.motion.support).len_sq()<1e-9
+                assert f.hand(-1.0).y<0.097
+                locks = locks+1
+            }
+            if age==DOWN_TIME { break }
+            assert !g.foe.free()
+            g.step(Command {})
+        }
+        assert lifted && bounced && locks==7 && g.foe.free()
+        assert g.foe.feet[0].planted && g.foe.feet[1].planted
+    }
+}
+
+test "a planted heel drives into armor, then the recovery links to H" {
+    let g = practice(2.07,3)
+    let q = InputBuffer {}
+    g.step(Command { kick: true })
+    let support = uniform(0.0)
+    let checked = false
+    for _ in 0..56 {
+        let c = Command {}
+        if g.hero.art==.Kick && g.hero.swing>=10 {
+            let foot = g.hero.feet[0]
+            assert foot.planted && !g.hero.feet[1].planted
+            if g.hero.swing==15 { support = foot.ankle }
+            assert foot.ankle.sub(support).len_sq()<1e-10
+        }
+        if g.hero.swing==13 && g.hero.art==.Kick { g.foe.guard = 6 }
+        if g.freeze>0 && !checked {
+            let body = g.foe.form(g.tick.to_f64()/60.0,0)
+            let e = g.bursts[0]
+            assert e.art.blunt() && e.art!=.Bind && e.samples.is_empty() && e.exit.is_empty()
+            assert e.origin.sub(body.armor(false)).len_sq()<1e-7
+            assert g.foe.wounds==0 && g.hero.cuts==0 && g.hero.trail.is_empty()
+            assert g.foe.health==191 && g.parries==0 && g.cue=="kick"
+            checked = true
+            c.thrust = true
+        }
+        let queued = q.read(g,c)
+        g.step(queued)
+    }
+    assert checked && g.hero.art==.Thrust && g.hero.cuts==1 && g.foe.health==176
+}
+
+test "a directional leap tucks and lands, with one optional aerial action" {
+    for move_id in 0..4 {
+        let g = practice(3.64,1)
+        let jumped = false
+        let peak = false
+        let landed = false
+        for i in 0..78 {
+            let cmd = Command { jump: i==1, x: if i==1 { 1.0 } else { 0.0 } }
+            if i==10 {
+                cmd.cut = move_id==1
+                cmd.heavy = move_id==2
+                cmd.kick = move_id==3
+            }
+            g.step(cmd)
+            if g.hero.height()>0.0 {
+                jumped = true
+                assert !g.hero.feet[0].planted && !g.hero.feet[1].planted
+                if move_id>0 && i>=10 {
+                    assert !g.can_act(Command { jump: true }) && !g.can_act(Command { cut: true })
+                }
+            }
+            if g.hero.height()>0.974 && move_id==0 {
+                peak = true
+                assert g.hero.feet[0].ankle.y>1.17 && g.hero.feet[1].ankle.y>1.48
+            }
+            if jumped && g.hero.motion.land==16 { landed = true }
+        }
+        assert jumped && landed && g.hero.free() && g.hero.height()==0.0
+        assert g.hero.pos.x> -0.75
+        if move_id==0 { assert peak && g.bursts.is_empty() }
+        else if move_id==1 { assert g.hero.art==.Crescent && g.foe.health==179 }
+        else if move_id==2 { assert g.hero.art==.Dive && g.foe.health==169 }
+        else { assert g.hero.art==.FlyingKick && g.foe.health==184 && g.foe.wounds==0 }
+    }
+}
+
+test "jumping over a committed sweep can punish it on the descent" {
+    let g = practice(1.86,2)
+    g.foe.technique(.Sweep,31)
+    let grounded = g.clone()
+    for _ in 0..62 {
+        let c = Command { jump: g.foe.windup==14, heavy: g.hero.hop==36 }
+        g.step(c)
+        grounded.step(Command { guard: grounded.foe.windup==4 })
+    }
+    assert grounded.hero.down>0 && grounded.hero.health==80 && grounded.parries==0
+    assert g.hero.health==100 && g.hero.art==.Dive && g.foe.health==169
+    assert g.bursts.len()==1 && g.bursts[0].player
+}
+
+test "G keeps the hand pinned through the tug and pays damage only on release" {
+    for style in 1u64..4u64 {
+        let g = practice(1.95,style)
+        g.foe.attack(true,36)
+        g.step(Command { grab: true })
+        let hold: u64 = 0
+        let shove = false
+        for _ in 0..60 {
+            let hand = g.hero.form(g.tick.to_f64()/60.0,0).hand(-1.0)
+            let target = g.foe.form(g.tick.to_f64()/60.0,0).lapel()
+            if g.foe.motion.bound {
+                assert g.foe.windup==0 && g.foe.health==200
+                assert hand.sub(target).len_sq()<1e-8 && g.bursts.is_empty()
+                hold = hold+1
+            } else if g.freeze>0 && !shove {
+                let e = g.bursts[0]
+                assert e.art==.Bind && e.art.blunt() && e.origin.sub(hand).len_sq()<1e-10
+                assert e.samples.is_empty() && e.exit.is_empty() && g.foe.wounds==0
+                assert hand.sub(target).len_sq()<1e-8 && g.foe.health==194 && g.hero.link==20
+                shove = true
+            }
+            let follow = g.hero.art==.Bind && g.hero.in_window()
+            g.step(Command { sweep: follow && style!=2, thrust: follow && style==2 })
+        }
+        assert hold==10 && shove && g.hero.health==100 && g.bursts.len()==2
+        if style==2 { assert g.hero.art==.Thrust && g.foe.health==179 }
+        else { assert g.hero.art==.Sweep && g.foe.health==175 && g.foe.down>0 }
+    }
+}
+
+test "a grab cannot latch at range or catch a jumping fighter" {
+    let far = practice(2.31,1)
+    let air = practice(1.8,1)
+    air.foe.leave_ground(uniform(0.0))
+    for i in 0..46 {
+        let c = Command { grab: i==0 }
+        far.step(c)
+        air.step(c)
+        assert !far.foe.motion.bound && !air.foe.motion.bound && far.hero.link+air.hero.link==0
+    }
+    assert far.bursts.is_empty() && air.bursts.is_empty() && far.hero.free() && air.hero.free()
+}
+
+test "G L keeps the belt grip through takeoff and switches sides on landing" {
+    for style in 1u64..4u64 {
+        let g = practice(1.95,style)
+        let latched: u64 = 0
+        let last_y: f64 = 0.0
+        let low: f64 = 1.0
+        let lifted = false
+        let inverted = false
+        let orbit = g.orbit
+        for i in 0..122 {
+            g.step(Command { grab: i==0, heavy: i==12+style })
+            assert std.f64.abs(wrap_angle(g.orbit-orbit))<0.08
+            orbit = g.orbit
+            if g.wheel.age>0 {
+                let t = g.tick.to_f64()/60.0
+                let h = g.hero.form(t,0)
+                let v = g.foe.form(t,0)
+                assert g.foe.health==200 && g.bursts.is_empty()
+                assert !g.foe.free() && !g.hero.free()
+                assert g.hero.feet[0].ankle.sub(g.hero.feet[1].ankle).len_sq()>0.05
+                // The lock still clears at tick 14. The belt hand stays
+                // in physical contact for three more frames of extension.
+                assert g.foe.motion.bound==(g.wheel.age<14)
+                if g.wheel.age<=16 {
+                    let grip = v.throw_grip(g.wheel.age.to_f64())
+                    assert h.hand(-1.0).sub(grip).len_sq()<1e-8
+                    latched = latched+1
+                }
+                if g.wheel.age<=8 { low = std.f64.min(low,h.pelvis.pos.y) }
+                if g.wheel.age==14 { assert h.pelvis.pos.y>low+0.20 }
+                if last_y>0.0 { assert std.f64.abs(v.pelvis.pos.y-last_y)<0.15 }
+                last_y = v.pelvis.pos.y
+                assert last_y<2.07
+                if g.wheel.age==18 && last_y>2.04 { lifted = true }
+                if v.chest.y.y< -0.912 {
+                    inverted = true
+                    assert !g.foe.feet[0].planted && !g.foe.feet[1].planted
+                }
+            }
+            if g.freeze>0 {
+                let landed = g.foe.form(g.tick.to_f64()/60.0,0)
+                assert std.f64.abs(landed.pelvis.pos.y-last_y)<0.15
+                assert g.foe.health==168 && g.foe.down==DOWN_TIME-FALL_HIT && g.flipped
+                assert g.bursts.len()==1 && g.bursts[0].art==.Throw && g.bursts[0].samples.is_empty()
+            }
+        }
+        assert latched==16 && lifted && inverted && g.foe.wounds==0 && g.spills.is_empty()
+        assert g.foe.free() && g.hero.free() && g.foe.pos.x<g.hero.pos.x
+        assert g.foe.facing().z.dot(g.hero.facing().z)< -0.97
+    }
+}
+
+test "a lethal throw at the wall drops the weapon and never stands the victim back up" {
+    for side in [-1.0f64,1.0f64] {
+        let g = Duel.new()
+        g.round = 3
+        g.foe.health = 24
+        g.foe.style = 3
+        g.wait = 300
+        g.hero.pos = v(0.1,0.0,side*3.47)
+        g.foe.pos = v(0.1,0.0,side*1.67)
+        g.hero.face(g.foe.pos)
+        g.foe.face(g.hero.pos)
+        for i in 0..166 {
+            g.step(Command { grab: i==8, heavy: i==25 })
+            assert std.f64.abs(g.hero.pos.z)<=3.60001 && std.f64.abs(g.foe.pos.z)<=3.60001
+            if g.end>10 {
+                let f = g.foe.form(g.tick.to_f64()/60.0,g.end)
+                assert f.pelvis.pos.y<0.36 && f.chest.y.y<0.23
+                assert g.foe.drop.age>0
+            }
+        }
+        assert g.flipped && g.foe.health==0 && g.end>70 && g.foe.drop.contact>0
+    }
+}
+
+test "full focus draws from the waist and preserves the extension through impact" {
+    let g = practice(3.48,2)
+    g.focus = 3
+    let low = false
+    let held = false
+    let hit = false
+    for i in 0..63 {
+        g.step(Command { heavy: i==0 })
+        assert g.hero.art==.BloodArt
+        if g.hero.windup==2 {
+            low = true
+            assert g.focus==3 && g.hero.motion.key.shift.y< -0.29
+            assert g.hero.motion.tip.y<0.96
+        }
+        if g.freeze>0 {
+            hit = true
+            assert g.focus==0 && g.foe.health==132 && g.message=="BLOOD ART"
+        }
+        if g.hero.swing==2 {
+            held = true
+            assert g.hero.motion.key.loosen>0.95 && g.hero.motion.key.steel.x>1.91
+        }
+    }
+    assert low && hit && held && g.hero.free() && g.hero.cuts==1
+}
+
+test "a slip stays beneath the point and buffers Willow Cut during the near miss" {
+    for timing in [3u64,8u64,12u64] {
+        let g = practice(2.62,2)
+        let q = InputBuffer {}
+        g.foe.technique(.Thrust,31)
+        let low = false
+        for _ in 0..68 {
+            let press = Command { slip: g.foe.windup==timing, cut: g.hero.counter==15 && g.freeze==4 }
+            g.step(q.read(g,press))
+            if g.cue=="slip" {
+                assert g.hero.ducking() && g.bursts.is_empty() && g.hero.health==100
+                let h = g.hero.form(g.tick.to_f64()/60.0,0)
+                let crown = h.chest.child(h.look).point(v(0.0,1.123,0.0))
+                let edge = g.foe.form(g.tick.to_f64()/60.0,0).edge(g.tick)
+                assert edge.closest(crown).y>crown.y && g.hero.feet[1].planted
+                low = true
+            }
+        }
+        assert low && g.foe.health==166 && g.hero.health==100 && g.parries==0
+        assert g.bursts.len()==1 && g.bursts[0].art==.Willow && g.bursts[0].rising
+    }
+}
+
+test "a low slip cannot duck a reap, a kick, an overhead or a late point" {
+    for id in 0u64..4u64 {
+        let g = practice(1.82,1)
+        if id==0 { g.foe.technique(.Sweep,26) }
+        else if id==1 { g.foe.technique(.Kick,26) }
+        else if id==2 { g.foe.attack(true,26) }
+        else { g.foe.technique(.Thrust,26) }
+        for _ in 0..33 { g.step(Command { slip: g.foe.windup==if id==3 { 17u64 } else { 6u64 } }) }
+        assert g.hero.health<100 && g.hero.counter==0 && g.hero.slip==0
+    }
+    let g = practice(2.16,1)
+    g.step(Command { slip: true })
+    assert !g.can_act(Command { cut: true })
+    for _ in 0..34 { g.step(Command {}) }
+    assert g.hero.free() && g.hero.counter==0
+}
+
+test "entering a slip at different points in a sprint brings the feet under the hips" {
+    for count in 0u64..26u64 {
+        let g = practice(5.41,1)
+        for _ in 0u64..count { g.step(Command { x: 1.0 }) }
+        g.step(Command { slip: true })
+        for _ in 0..18 {
+            let f = g.hero.form(g.tick.to_f64()/60.0,0)
+            for i in 0u64..2u64 {
+                let s = g.hero.feet[i]
+                let hip = f.hip(2.0*i.to_f64()-1.0)
+                assert hip.sub(s.ankle).len_sq()>0.268*0.268
+                assert s.ankle.y+0.00001>=sole_clearance(s.pitch)
+            }
+            g.step(Command {})
+        }
+        assert g.hero.feet[0].planted && g.hero.feet[1].planted
+    }
+}
+
+test "corner pressure preserves space for the victim to stand without sliding" {
+    for x in [-1.0f64,1.0f64] {
+        for z in [-1.0f64,1.0f64] {
+            let g = practice(2.5,3)
+            let wall = v(6.8*x,0.0,3.6*z)
+            let toward = v(0.8*x,0.0,0.6*z)
+            g.hero.pos = wall.sub(toward.scale(2.5))
+            g.foe.pos = wall
+            g.foe.down = 28
+            g.foe.stun = 28
+            g.hero.face(wall)
+            g.foe.face(g.hero.pos)
+            for t in 0u64..27u64 {
+                g.step(Command { x: toward.x, z: toward.z, roll: t==0 })
+                let gap = g.foe.pos.sub(g.hero.pos)
+                let min_gap = if g.foe.down>=6 { 1.862 } else { 1.409 }
+                assert gap.len_sq()>=min_gap*min_gap
+                assert g.foe.pos.sub(wall).len_sq()<1e-10
+                assert std.f64.abs(g.hero.pos.x)<=6.8 && std.f64.abs(g.hero.pos.z)<=3.6
+            }
+        }
+    }
+}

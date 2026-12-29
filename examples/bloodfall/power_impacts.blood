@@ -1,0 +1,170 @@
+namespace game2d.bloodfall
+
+// Use world space for lingering powers. Their age advances through
+// hit-stop at the same reduced rate as the liquid leaving the blade.
+fn Painter.power_impact(mut p: Painter, e: Burst, g: Duel, eye: game2d.math3d.Vec3) {
+    if !e.art.powered() || e.sparks || e.age>45 { return }
+    let time = e.clock(g.frame)
+    let actor = if e.player { g.hero } else { g.foe }
+    if e.art==.FireWave || e.art==.Eruption {
+        p.pyre(e,time)
+    } else if e.art==.Storm || e.art==.Bell {
+        p.lightning(e,time)
+    } else if e.art==.Hook || e.art==.Siphon {
+        p.siphon(e,time,actor,eye)
+    } else if e.art==.Ward || e.art==.Sundown {
+        p.sunburst(e,time,eye)
+    } else if e.art==.Wing || e.art==.Burial {
+        p.pinions(e,time)
+    } else if e.art==.IceFang || e.art==.Whiteout {
+        p.shards(e,time,eye)
+    } else if e.art==.Veil || e.art==.Tails {
+        p.spirits(e,time,actor,eye)
+    } else if e.art==.Lotus {
+        p.bloom(e,time,eye)
+    }
+}
+
+fn Painter.pyre(mut p: Painter, e: Burst, age: f64) {
+    let high = e.art==.Eruption
+    let time = age/(if high { 37.0 } else { 23.0 })
+    if time>=1.0 { return }
+    let fade = ease(1.0-time)
+    let c = if high { v(e.origin.x,0.038,e.origin.z) } else { e.origin }
+    let r = Scatter { state: e.seed }
+    let turn = 4.0*time
+    for i in 0..68 {
+        let a = r.pick(0.0,TAU)
+        let clock = std.f64.max(0.0,time*1.35-r.pick(0.0,0.33))
+        let radius = r.pick(0.232,0.843)*(0.441+clock)
+        let height = (if high { r.pick(1.629,3.713) } else { r.pick(0.411,1.394) })*sin(3.14*ease(clock))
+        if clock>=1.0 || height<=0.01 { continue }
+        let axis = v(cos(a+turn),0.0,sin(a+turn))
+        let bend = v(-axis.z,0.0,axis.x)
+        let push = if high { 0.091 } else { 0.783 }
+        let base = c.add(axis.scale(radius)).add(e.dir.scale(push*clock))
+        let curl = bend.scale(0.296*sin(a+18.47*time))
+        let middle = base.add(v(0.0,height*0.461,0.0)).add(curl)
+        let tip = base.add(v(0.0,height,0.0)).sub(axis.scale(0.389*radius))
+        let size = r.pick(0.084,0.237)*fade
+        p.streak(base,middle,size,if i%3==0 { 0xffc225u32 } else { 0xff5612u32 },2.93)
+        p.streak(middle,tip,size*0.73,if i%5==1 { 0xff8a0cu32 } else { 0xff2202u32 },2.136)
+        if i%2==0 {
+            let at = tip.add(v(0.0,clock*r.pick(0.39,1.87),0.0))
+            p.streak(at,at.add(v(0.0,0.168,0.0)),0.036*fade,LIGHT,3.449)
+        }
+    }
+    for i in 0..43 {
+        let t = i.to_f64()*2.399
+        let lift = v(0.0,r.pick(1.06,5.206)*(0.113+time),0.0)
+        let fly = v(cos(t),0.0,sin(t)).scale(r.pick(0.18,1.918)*(0.321+time))
+        let pos = c.add(lift).add(fly)
+        p.streak(pos,pos.add(fly.scale(0.19)).add(v(0.0,0.148,0.0)),0.033*fade,0xffb521u32,3.28)
+    }
+}
+
+fn Painter.bolt(mut p: Painter, from: game2d.math3d.Vec3, to: game2d.math3d.Vec3,
+    width: f64, chaos: f64, mut r: Scatter) {
+    let prev = from
+    for i in 1..14 {
+        let t = i.to_f64()/13.0
+        let noise = v(r.pick(-1.0,1.0),r.pick(-0.541,0.541),r.pick(-1.0,1.0)).scale(chaos*sin(3.14159*t))
+        let at = mix3(from,to,t).add(noise)
+        let w = width*(1.16-0.537*t)
+        p.streak(prev,at,w*2.39,0xffcb16u32,3.59)
+        p.streak(prev,at,w,0xffffceu32,5.411)
+        if i%4==0 {
+            let branch = at.add(noise.scale(2.71))
+            p.streak(at,branch,w*0.716,LIGHT,3.69)
+            p.streak(branch,branch.add(v(-0.047,-0.244,0.0)),w*0.335,0x9caaffu32,2.1)
+        }
+        prev = at
+    }
+}
+
+fn Painter.lightning(mut p: Painter, e: Burst, age: f64) {
+    if age>=24.0 { return }
+    let hot = ease(1.0-age/24.0)
+    let random = Scatter { state: e.seed+17u32*(age*0.75).to_u32() }
+    let c = e.origin
+    let base = v(c.x,0.033,c.z)
+    let storm = e.art==.Storm
+    if storm {
+        let sky = c.add(v(-0.726,3.62,-0.157))
+        let gain = 0.786+0.214*sin(age*2.16)
+        p.bolt(sky,c,0.057*hot*gain,0.372,mut random)
+        let flash = c.add(v(0.698,1.961,-0.813))
+        p.bolt(flash,c,0.026*hot,0.247,mut random)
+    }
+    for i in 0..8 {
+        let theta = i.to_f64()*TAU/8.0
+        let axis = v(cos(theta),0.0,sin(theta))
+        let q = base.add(axis.scale(0.37+1.236*ease(age/10.0)))
+        p.bolt(c,q,if storm { 0.014*hot } else { 0.009*hot },if storm { 0.183 } else { 0.081 },mut random)
+    }
+}
+
+// The serpent coils retract to the guard on a hook, or return to the
+// attacker's heart in three distinct pulses after a successful siphon.
+fn Painter.siphon(mut p: Painter, e: Burst, age: f64, actor: Blade, eye: game2d.math3d.Vec3) {
+    let soul = e.art==.Siphon
+    let t = age/(if soul { 32.0 } else { 16.0 })
+    if t>=1.0 { return }
+    let end = if soul { actor.pos.add(v(0.0,1.417,0.0)) } else { actor.motion.last_grip }
+    let side = v(-e.dir.z,0.0,e.dir.x)
+    let up = v(0.0,1.0,0.0)
+    let strands = if soul { 3u64 } else { 1u64 }
+    for i in 0u64..strands {
+        let phase = i.to_f64()*TAU/3.0
+        let coil = Ribbon { at: e.origin }
+        let lead = std.f64.min(1.0,1.483*ease(t*1.099)+0.142-0.108*i.to_f64())
+        let tail = ease((t-0.397)/0.611)
+        if lead<=tail { continue }
+        for j in 0u64..40 {
+            let u = tail+(lead-tail)*j.to_f64()/39.0
+            let a = phase+u*TAU*(if soul { 1.174 } else { 2.034 })-5.67*t
+            let radius = sin(3.14159*u)*(if soul { 0.623 } else { 0.203 })
+            let offset = side.scale(cos(a)).add(up.scale(sin(a))).scale(radius)
+            let pos = mix3(e.origin,end,u).add(offset)
+            let width = j.to_f64()/39.0*ease((1.0-t)*2.06)
+            if j==0 { coil.at = pos }
+            else {
+                coil.extend(mut p,eye,pos,j-1,0.103*width,0x04ff7cu32,1.0)
+                if j%7==3 { p.glow(p.s.gem,pos,uniform(0.053*width),0xbaffbfu32,3.456) }
+            }
+            if j==39 && t<0.92 {
+                p.glow(p.s.rock,pos,uniform(0.146*width),0xb9ffdau32,2.937)
+            }
+        }
+    }
+}
+
+// Radiating rays and small fragments of broken paving linger below the
+// Ash Guard's overhead attack. Keep the centre open on the impact frame.
+fn Painter.sunburst(mut p: Painter, e: Burst, age: f64, eye: game2d.math3d.Vec3) {
+    let t = age/28.0
+    if t>=1.0 { return }
+    let full = e.art==.Sundown
+    let plane = impact_frame(e.origin,eye)
+    let fade = ease(1.0-t)
+    let radius = 0.121+(if full { 1.463 } else { 0.987 })*std.f64.sqrt(ease(2.0*t))
+    let r = Scatter { state: e.seed }
+    for i in 0..64 {
+        let a = TAU*i.to_f64()/64.0+0.415*t
+        let axis = plane.x.scale(cos(a)).add(plane.y.scale(sin(a)))
+        let tangent = plane.x.scale(-sin(a)).add(plane.y.scale(cos(a)))
+        let c = plane.pos.add(axis.scale(radius))
+        let length = if i%4==0 { 0.476 } else if i%2==0 { 0.217 } else { 0.084 }
+        p.streak(c,c.add(axis.scale(length*fade)),0.049*fade,GOLD,2.63)
+        p.streak(c,c.add(tangent.scale(0.107*radius)),0.028*fade,LIGHT,3.3)
+        if !full { continue }
+        let block = v(cos(a),0.0,sin(a)).scale(r.pick(0.53,2.416)*t)
+        let top = v(e.origin.x,0.057+r.pick(0.227,2.061)*sin(3.14*t),e.origin.z)
+        let size = r.pick(0.043,0.154)*fade
+        p.turn(p.s.rock,top.add(block),v(1.0,0.652,1.309).scale(size),0x6a4839u32,a,7.23*t,4.2*a)
+    }
+    if full {
+        let cut = plane.y.add(plane.x.scale(0.082)).scale(fade)
+        p.streak(plane.pos.sub(cut.scale(1.873)),plane.pos.add(cut.scale(2.617)),0.097*fade,LIGHT,4.81)
+    }
+}

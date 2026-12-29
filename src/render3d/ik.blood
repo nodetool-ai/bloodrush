@@ -1,0 +1,54 @@
+namespace game2d.render3d
+
+/// Analytic inverse kinematics for two equal-length segments. The supplied
+/// pole is a bend direction. At full extension the knee lies at the midpoint.
+pub fn bend_joint(base: game2d.math3d.Vec3, end: game2d.math3d.Vec3,
+    pole: game2d.math3d.Vec3, length: f64) -> game2d.math3d.Vec3 {
+    let line = end.sub(base)
+    let axis = line.normalized()
+    let h = std.f64.sqrt(std.f64.max(0.0,length*length-line.len_sq()*0.25))
+    base.add(line.scale(0.5)).add(bend_direction(axis,pole).scale(h))
+}
+
+priv fn bend_direction(axis: game2d.math3d.Vec3, pole: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let perpendicular = pole.sub(axis.scale(axis.dot(pole)))
+    if perpendicular.len_sq() < 1e-12 {
+        let other = if std.f64.abs(axis.x) < 0.9 { point(1.0,0.0,0.0) } else { point(0.0,1.0,0.0) }
+        perpendicular = other.sub(axis.scale(axis.dot(other)))
+    }
+    perpendicular.normalized()
+}
+
+/// The reachable endpoint and hinge of a two-link chain. Use both positions
+/// to avoid stretching either segment when the requested target is out of range.
+@derive(Copy, Eq, Show)
+pub struct Limb {
+    pub hinge: game2d.math3d.Vec3
+    pub tip: game2d.math3d.Vec3
+}
+
+/// Solve unequal lengths in the plane selected by the pole. Clamp targets in
+/// the inner dead zone as well as beyond full extension.
+pub fn reach(base: game2d.math3d.Vec3, target: game2d.math3d.Vec3,
+    pole: game2d.math3d.Vec3, upper: f64, lower: f64) -> Limb {
+    let a = std.f64.max(0.0,upper)
+    let b = std.f64.max(0.0,lower)
+    let line = target.sub(base)
+    let axis = if line.len_sq() < 1e-20 { point(0.0,-1.0,0.0) } else { line.normalized() }
+    let distance = std.f64.clamp(std.f64.sqrt(line.len_sq()),std.f64.abs(a-b),a+b)
+    let tip = base.add(axis.scale(distance))
+    let along = if distance == 0.0 { 0.0 } else { (a*a-b*b+distance*distance)/(2.0*distance) }
+    let height = std.f64.sqrt(std.f64.max(0.0,a*a-along*along))
+    let hinge = base.add(axis.scale(along)).add(bend_direction(axis,pole).scale(height))
+    Limb { hinge, tip }
+}
+
+test "asymmetric reach preserves bone lengths through extension, folding and a parallel pole" {
+    let base = point(0.0,0.0,0.0)
+    for distance in [0.0f64,0.25f64,2.0f64,8.0f64] {
+        let limb = reach(base,point(0.0,-distance,0.0),point(0.0,1.0,0.0),1.0,2.0)
+        assert std.f64.abs(limb.hinge.len_sq()-1.0) < 1e-10
+        assert std.f64.abs(limb.tip.sub(limb.hinge).len_sq()-4.0) < 1e-10
+        assert limb.tip.y == -std.f64.clamp(distance,1.0,3.0)
+    }
+}

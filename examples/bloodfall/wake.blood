@@ -1,0 +1,190 @@
+namespace game2d.bloodfall
+
+const ICE: u32 = 0x31caffu32
+const FIRE: u32 = 0xff2411u32
+
+fn Painter.streak(mut p: Painter, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3, w: f64, c: u32, power: f64) {
+    let line = b.sub(a)
+    if line.len_sq() < 0.0000001 || w < 0.0001 { return }
+    let y = line.normalized()
+    let x = y.cross(if std.f64.abs(y.z)<0.97 { v(0.0,0.0,1.0) } else { v(0.0,1.0,0.0) }).normalized()
+    p.put(p.s.gem,game2d.render3d.Pose { pos: a.add(b).scale(0.5),x,y,z: x.cross(y) },
+        v(w,std.f64.sqrt(line.len_sq())*1.17,w),c,power)
+}
+
+const ARC_STEPS: u64 = 8
+
+struct Ghost {
+    tick: u64
+    hips: game2d.math3d.Vec3
+    crown: game2d.math3d.Vec3
+    speed: game2d.math3d.Vec3
+}
+
+// Reconstruct the path between recorded ticks with shared tangents. The
+// blade direction is normalized afterwards to preserve the cutting radius.
+fn curve(a: game2d.math3d.Vec3, b: game2d.math3d.Vec3, c: game2d.math3d.Vec3,
+    d: game2d.math3d.Vec3, t: f64) -> game2d.math3d.Vec3 {
+    let v0 = c.sub(a).scale(0.5)
+    let v1 = d.sub(b).scale(0.5)
+    mix3(b,c,ease(t)).add(v0.scale(t*(1.0-t)*(1.0-t))).sub(v1.scale(t*t*(1.0-t)))
+}
+
+struct Stroke {
+    point: game2d.math3d.Vec3
+    inside: game2d.math3d.Vec3
+    strand: game2d.math3d.Vec3
+    weight: f64
+}
+
+fn arc(a: Edge, b: Edge, c: Edge, d: Edge, t: f64, age: f64, width: f64) -> Stroke {
+    let base = curve(a.guard,b.guard,c.guard,d.guard,t)
+    let axis = curve(a.tip,b.tip,c.tip,d.tip,t).sub(base).normalized()
+    let tip = base.add(axis.scale(1.24326))
+    let start = std.f64.sqrt(c.tip.sub(a.tip).len_sq())*0.5
+    let finish = std.f64.sqrt(d.tip.sub(b.tip).len_sq())*0.5
+    let speed = start+(finish-start)*ease(t)
+    let weight = ease((speed-0.052)/0.671)*ease(1.0-age/6.94)
+    let w = width*weight*(0.206+0.039*sin(1.28*age+0.13))
+    Stroke { point: tip, inside: tip.sub(axis.scale(w)),
+        strand: tip.add(axis.scale(0.012+w*(0.26+0.14*cos(1.31*age)))), weight }
+}
+
+fn Painter.wake(mut p: Painter, b: Blade, hero: bool, tick: u64) {
+    let art = b.art==.BloodArt
+    let moon = b.art==.Moon
+    let tint = if art { 0xf40934u32 } else if b.art.powered() { fighter(b.style).tint } else if moon { 0xff324eu32 } else if hero { ICE } else { FIRE }
+    let core = if art || moon { 0xffdf96u32 } else if b.art.powered() { 0xffffeau32 } else if hero { 0xcaffffu32 } else { 0xffb331u32 }
+    let scale = if b.art.finisher() { 2.01 } else if b.art.skill() { 1.323 } else if moon { 1.523 } else if b.heavy || b.stage>1 { 1.132 } else { 0.892 }
+    p.layer = 6.0
+    for i in 1u64..b.trail.len() {
+        let from = b.trail[i-1]
+        let to = b.trail[i]
+        if from.tick+1!=to.tick { continue }
+        let a = if i>1 && b.trail[i-2].tick+1==from.tick { b.trail[i-2] } else { from }
+        let d = if i+1<b.trail.len() && b.trail[i+1].tick==to.tick+1 { b.trail[i+1] } else { to }
+        let time = (tick-from.tick).to_f64()
+        let last = arc(a,from,to,d,0.0,time,scale)
+        for j in 1u64..(ARC_STEPS+1) {
+            let f = j.to_f64()/ARC_STEPS.to_f64()
+            let next = arc(a,from,to,d,f,time-f,scale)
+            let strength = (last.weight+next.weight)*0.5
+            if strength>0.009 {
+                let first = p.s.stroke.first+((7-(tick-from.tick))*ARC_STEPS+j-1)*6
+                p.stain = strength
+                p.patch(first,last.point,last.inside,next.inside,tint)
+                p.patch(first+3,last.point,next.inside,next.point,tint)
+                p.layer = 0.0
+                p.streak(last.point,next.point,0.026*strength*scale,core,3.8)
+                if b.art.powered() || moon {
+                    p.streak(last.inside,next.inside,0.018*strength*scale,if art || moon { 0xe80732u32 } else { tint },2.7)
+                }
+                let split = 0.66+0.49*sin((time-f)*2.12)
+                if split>0.29 { p.streak(last.strand,next.strand,0.014*strength*split,tint,2.1) }
+                p.layer = 6.0
+            }
+            last = move next
+        }
+    }
+    p.layer = 0.0
+    p.stain = 0.0
+    if b.health>0 && b.motion.reaction==0 {
+        if b.art==.Thrust { p.lance(b,tint) }
+        if b.art.kicking() { p.heel_wake(b) }
+        if art { p.draw_flash(b,tick) }
+    }
+    p.afterimage(b,tick,tint,core)
+}
+
+// Fragments of the rush follow the actual low-to-high path of the trunk,
+// decaying in place once the dash ends. A stationary tell emits nothing.
+fn Painter.afterimage(mut p: Painter, b: Blade, tick: u64, tint: u32, core: u32) {
+    for ghost in b.drift {
+        let age = (tick-ghost.tick).to_f64()/10.0
+        let strength = ease(std.f64.sqrt(ghost.speed.len_sq())/0.272)*ease(1.0-age)
+        let r = Scatter { state: (ghost.tick%10000).to_u32()*171u32+174u32 }
+        let cross = v(ghost.speed.z,0.0,-ghost.speed.x).normalized()
+        for i in 0..11 {
+            let level = r.pick(-0.74,0.991)
+            let puff = cross.scale(r.pick(-0.231,0.213)*(1.0+age))
+            let lift = v(0.0,age*age*r.pick(-0.307,0.451),0.0)
+            let at = mix3(ghost.hips,ghost.crown,level).add(puff).add(lift)
+            let tail = at.sub(ghost.speed.scale(r.pick(0.41,3.71)*(1.0-0.55*age)))
+            let width = r.pick(0.008,0.034)*strength
+            if at.y>0.01 { p.streak(at,tail,width,if i%3==0 { core } else { tint },1.42+1.38*strength) }
+        }
+    }
+}
+
+// Offset the burst toward the eye along its sightline to preserve the
+// projected center through camera shake, circling and portrait views.
+fn impact_frame(at: game2d.math3d.Vec3, eye: game2d.math3d.Vec3) -> game2d.render3d.Pose {
+    let z = eye.sub(at).normalized()
+    let x = v(z.z,0.0,-z.x).normalized()
+    game2d.render3d.Pose { pos: at.add(z.scale(0.113)), x, y: z.cross(x), z }
+}
+
+fn Painter.shock(mut p: Painter, e: Burst, freeze: u64, frame: u64, eye: game2d.math3d.Vec3) {
+    let toss = e.art==.Throw
+    if e.art.blunt() && !toss {
+        p.armor_shock(e,frame,eye)
+        return
+    }
+    if e.art==.BloodArt && !e.sparks { p.flash_cut(e,frame,eye) }
+    let elapsed = if toss { e.clock(frame) } else { e.age.to_f64()-7.0 }
+    if (toss || e.slam) && elapsed>=0.0 && elapsed<25.0 {
+        let age = elapsed/25.0
+        let radius = 0.19+2.7*std.f64.sqrt(age)
+        let debris = Scatter { state: e.seed }
+        for i in 0..52 {
+            let a = i.to_f64()*TAU/52.0
+            let axis = v(cos(a),0.0,sin(a))
+            let ring = e.landing.add(axis.scale(radius)).add(v(0.0,0.066,0.0))
+            p.streak(ring,ring.add(v(-sin(a),0.0,cos(a)).scale(radius*0.123)),0.052*(1.0-age),if toss { 0xffc266u32 } else { ICE },2.1)
+            let fly = age*debris.pick(1.0,2.2)
+            if fly < 1.0 {
+                let dx = axis.scale(debris.pick(0.5,2.6))
+                let peak = debris.pick(0.47,3.8)
+                let head = e.landing.add(dx.scale(fly)).add(v(0.0,peak*fly*(1.0-fly),0.0))
+                let velocity = dx.add(v(0.0,peak*(1.0-2.0*fly),0.0))
+                p.streak(head,head.add(velocity.scale(0.06)),0.057*(1.0-fly),if i%3==0 { LIGHT } else { FIRE },1.5)
+            }
+        }
+    }
+    if toss || e.clock(frame)>19.0 { return }
+    let t = (e.clock(frame)+1.0)/21.0
+    let size = if e.fatal || e.power { 1.22 } else { 0.84 }
+    let tint = if e.sparks { 0xff8a0cu32 } else { FIRE }
+    let r = Scatter { state: e.seed }
+    let plane = impact_frame(e.origin,eye)
+    let origin = plane.pos
+    let intensity = (1.0-t)*(1.0-t)
+    for i in 0..52 {
+        let a = r.pick(0.0,TAU)
+        let d = plane.direction(v(cos(a),sin(a),r.pick(-0.65,0.65)))
+        let radius = r.pick(0.3,1.95)*size
+        let head = origin.add(d.scale(radius*(0.24+2.6*t))).sub(v(0.0,t*t,0.0))
+        let tail = head.sub(d.scale(radius*0.42*intensity))
+        if head.y > 0.0 {
+            p.streak(tail,head,r.pick(0.01,0.059)*intensity,if i%3 == 0 { LIGHT } else { tint },3.1)
+        }
+    }
+    if freeze > 0 && e.age == 0 {
+        let hot = 0.21+0.79*ease(1.0-e.clock(frame)/3.2)
+        for j in 0..7 {
+            let a = j.to_f64()*2.4
+            let axis = plane.direction(v(cos(a),sin(a),0.12)).scale(hot)
+            p.streak(origin.sub(axis.scale(0.34)),origin.add(axis.scale(0.48*size)),0.043*hot,LIGHT,3.8*hot)
+        }
+    }
+    if e.sparks || e.fatal || e.rising {
+        for i in 0..38 {
+            let a = i.to_f64()*TAU/38.0
+            let radius = (0.25+2.3*std.f64.sqrt(t))*size
+            let q = plane.point(v(radius*cos(a),radius*sin(a)*0.82,radius*0.35*cos(a)))
+            let z = a+0.16
+            let h = plane.point(v(radius*cos(z),radius*sin(z)*0.82,radius*0.35*cos(z)))
+            if q.y>0.0 { p.streak(q,h,intensity*0.027,if e.sparks { ICE } else { tint },1.8) }
+        }
+    }
+}

@@ -1,0 +1,31 @@
+namespace game2d.skyward
+
+test "skyward movement follows the orbit and a jump stays independent of forward" {
+    assert controls(16384u32,0.0) == Input { z: -1.0 }
+    assert controls(128u32 | 64u32,0.0) == Input {}
+    assert controls(32u32 | 16u32,0.0) == Input { z: 1.0, jump: true }
+    let input = controls(16384u32,std.f64.HALF_PI)
+    assert input.x == -1.0 && std.f64.abs(input.z) < 1e-12
+}
+
+test "skyward camera keeps the character in frame over the entire course" {
+    let g = Game.new()
+    let f = Follow {}
+    for _ in 0u64..600u64 {
+        let input = g.pilot()
+        g.step(input)
+        f.update(g,false)
+        let camera = f.camera()
+        let view = game2d.math3d.Mat4.look_at(camera.eye,camera.target,v(0.0,1.0,0.0))
+        let projection = game2d.math3d.Mat4.perspective(camera.fov_y,16.0/9.0,camera.near,camera.far)
+        let vp = projection.mul(view)
+        let pos = g.player.feet
+        for offset in [0.0f64,1.8f64] {
+            let p = vp.transform(game2d.math3d.Vec4.new(pos.x,pos.y+offset,pos.z,1.0))
+            assert p.z > 0.0 && p.z < p.w
+            assert std.f64.abs(p.x) < p.w && std.f64.abs(p.y) < p.w
+        }
+        if g.won { break }
+    }
+    assert g.won
+}

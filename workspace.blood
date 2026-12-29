@@ -1,10 +1,15 @@
 Workspace {
     members: [
         "src/types"
+        "src/math3d"
+        "src/physics3d"
+        "src/sim3d"
+        "src/render3d"
         "src/ecs"
         "src/physics2d"
         "src/document"
         "src/audio"
+        "src/audio3d"
         "src/sim"
         "src/live"
         "src/render2d"
@@ -17,6 +22,8 @@ Workspace {
         "examples/ants"
         "examples/chrono_dash"
         "examples/sunder"
+        "examples/skyward"
+        "examples/bloodfall"
         "tests"
     ]
     toolchain: "0.0.25"

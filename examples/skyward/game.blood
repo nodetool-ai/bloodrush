@@ -1,0 +1,128 @@
+namespace game2d.skyward
+
+// The camera converts movement to world space. Positive Y is up and the
+// course runs toward negative Z. Each tick consumes exactly one input.
+@derive(Copy, Eq)
+struct Input {
+    x: f64 = 0.0
+    z: f64 = 0.0
+    jump: bool = false
+    restart: bool = false
+}
+
+@derive(Eq)
+struct Game {
+    islands: Vec<game2d.physics3d.Aabb>
+    crystals: Vec<game2d.math3d.Vec3> = []
+    collected: Vec<bool> = []
+    gate: game2d.math3d.Vec3
+    player: game2d.sim3d.Character = game2d.sim3d.Character { grounded: true }
+    config: game2d.sim3d.CharacterConfig = game2d.sim3d.CharacterConfig {}
+    tick: u64 = 0
+    score: u64 = 0
+    last_pickup: u64 = 0
+    falls: u64 = 0
+    won: bool = false
+    checkpoint: game2d.math3d.Vec3 = game2d.math3d.Vec3.zero()
+}
+
+priv fn platform(x: f64, top: f64, z: f64, hx: f64, hz: f64) -> game2d.physics3d.Aabb {
+    game2d.physics3d.Aabb {
+        center: game2d.math3d.Vec3.new(x, top - 1.75, z)
+        half: game2d.math3d.Vec3.new(hx, 1.75, hz)
+    }
+}
+
+fn Game.new() -> Game {
+    Game.from_islands([
+        platform( 0.0, 0.00,   0.0, 5.0, 4.5)
+        platform(-1.6, 0.65, -10.0, 3.6, 3.2)
+        platform( 1.8, 1.30, -19.0, 3.2, 3.0)
+        platform( 4.4, 0.90, -28.0, 3.5, 3.0)
+        platform( 0.0, 1.65, -37.0, 3.2, 3.1)
+        platform(-3.4, 2.40, -46.0, 3.3, 3.0)
+        platform( 0.0, 2.90, -56.0, 5.0, 4.5)
+    ])
+}
+
+fn Game.from_islands(move islands: Vec<game2d.physics3d.Aabb>) -> Game {
+    let spawn = islands[0].center.add(v(0.0,1.75,0.0))
+    let gate = islands[islands.len()-1].center.add(v(0.0,1.75,-2.0))
+    let g = Game { islands: move islands, gate, checkpoint: spawn }
+    g.player.feet = spawn
+    for i in 1u64..(g.islands.len() - 1) {
+        let island = g.islands[i]
+        g.crystals.push(island.center.add(game2d.math3d.Vec3.new(0.0, island.half.y + 1.15, 0.0)))
+        g.collected.push(false)
+    }
+    g
+}
+
+fn Game.step(mut g: Game, input: Input) {
+    if input.restart {
+        g = Game.from_islands(g.islands.clone())
+        return
+    }
+    if g.won { return }
+    g.tick = g.tick + 1
+    let controls = game2d.sim3d.CharacterInput { x: input.x, z: input.z, jump: input.jump }
+    g.player.step(controls, g.config, g.islands)
+    if g.player.feet.y < g.checkpoint.y - 6.0 {
+        g.falls = g.falls + 1
+        g.player = game2d.sim3d.Character { feet: g.checkpoint, grounded: true, jump_held: input.jump }
+        return
+    }
+
+    let center = g.player.center(g.config)
+    for i in 0u64..g.crystals.len() {
+        if g.collected[i] { continue }
+        let d = g.crystals[i].sub(center)
+        if d.x*d.x + d.z*d.z <= 1.21 && std.f64.abs(d.y) <= 1.35 {
+            g.collected[i] = true
+            g.score = g.score + 1
+            g.last_pickup = g.tick
+            g.checkpoint = g.crystals[i].sub(game2d.math3d.Vec3.new(0.0, 1.15, 0.0))
+        }
+    }
+    let to_gate = g.gate.sub(g.player.feet)
+    if g.score == g.crystals.len() && g.player.grounded && to_gate.len_sq() <= 1.0 {
+        g.won = true
+    }
+}
+
+fn Game.goal(g: Game) -> game2d.math3d.Vec3 {
+    for i in 0u64..g.crystals.len() {
+        if !g.collected[i] { return g.crystals[i] }
+    }
+    g.gate
+}
+
+fn Game.pilot_limit(g: Game) -> u64 {
+    if g.islands.len() <= 7 { 900u64 } else { g.islands.len()*130 }
+}
+
+// Drive the showcase through the same controls as the player. Aim for each
+// crystal, jumping only when the leading edge of the current island is near.
+fn Game.pilot(g: Game) -> Input {
+    if g.won { return Input {} }
+    let target = g.goal()
+    let current: u64 = 0
+    for i in 1u64..g.islands.len() {
+        if std.f64.abs(g.player.feet.z - g.islands[i].center.z) < std.f64.abs(g.player.feet.z - g.islands[current].center.z) {
+            current = i
+        }
+    }
+    // Traverse intervening islands when backtracking for a skipped crystal.
+    if current > 0 && target.z > g.islands[current - 1].center.z {
+        target = g.islands[current - 1].center
+    } else if current + 2 < g.islands.len() && target.z < g.islands[current + 1].center.z {
+        target = g.islands[current + 1].center
+    }
+    let d = target.sub(g.player.feet)
+    let dir = game2d.math3d.Vec3.new(d.x, 0.0, d.z).normalized()
+    let island = g.islands[current]
+    let sign = if d.z < 0.0 { -1.0 } else { 1.0 }
+    let edge = island.half.z - sign * (g.player.feet.z - island.center.z)
+    let jump = g.player.grounded && edge <= 1.2 && std.f64.abs(d.z) > 3.0
+    Input { x: dir.x, z: dir.z, jump }
+}

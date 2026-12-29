@@ -9,8 +9,18 @@ app=build/Sunder.app
 dest="$app/Contents/Resources/examples/sunder"
 mkdir -p "$app/Contents/MacOS" "$dest/assets"
 cp build/sunder "$app/Contents/MacOS/Sunder"
-cp examples/sunder/sunder.metal "$dest/"
+cp examples/sunder/sunder.wgsl "$dest/"
 cp examples/sunder/assets/* "$dest/assets/"
+wgpu_lib="$PWD/src/metal/vendor/wgpu-native/lib/libwgpu_native.dylib"
+sdl_lib="$(otool -L build/sunder | awk '/libSDL3/{print $1; exit}')"
+cp "$wgpu_lib" "$app/Contents/MacOS/libwgpu_native.dylib"
+cp "$sdl_lib" "$app/Contents/MacOS/libSDL3.0.dylib"
+chmod u+w "$app/Contents/MacOS/libwgpu_native.dylib" "$app/Contents/MacOS/libSDL3.0.dylib"
+install_name_tool -id "@executable_path/libwgpu_native.dylib" "$app/Contents/MacOS/libwgpu_native.dylib"
+install_name_tool -id "@executable_path/libSDL3.0.dylib" "$app/Contents/MacOS/libSDL3.0.dylib"
+install_name_tool -change "$wgpu_lib" "@executable_path/libwgpu_native.dylib" "$app/Contents/MacOS/Sunder"
+install_name_tool -change "@rpath/libwgpu_native.dylib" "@executable_path/libwgpu_native.dylib" "$app/Contents/MacOS/Sunder"
+install_name_tool -change "$sdl_lib" "@executable_path/libSDL3.0.dylib" "$app/Contents/MacOS/Sunder"
 mkdir -p build/Sunder.iconset
 swift examples/sunder/icon.swift build/Sunder.iconset
 iconutil -c icns build/Sunder.iconset -o "$app/Contents/Resources/Sunder.icns"
@@ -29,5 +39,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>LSApplicationCategoryType</key><string>public.app-category.action-games</string>
 </dict></plist>
 PLIST
+codesign --force --sign - "$app/Contents/MacOS/libwgpu_native.dylib"
+codesign --force --sign - "$app/Contents/MacOS/libSDL3.0.dylib"
 codesign --force --sign - "$app"
 echo "Built $app"

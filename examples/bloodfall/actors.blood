@@ -1,0 +1,187 @@
+namespace game2d.bloodfall
+
+fn Painter.swordsman(mut p: Painter, b: Blade, hero: bool, g: Duel) {
+    let time = g.tick.to_f64()/60.0
+    let f = b.form(time,g.end)
+    let build = f.build
+    let shoulder_width = 0.306*build
+    let soaked = std.f64.min(1.0,0.186*b.wounds.to_f64()+0.074*b.cuts.to_f64())
+    p.layer = 1.0
+    p.stain = soaked
+    let style = b.style
+    let look = fighter(style)
+    let cloth = look.cloth
+    let trim = look.trim
+    let plate = look.plate
+    let accent = look.sash
+    let draped = look.draped
+    p.root = game2d.render3d.Pose {}
+    p.material = 8u32
+    for i in 0u64..2u64 { p.leg(b,f,i,draped,plate) }
+    p.material = 8u32
+    p.root = f.pelvis.clone()
+    p.draw(p.s.skirt,v(0.0,0.0,0.0),v(0.635,0.485,0.558),plate)
+    p.root = f.chest.clone()
+    if style==RONIN { p.layer = 7.0 }
+    p.draw(p.s.robe,v(0.0,0.363,0.0),v(0.704*build,0.787,0.494*build),cloth)
+    p.layer = 1.0
+    for side in [-1.0f64,1.0f64] {
+        if draped {
+            let collar = v(side*0.152,0.606,-0.232)
+            let cross = v(0.0,0.424,-0.274)
+            let end = v(-side*0.146,0.195,-0.139)
+            p.link(p.s.box,collar,cross,0.078,0.045,trim)
+            p.link(p.s.box,cross,end,0.078,0.045,trim)
+            let piping = v(-side*0.018,0.0,-0.025)
+            p.link(p.s.cuff,collar.add(piping),cross.add(piping),0.012,0.012,BRASS)
+            p.link(p.s.cuff,cross.add(piping),end.add(piping),0.012,0.012,BRASS)
+        }
+    }
+    if draped {
+        p.material = 3u32
+        p.turn(p.s.sole,v(0.0,0.418,-0.296),v(0.123,0.035,0.123),BRASS,0.0,1.57,0.0)
+        p.turn(p.s.sole,v(0.0,0.418,-0.307),v(0.097,0.029,0.097),INK,0.0,1.57,0.0)
+        p.draw(p.s.gem,v(0.0,0.418,-0.325),v(0.043,0.075,0.019),accent)
+    }
+    p.root = f.pelvis.clone()
+    for i in 0..4 {
+        let j = i.to_f64()
+        p.draw(p.s.pillar,v(0.0,0.09+0.041*j,0.0),v(0.492,0.041,0.397),if i == 2 { GOLD } else { INK })
+    }
+    p.material = 3u32
+    p.saya(b,f,trim)
+    for j in 0..5 {
+        let y = j.to_f64()*0.066
+        let w = (0.523+y*0.96)*build
+        let depth = (0.418+y*0.497)*build
+        p.root = f.chest.clone()
+        if !draped {
+            p.draw(p.s.cuff,v(0.0,0.262+y,0.0),v(w,0.088,depth),plate)
+            p.draw(p.s.ring,v(0.0,0.298+y,0.0),v(w*1.03,0.013,depth*1.03),if j==4 { trim } else { accent })
+        }
+        for i in 0..10 {
+            let a = TAU*i.to_f64()/10.0
+            p.root = f.chest.clone()
+            if !draped {
+                p.draw(p.s.stud,v(0.515*w*cos(a),0.297+y,0.515*depth*sin(a)),uniform(0.023),trim)
+                p.material = 8u32
+                for q in [0.278f64,0.35f64] {
+                    let out = v(cos(a+q),0.0,sin(a+q))
+                    p.lace(v(0.5*w*out.x,0.266+y,0.5*depth*out.z),out,v(0.012,0.052,0.012),accent)
+                }
+                p.material = 3u32
+            }
+            p.root = f.pelvis.clone()
+            if j<4 {
+                let at = v((0.219+0.022*j.to_f64())*cos(a),0.064-y,(0.177+0.02*j.to_f64())*sin(a))
+                p.turn(p.s.lame,at,v(0.046,0.08,0.096+0.007*j.to_f64()),plate,-a,0.0,0.0)
+                p.turn(p.s.lame,at.sub(v(0.0,0.043,0.0)),v(0.051,0.014,0.099+0.007*j.to_f64()),if j==3 { BRASS } else { accent },-a,0.0,0.0)
+            }
+        }
+    }
+    for i in 0..22 {
+        let a = TAU*i.to_f64()/22.0
+        p.turn(p.s.gem,v(0.249*cos(a),0.169,0.201*sin(a)),v(0.037,0.073,0.053),if i%2==0 { BRASS } else { CORD },-a,0.0,0.0)
+    }
+    // Stabilize the gaze relative to the opponent while the trunk rotates.
+    // Neck and trapezius bridge the jaw and the moving shoulder girdle.
+    p.root = f.chest.clone()
+    p.material = 8u32
+    for side in [-1.0f64,1.0f64] {
+        let joint = v(shoulder_width*side,SHOULDER_Y,0.0)
+        p.link(p.s.cuff,v(0.0,0.653,-0.022),joint,0.172,0.279,cloth)
+        p.draw(p.s.sphere,joint,v(0.323,0.29,0.364),cloth)
+    }
+    p.material = 0u32
+    p.link(p.s.greave,v(0.0,0.569,0.0),v(0.0,0.807,-0.043),0.263,0.259,complexion(style))
+    p.root = f.chest.child(f.look)
+    p.stain = soaked*0.56
+    p.head(style,plate,trim,b.expression(g.tick,g.end),b.hat)
+    p.stain = soaked
+    p.root = f.chest.clone()
+    p.material = 8u32
+    // Two turns of cloth wound in opposite tilts over a filled neckline.
+    p.draw(p.s.sphere,v(0.0,0.668,-0.016),v(0.41,0.12,0.385),accent)
+    // The wolf's fur mantle takes the place of the outer turn.
+    if style!=WOLF { p.turn(p.s.cowl,v(0.0,0.667,-0.026),v(1.13,0.98,1.15),accent,0.42,0.06,-0.09) }
+    p.turn(p.s.cowl,v(0.0,0.709,-0.02),v(0.95,0.9,0.95),if style>=WOLF { plate } else { accent },0.0,0.07,0.085)
+    p.material = 0u32
+    if style>=WOLF { p.mantle(style,build,time) }
+    p.cloth(b,f,time,cloth,accent)
+    // Two hands share one hilt. Both elbows follow the moving guard via IK.
+    p.root = game2d.render3d.Pose {}
+    for side in [-1.0f64,1.0f64] {
+        let shoulder = f.shoulder(side)
+        p.arm(f,side,cloth,plate)
+        // The shoulder plates hang from the moving socket. Let the
+        // upper arm lift the outside edge on high guards and overhead cuts.
+        let hanging = if side<0.0 { b.gear.left.angle } else { b.gear.right.angle }
+        let armor = mix3(hanging,f.panel(side),0.408)
+        p.root = f.chest.child(game2d.render3d.Pose.at(uniform(0.0),0.0,armor.x,armor.z))
+        p.root.pos = shoulder.sub(p.root.direction(v(shoulder_width*side,SHOULDER_Y,-0.019)))
+        if style==MONK { p.brass_band(side,shoulder_width) }
+        else { p.sode(side,shoulder_width,draped,plate,if draped { BRASS } else { trim },accent) }
+        p.root = game2d.render3d.Pose {}
+    }
+    p.material = 0u32
+    let loose = b.drop.age>0
+    let grip = if loose { b.drop.grip() } else { f.grip }
+    let dir = if loose { b.drop.direction() } else { f.direction }
+    let bend = if loose { b.drop.bend() } else { f.bend }
+    let guard_pos = grip.add(dir.scale(0.21))
+    let tangent = dir.cross(bend).normalized()
+    let tip = guard_pos.add(dir.scale(1.24)).add(bend.scale(0.09))
+    let katana = game2d.render3d.Pose { pos: guard_pos, x: dir.cross(bend).normalized(), y: dir, z: bend }
+    p.hilt(katana,if style>=WOLF { accent } else { CORD })
+    // An iron disc with a brass rim and petals inlaid on both faces.
+    p.fitting(p.s.sole,katana,0.009,v(0.17,0.022,0.17),IRON)
+    p.fitting(p.s.ring,katana,0.009,v(0.177,0.013,0.177),BRASS)
+    if style>=WOLF { p.guard_detail(style,guard_pos,dir,bend,tangent) }
+    else { for i in 0..8 {
+        let a = TAU*i.to_f64()/8.0
+        let petal = tangent.scale(cos(a)).add(bend.scale(sin(a)))
+        for face in [-0.003f64,0.019f64] {
+            let center = guard_pos.add(dir.scale(face))
+            p.link(p.s.gem,center.add(petal.scale(0.026)),center.add(petal.scale(0.077)),0.022,0.014,BRASS)
+        }
+    }
+    }
+    p.material = 3u32
+    p.layer = 4.0
+    p.stain = std.f64.min(1.0,b.cuts.to_f64()*0.32)
+    if b.health>0 { p.stain = p.stain*(1.0-0.77*ease((g.end.to_f64()-FLICK_START.to_f64())/(FLICK_TICKS-1).to_f64())) }
+    // Steel never glows by itself. Casts and wakes light it instead.
+    p.put(p.s.blades[style],katana,uniform(1.0),if style>=WOLF { look.tint } else { 0xc6ccd6u32 },0.0)
+    p.material = 0u32
+    p.layer = 0.0
+    p.stain = 0.0
+    if loose { p.clatter(b.drop,g.tick) }
+    p.wake(b,hero,g.tick)
+    p.power_wake(b,g,hero)
+    let incoming = if hero { 0u64 } else { g.incoming_ticks() }
+    if incoming>0 {
+        let point = b.pos.add(v(0.0,2.355+b.height(),0.0))
+        let c = if b.heavy { RED } else { LIGHT }
+        p.glow(p.s.gem,point,v(0.15,0.34,0.15),c,3.8)
+        if g.deflect_now(incoming) {
+            p.glow(p.s.sphere,tip,uniform(0.21),c,6.0)
+            p.glow(p.s.sphere,point,v(1.26,0.053,0.09),LIGHT,3.8)
+        }
+    }
+    p.root = game2d.render3d.Pose {}
+}
+
+fn Painter.fabric(mut p: Painter, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    c: game2d.math3d.Vec3, color: u32) {
+    p.patch(p.s.square.first,a,b,c,color)
+}
+
+fn Painter.patch(mut p: Painter, first: u64, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    c: game2d.math3d.Vec3, color: u32) {
+    let x = b.sub(a)
+    let y = c.sub(b)
+    let z = x.cross(y).normalized()
+    if z.len_sq() == 0.0 { return }
+    let patch = game2d.render3d.Mesh { first, count: 3 }
+    p.put(patch,game2d.render3d.Pose { pos: a.add(c).scale(0.5), x, y, z },uniform(1.0),color,0.0)
+}

@@ -1,0 +1,129 @@
+namespace game2d.physics3d
+
+/// A world-space axis-aligned box with positive half extents.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Aabb {
+    pub center: game2d.math3d.Vec3
+    pub half: game2d.math3d.Vec3
+}
+
+@derive(Copy, Eq, Show)
+pub struct Motion {
+    pub center: game2d.math3d.Vec3
+    pub velocity: game2d.math3d.Vec3
+    pub grounded: bool
+}
+
+/// Fraction of the displacement to first contact and outward unit face normal.
+@derive(Copy, Eq, Show)
+pub struct SweepHit {
+    pub fraction: f64
+    pub normal: game2d.math3d.Vec3
+}
+
+// Only use tolerance for spatial contact. A fixed tolerance on time would
+// silently discard valid collisions during very fast movement.
+priv const EPSILON: f64 = 1e-9
+
+@derive(Copy)
+priv struct Interval {
+    entry: f64 = std.f64.NEG_INFINITY
+    exit: f64 = std.f64.INFINITY
+    normal: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+// Intersect the current time interval with one open slab. A path running
+// along a face can pass freely, including across adjacent floor seams.
+priv fn Interval.clip(mut i: Interval, start: f64, radius: f64, delta: f64, axis: game2d.math3d.Vec3) -> bool {
+    if delta == 0.0 { return std.f64.abs(start) < radius - EPSILON }
+    let sign = if delta < 0.0 { -1.0 } else { 1.0 }
+    let gap = -sign * start - radius
+    let speed = std.f64.abs(delta)
+    let entry = if gap < 0.0 && gap >= -EPSILON { 0.0 } else { gap / speed }
+    let exit = (radius - sign * start) / speed
+    if entry > i.entry {
+        i.entry = entry
+        i.normal = axis.scale(-sign)
+    }
+    i.exit = std.f64.min(i.exit, exit)
+    i.entry < i.exit && i.exit > 0.0 && i.entry <= 1.0
+}
+
+/// Sweep a box through a displacement against a static solid. Both boxes
+/// must start outside each other's interior. Face ties prefer Y, X, then Z.
+pub fn Aabb.sweep(a: Aabb, b: Aabb, delta: game2d.math3d.Vec3) -> Option<SweepHit> {
+    let p = a.center.sub(b.center)
+    let r = a.half.add(b.half)
+    let i = Interval {}
+    if !i.clip(p.y, r.y, delta.y, game2d.math3d.Vec3.new(0.0, 1.0, 0.0)) ||
+       !i.clip(p.x, r.x, delta.x, game2d.math3d.Vec3.new(1.0, 0.0, 0.0)) ||
+       !i.clip(p.z, r.z, delta.z, game2d.math3d.Vec3.new(0.0, 0.0, 1.0)) ||
+       i.entry < 0.0 { return .None }
+    .Some(SweepHit { fraction: i.entry, normal: i.normal })
+}
+
+priv fn supported(center: game2d.math3d.Vec3, half: game2d.math3d.Vec3, obstacles: [Aabb]) -> bool {
+    for b in obstacles {
+        let p = center.sub(b.center)
+        let r = half.add(b.half)
+        if std.f64.abs(p.y - r.y) <= EPSILON &&
+           std.f64.abs(p.x) < r.x - EPSILON && std.f64.abs(p.z) < r.z - EPSILON {
+            return true
+        }
+    }
+    false
+}
+
+/// Move a kinematic box against static boxes for dt seconds. The caller
+/// supplies velocity after gravity/input and a non-penetrating start.
+/// Each impact removes one velocity component, so three sweeps suffice.
+/// Grounding is checked at the final position, even on a stationary tick.
+pub fn sweep_and_slide(
+    center: game2d.math3d.Vec3,
+    half: game2d.math3d.Vec3,
+    velocity: game2d.math3d.Vec3,
+    dt: f64,
+    obstacles: [Aabb],
+) -> Motion {
+    let body = Aabb { center, half }
+    let v = velocity
+    let remaining = dt
+    for _ in 0..3 {
+        if remaining <= 0.0 || v == game2d.math3d.Vec3.zero() { break }
+        let delta = v.scale(remaining)
+        let first = 2.0
+        let blocked = game2d.math3d.Vec3.zero()
+        let stop = body.center
+        for b in obstacles {
+            if body.sweep(b, delta) is .Some(hit) {
+                if hit.fraction > first { continue }
+                if hit.fraction < first {
+                    first = hit.fraction
+                    blocked = game2d.math3d.Vec3.zero()
+                }
+                // Resolve simultaneous faces together, including impacts
+                // exactly at the end of the tick. Snap to the solid's face
+                // to avoid rounding drift on large displacements.
+                let n = hit.normal
+                let r = b.half.add(half)
+                if n.x != 0.0 { blocked.x = n.x; stop.x = b.center.x + n.x * r.x }
+                if n.y != 0.0 { blocked.y = n.y; stop.y = b.center.y + n.y * r.y }
+                if n.z != 0.0 { blocked.z = n.z; stop.z = b.center.z + n.z * r.z }
+            }
+        }
+        if first > 1.0 {
+            body.center = body.center.add(delta)
+            break
+        }
+        body.center = body.center.add(delta.scale(first))
+        if blocked.x != 0.0 { body.center.x = stop.x; v.x = 0.0 }
+        if blocked.y != 0.0 { body.center.y = stop.y; v.y = 0.0 }
+        if blocked.z != 0.0 { body.center.z = stop.z; v.z = 0.0 }
+        remaining = remaining * (1.0 - first)
+    }
+    Motion {
+        center: body.center
+        velocity: v
+        grounded: v.y <= 0.0 && supported(body.center, half, obstacles)
+    }
+}

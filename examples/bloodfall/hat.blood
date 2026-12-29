@@ -1,0 +1,74 @@
+namespace game2d.bloodfall
+
+// Keep the full scaled frame at release. The straw hat is much lighter
+// than the blade and loses speed quickly as the brim turns into the air.
+struct LooseHat {
+    pose: game2d.render3d.Pose = game2d.render3d.Pose {}
+    velocity: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    spin: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    age: u64 = 0
+    contact: u64 = 0
+    still: bool = false
+}
+
+priv fn rotate_hat(v0: game2d.math3d.Vec3, axis: game2d.math3d.Vec3, c: f64, s: f64) -> game2d.math3d.Vec3 {
+    v0.scale(c).add(axis.cross(v0).scale(s)).add(axis.scale(axis.dot(v0)*(1.0-c)))
+}
+
+// The lowest point on a tilted ring follows the projection of gravity
+// into its plane. Use the actual scaled axes, including the head tilt.
+fn LooseHat.lowest(h: LooseHat) -> game2d.math3d.Vec3 {
+    let rim = v(-h.pose.x.y,0.0,-h.pose.z.y).normalized()
+    let bottom = if h.pose.y.y>=0.0 { -0.071 } else { -0.019 }
+    let edge = h.pose.point(rim.scale(0.492).add(v(0.0,bottom,0.0)))
+    let crown = h.pose.point(rim.scale(0.082).add(v(0.0,0.178,0.0)))
+    if crown.y<edge.y { crown } else { edge }
+}
+
+fn LooseHat.track(mut h: LooseHat, f: Form, loose: bool, tick: u64) {
+    if h.age==0 {
+        let last = h.pose.pos
+        h.pose = f.chest.child(f.look).child(hat_pose())
+        if !loose { return }
+        let carry = h.pose.pos.sub(last)
+        let drift = f.hips.direction(v(-0.049,0.032,0.037))
+        h.velocity = if carry.len_sq()<0.071 { drift.add(carry.scale(0.434)) } else { drift }
+        h.spin = f.hips.direction(v(0.021,0.131,0.013))
+        h.age = 1
+        return
+    }
+    if h.still { return }
+    h.age = h.age+1
+    h.velocity = h.velocity.scale(0.984)
+    h.velocity.y = h.velocity.y-0.0058
+    h.pose.pos = h.pose.pos.add(h.velocity)
+    let axis = h.spin.normalized()
+    let angle = std.f64.sqrt(h.spin.len_sq())
+    let c = cos(angle)
+    let s = sin(angle)
+    h.pose.x = rotate_hat(h.pose.x,axis,c,s)
+    h.pose.y = rotate_hat(h.pose.y,axis,c,s)
+    h.pose.z = rotate_hat(h.pose.z,axis,c,s)
+    h.spin = h.spin.scale(0.978)
+    let low = h.lowest()
+    if low.y>=0.011 { return }
+    let lever = low.sub(h.pose.pos)
+    let up = v(0.0,1.0,0.0)
+    let torque = lever.cross(up)
+    let speed = h.velocity.y+torque.dot(h.spin)
+    let bounce = if h.contact==0 { 1.33 } else { 1.036 }
+    let impulse = -std.f64.min(0.0,speed)*bounce/(1.0+21.0*torque.len_sq())
+    h.pose.pos.y = h.pose.pos.y+(0.011-low.y)
+    h.velocity.y = h.velocity.y+impulse
+    h.velocity = h.velocity.scale(0.717)
+    h.spin = h.spin.add(torque.scale(21.0*impulse)).scale(0.663)
+    if h.contact==0 { h.contact = tick }
+    // At rest gravity acts through the entire brim. A single contact
+    // would otherwise alternate between the two opposite edges.
+    let flat = h.pose.x.y*h.pose.x.y+h.pose.z.y*h.pose.z.y<0.00024
+    if (flat && h.velocity.len_sq()<0.00003 && h.spin.len_sq()<0.00042) || h.age>=96 {
+        h.velocity = uniform(0.0)
+        h.spin = uniform(0.0)
+        h.still = true
+    }
+}

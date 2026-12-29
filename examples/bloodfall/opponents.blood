@@ -1,0 +1,119 @@
+namespace game2d.bloodfall
+
+// The enemy chooses from range and earlier exchanges only. Once the tell
+// starts, the player can still evade, interrupt or meet the committed move.
+fn Duel.opponent(mut g: Duel, toward: game2d.math3d.Vec3, dist: f64) {
+    if !g.classic() { g.rival_ai(toward,dist); return }
+    g.foe.face(g.hero.pos)
+    let flank = v(-toward.z,0.0,toward.x)
+    if g.hero.down>0 {
+        // Keep the pressure on during a get-up without striking a prone body.
+        if g.hero.down>12 { g.foe.walk(flank.scale(if g.round==2 { -1.0 } else { 1.0 }),0.039) }
+        return
+    }
+    let choice = g.attacks%5
+    let heron = g.round==2
+    let lord = g.round==3
+    let fury = if lord && g.foe.health<65 { 6u64 } else { 0u64 }
+    let press = (lord && (choice==1 || choice==2)) || (heron && choice==0)
+    let far = g.round>=2 && dist>2.75 && dist<5.2 && !press
+    let point = (heron && choice==1) || (lord && choice==3) || (g.round==1 && choice==2)
+    if point && dist<3.76 {
+        g.foe.technique(.Thrust,if lord { 25u64-fury } else if heron { 28u64 } else { 36u64 })
+    } else if far && ((heron && choice==2) || (lord && choice==4)) {
+        g.foe.leave_ground(toward.scale(-1.0))
+        g.foe.air_attack(Command { cut: true })
+    } else if far {
+        g.foe.attack(true,if lord { 22u64 } else { 28u64 })
+        g.foe.rush = true
+        g.foe.vault = true
+        g.foe.volley = g.round-1
+    } else if dist>2.32 {
+        let sidestep = if heron { 0.64*cos(g.tick.to_f64()*0.044) } else { 0.0 }
+        g.foe.walk(toward.scale(-1.0).add(flank.scale(sidestep)),0.037+0.009*g.round.to_f64())
+        return
+    } else if (choice==1 && !heron) || (choice==0 && heron) {
+        g.foe.technique(.Sweep,if lord { 31u64-fury } else if heron { 35u64 } else { 43u64 })
+    } else if (choice==3 && !lord) || (choice==2 && lord) {
+        g.foe.technique(.Kick,if lord { 26u64-fury } else { 30u64 })
+    } else {
+        let heavy = (g.attacks+1+g.round)%3==0 || (lord && g.attacks%2==0)
+        g.foe.attack(heavy,(if heavy { 51u64 } else { 37u64 })-g.round*5-fury)
+        if heavy && g.round>1 { g.foe.volley = g.round-1 }
+    }
+    g.attacks = g.attacks+1
+    g.cue = "warn"
+    g.source = g.foe.pos
+}
+
+// The showcase only issues ordinary controller commands. Each round
+// demonstrates a different route, using the same cancel windows as live play.
+fn Duel.pilot(g: Duel) -> Command {
+    if !g.classic() { return g.rival_pilot() }
+    let d = g.foe.pos.sub(g.hero.pos)
+    let dist = std.f64.sqrt(d.len_sq())
+    let a = g.hero
+    let b = g.foe
+    if g.end>0 || g.freeze>0 { return Command {} }
+    if g.round==2 && b.motion.bound && a.art==.Bind && a.swing==9 { return Command { heavy: true } }
+    if a.hop>0 {
+        if a.hop==36 {
+            if g.round==3 && g.attacks==0 { return Command { kick: true } }
+            if g.round==2 { return Command { heavy: true } }
+            return Command { cut: true }
+        }
+        return Command {}
+    }
+    if a.in_window() {
+        if a.art==.Draw || a.stage==2 { return Command { heavy: true } }
+        if a.art==.Kick { return Command { thrust: true } }
+        if a.art==.Bind { return Command { sweep: true } }
+        if a.art==.Slash && g.round==2 && g.attacks==0 { return Command { sweep: true } }
+        return Command { cut: true }
+    }
+    if a.dash>0 && a.dash<=9 && a.dodge.dot(d)>0.0 { return Command { cut: true } }
+    if b.down>0 {
+        if dist>2.04 { return Command { x: d.x, z: d.z } }
+        return Command {}
+    }
+    if b.windup>0 {
+        if b.art==.Sweep {
+            if b.windup==14 { return Command { jump: true } }
+        } else if b.art.kicking() {
+            if g.round==3 && b.windup>13 && a.free() {
+                if dist<1.98 { return Command { grab: true } }
+                return Command { x: d.x, z: d.z }
+            }
+            if b.windup<=6 && g.cooldown==0 { return Command { roll: true } }
+        } else if b.windup<=4 {
+            return Command { guard: true }
+        }
+        return Command {}
+    }
+    if b.stun>20 && a.free() {
+        if g.round==1 { return Command { cut: true } }
+        if g.round==2 && !g.flipped && b.health<=50 {
+            if dist>1.773 { return Command { x: d.x, z: d.z } }
+            return Command { grab: true }
+        }
+        if g.round==2 && b.art==.Thrust { return Command { thrust: true } }
+        if g.round==3 && b.art==.Thrust {
+            if dist>1.87 { return Command { x: d.x, z: d.z } }
+            return Command { kick: true }
+        }
+        if g.focus==3 { return Command { heavy: true } }
+        if dist<2.33 { return Command { kick: true } }
+        return Command { thrust: true }
+    }
+    if g.wait>0 && a.free() {
+        if g.round==2 && g.cooldown==0 { return Command { x: d.x, z: d.z, roll: true } }
+        if g.round==3 && g.hero.cuts==0 { return Command { x: d.x, z: d.z, jump: dist<=3.64 } }
+    }
+    if b.recovery>0 && a.free() && g.round>=2 && dist<3.84 {
+        if g.flipped && g.focus==3 { return Command { heavy: true } }
+        return Command { thrust: true }
+    }
+    if dist>2.28 { return Command { x: d.x, z: d.z } }
+    if b.recovery>0 || b.stun>0 { return Command { cut: true } }
+    Command {}
+}

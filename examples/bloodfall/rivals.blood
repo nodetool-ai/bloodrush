@@ -1,0 +1,122 @@
+namespace game2d.bloodfall
+
+// The shrine replay keeps its original three opponents and timings.
+// In the gauntlet and the one on one matches both sides play the roster.
+fn Duel.classic(g: Duel) -> bool { g.route==SHRINE && g.hero.style==RONIN }
+
+fn Duel.rival_ai(mut g: Duel, toward: game2d.math3d.Vec3, dist: f64) {
+    let style = g.foe.style
+    let f = fighter(style)
+    let flank = v(-toward.z,0.0,toward.x)
+    let direction = if style==HERON || style==FOX { -1.0 } else { 1.0 }
+    g.foe.face(g.hero.pos)
+    if g.hero.down>0 || g.hero.stun>15 {
+        if g.hero.down>11 { g.foe.walk(flank.scale(direction),0.042) }
+        return
+    }
+    // Read the approach from previous frames. A walk or a lateral dash
+    // doesn't draw out these defenses. Both can be baited and punished.
+    if g.attacks==0 && dist<3.89 && g.hero.velocity.dot(toward)>0.12 {
+        if style==RONIN {
+            g.foe.brace()
+            g.attacks = g.attacks+1
+            return
+        }
+        if style==FOX {
+            g.foe.evade(flank.scale(direction).add(toward.scale(0.35)))
+            g.attacks = g.attacks+1
+            g.cue = "dash"
+            g.source = g.foe.pos
+            return
+        }
+    }
+    let slot = g.attacks%5
+    let close = dist<2.31
+    let far = dist>3.64
+    let range = if f.skill.ranged() { f.skill.lesson_range()+0.226 }
+        else if style==ASH { 2.49 } else if style==RONIN { 3.47 } else if style==HERON { 4.83 }
+        else { 3.89 }
+    let art = !g.spent && (g.foe.health*5<g.foe.maximum*3 || g.attacks>=2)
+    let skill = g.foe.recharge==0 && (slot==0 || slot==3 || (far && style!=ASH))
+    let delay = if g.route==GAUNTLET && g.round>=5 { 0u64 } else { 5u64 }
+    if art && dist<4.201 {
+        g.foe.power(.Finisher,true)
+        g.spent = true
+    } else if skill && dist<range {
+        g.foe.power(.Signature,true)
+    } else if !skill && (style==VIPER || style==HERON || style==CINDERS) && slot==1 && dist<=3.861 {
+        g.foe.technique(.Thrust,22+delay)
+    } else if !skill && !art && far && dist<4.7 && (style==HERON || style==FOX) {
+        g.foe.leave_ground(toward.scale(-1.0))
+        g.foe.air_attack(Command { cut: true })
+    } else if !close {
+        let arc = 0.41*cos(g.tick.to_f64()*0.039)*direction
+        g.foe.walk(toward.scale(-1.0).add(flank.scale(arc)),0.739*f.speed)
+        return
+    } else if (slot==1 && (style==WOLF || style==RONIN || style==MONK)) || slot==4 {
+        g.foe.technique(.Sweep,27+delay)
+    } else if slot==2 || (slot==1 && (style==FOX || style==ASH)) {
+        g.foe.technique(.Kick,22+delay)
+    } else {
+        let heavy = style==MONK || style==ASH || style==CINDERS
+        g.foe.attack(heavy,if heavy { 29+delay } else { 20+delay })
+        if style==WOLF || style==CINDERS { g.foe.volley = 1 }
+    }
+    g.attacks = g.attacks+1
+    g.cue = "warn"
+    g.source = g.foe.pos
+}
+
+// Each replay watches the same tells as the HUD. No state edits, direct
+// damage or special permissions for the pilot.
+fn Duel.rival_pilot(g: Duel) -> Command {
+    if g.freeze>0 || g.end>0 { return Command {} }
+    let a = g.hero
+    let b = g.foe
+    let d = b.pos.sub(a.pos)
+    let dist = std.f64.sqrt(d.len_sq())
+    let close = Command { x: d.x, z: d.z }
+    if a.in_window() {
+        if a.art==.Draw || a.stage==2 { return Command { heavy: true } }
+        if a.art==.Kick { return Command { thrust: true } }
+        if a.art==.Bind { return Command { sweep: true } }
+        return Command { cut: true }
+    }
+    if a.hop>0 && a.hop==36 && a.art==.Slash { return Command { heavy: true } }
+    if !a.free() { return Command {} }
+    if b.down>0 {
+        if dist>2.161 { return close }
+        return Command {}
+    }
+    if b.guard>0 && b.art==.Ward {
+        if dist<2.76 { return Command { sweep: true } }
+        return close
+    }
+    if b.wave.radius>0.0 {
+        let travel = std.f64.sqrt(b.wave.origin.sub(a.pos).len_sq())-b.wave.radius
+        if b.art==.FireWave && travel<=1.65 { return Command { guard: true } }
+        return Command {}
+    }
+    if b.windup>0 || b.swing>12 {
+        if b.art==.Sweep || b.art==.Bell {
+            if b.windup<=10 { return Command { x: d.x, z: d.z, jump: true } }
+        } else if b.art.kicking() {
+            if b.windup<=7 && g.cooldown==0 { return Command { roll: true } }
+        } else if b.art==.FireWave {
+            if dist<2.6 && b.windup<=1 { return Command { guard: true } }
+        } else if a.style==ASH && a.recharge==0 && b.windup<=12 {
+            return Command { skill: true }
+        } else if b.windup<=4 { return Command { guard: true } }
+        return Command {}
+    }
+    if b.stun>0 || b.recovery>0 || g.wait>0 {
+        if g.focus==3 && dist<4.27 { return Command { heavy: true } }
+        if a.recharge==0 && a.style!=ASH && dist<=fighter(a.style).skill.lesson_range()+0.173 {
+            return Command { skill: true }
+        }
+        if dist<=2.89 { return Command { cut: true } }
+        if dist<=3.79 { return Command { thrust: true } }
+    }
+    if dist>2.22 { return close }
+    Command {}
+}

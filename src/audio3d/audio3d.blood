@@ -1,0 +1,329 @@
+namespace game2d.audio3d
+
+/// World units are meters. Velocity is in meters/second, independent of tick rate.
+@derive(Copy, Eq)
+pub struct Listener {
+    pub position: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub velocity: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub forward: game2d.math3d.Vec3 = game2d.math3d.Vec3 { z: -1.0 }
+    pub up: game2d.math3d.Vec3 = game2d.math3d.Vec3 { y: 1.0 }
+}
+
+/// Stereo assets become point sources unless spatial is false. A nonzero
+/// direction enables a cardioid pattern with back_gain at the rear.
+@derive(Copy, Eq)
+pub struct Emitter {
+    pub position: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub velocity: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub direction: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub back_gain: f64 = 0.2
+    pub gain: f64 = 1.0
+    pub pitch: f64 = 1.0
+    pub radius: f64 = 1.0
+    pub range: f64 = 80.0
+    pub send: f64 = 0.18
+    pub occlusion: f64 = 0.0
+    pub priority: u64 = 1
+    pub bus: u64 = 0
+    pub looping: bool = false
+    pub spatial: bool = true
+}
+
+/// One 60 Hz block, both buses interleaved stereo. Headroom is retained for
+/// downstream reverb, compression and limiting.
+@derive(Eq)
+pub struct SpatialBlock {
+    pub dry: Vec<f32>
+    pub send: Vec<f32>
+}
+
+pub const SPATIAL_VOICES: u64 = 64
+pub const SPATIAL_BUSES: u64 = 16
+
+@derive(Copy)
+priv struct RenderParams {
+    left: f32 = 1.0f32
+    right: f32 = 1.0f32
+    send: f32 = 0.0f32
+    step: f64 = 1.0
+    itd: f32 = 0.0f32
+    elevation: f32 = 0.0f32
+    left_filter: f32 = 1.0f32
+    right_filter: f32 = 1.0f32
+    echo: f32 = 0.0f32
+    delay: f32 = 0.0f32
+}
+
+priv struct Source {
+    id: u64
+    clip: u64
+    emitter: Emitter
+    offset: u64
+    frame: f64 = 0.0
+    initialized: bool = false
+    stopping: bool = false
+    done: bool = false
+    previous: RenderParams = RenderParams {}
+    low_l: f32 = 0.0f32
+    low_r: f32 = 0.0f32
+    echo_low: f32 = 0.0f32
+    ring: Vec<f32> = []
+    head: u64 = 0
+    tail: u64 = 0
+}
+
+/// Clone the mixer at a tick boundary for sample-exact replay including the
+/// delay lines, resampler phase and filter memory. Handles are local to it.
+pub struct SpatialMixer {
+    pub binaural: bool = true
+    priv clips: Vec<game2d.audio.PcmClip> = []
+    priv voices: Vec<Source> = []
+    priv next: u64 = 1
+    priv buses: Vec<f64>
+}
+
+pub fn SpatialMixer.new() -> SpatialMixer {
+    SpatialMixer { buses: Vec.filled<f64>(SPATIAL_BUSES,1.0) }
+}
+
+pub fn SpatialMixer.voice_count(m: SpatialMixer) -> u64 { m.voices.len() }
+
+pub fn SpatialMixer.clear(mut m: SpatialMixer) { m.voices = [] }
+
+pub fn SpatialMixer.set_bus(mut m: SpatialMixer, index: u64, gain: f64) -> bool {
+    if index >= SPATIAL_BUSES || !(gain >= 0.0 && gain <= 4.0) { return false }
+    m.buses[index] = gain
+    true
+}
+
+/// Zero indicates a rejected asset. All other IDs are stable until disposal.
+pub fn SpatialMixer.add(mut m: SpatialMixer, move clip: game2d.audio.PcmClip) -> u64 {
+    if m.clips.len() >= game2d.audio.MAX_CLIPS || clip.stereo.is_empty() || clip.stereo.len()%2 != 0 ||
+       clip.stereo.len() > game2d.audio.MAX_CLIP_SAMPLES || clip.sample_rate < game2d.audio.MIN_SAMPLE_RATE ||
+       clip.sample_rate > game2d.audio.MAX_SAMPLE_RATE { return 0 }
+    for x in clip.stereo { if !(std.f32.abs(x) <= 8.0f32) { return 0 } }
+    m.clips.push(move clip)
+    m.clips.len()
+}
+
+pub fn SpatialMixer.mono(mut m: SpatialMixer, move samples: Vec<f32>) -> u64 {
+    if samples.len() > game2d.audio.MAX_CLIP_SAMPLES/2 || m.clips.len() >= game2d.audio.MAX_CLIPS { return 0 }
+    let stereo = Vec.with_capacity<f32>(samples.len()*2)
+    for x in samples { stereo.push(x); stereo.push(x) }
+    m.add(game2d.audio.PcmClip { stereo: move stereo })
+}
+
+priv fn finite_vector(p: game2d.math3d.Vec3) -> bool {
+    p.len_sq() < 1.0e24
+}
+
+priv fn Emitter.valid(e: Emitter) -> bool {
+    e.bus < SPATIAL_BUSES && e.gain >= 0.0 && e.gain <= 8.0 &&
+    e.pitch >= 0.0625 && e.pitch <= 8.0 && e.send >= 0.0 && e.send <= 1.0 &&
+    e.occlusion >= 0.0 && e.occlusion <= 1.0 && e.range > 0.0 && e.range <= 1.0e9 &&
+    e.radius > 0.0 && e.radius <= e.range && e.back_gain >= 0.0 && e.back_gain <= 1.0 &&
+    finite_vector(e.position) && finite_vector(e.velocity) && finite_vector(e.direction)
+}
+
+/// Schedule sample-accurately within the next block. At capacity steal the
+/// oldest lowest-priority voice unless the incoming priority is lower.
+pub fn SpatialMixer.play_at(mut m: SpatialMixer, clip: u64, e: Emitter, offset: u64) -> u64 {
+    if clip == 0 || clip > m.clips.len() || !e.valid() || offset >= 800 { return 0 }
+    let id = m.next
+    let index = m.voices.len()
+    if index >= SPATIAL_VOICES {
+        index = 0
+        for i in 1u64..m.voices.len() {
+            let priority = m.voices[i].emitter.priority
+            if m.voices[i].stopping { index = i; break }
+            if !m.voices[index].stopping && (priority < m.voices[index].emitter.priority ||
+                (priority == m.voices[index].emitter.priority && m.voices[i].id < m.voices[index].id)) { index = i }
+        }
+        if !m.voices[index].stopping && e.priority < m.voices[index].emitter.priority { return 0 }
+    }
+    let voice = Source { id, clip, emitter: e, offset }
+    if e.spatial { voice.ring = Vec.filled<f32>(4096,0.0f32) }
+    if index < m.voices.len() { m.voices[index] = move voice }
+    else { m.voices.push(move voice) }
+    m.next = id+1
+    id
+}
+
+pub fn SpatialMixer.play(mut m: SpatialMixer, clip: u64, e: Emitter) -> u64 {
+    m.play_at(clip,e,0)
+}
+
+pub fn SpatialMixer.update(mut m: SpatialMixer, handle: u64, e: Emitter) -> bool {
+    if !e.valid() { return false }
+    for voice in mut m.voices {
+        if voice.id == handle && !voice.stopping && e.spatial == voice.emitter.spatial {
+            voice.emitter = e
+            return true
+        }
+    }
+    false
+}
+
+/// Release over one block. clear() instead resets all histories immediately.
+pub fn SpatialMixer.stop(mut m: SpatialMixer, handle: u64) -> bool {
+    for voice in mut m.voices {
+        if voice.id == handle && !voice.stopping { voice.stopping = true; return true }
+    }
+    false
+}
+
+priv fn direction_or(a: game2d.math3d.Vec3, fallback: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    if a.len_sq() < 0.00000001 || !finite_vector(a) { fallback } else { a.normalized() }
+}
+
+priv fn render_params(e: Emitter, l: Listener, rate: u32, bus: f64, binaural: bool,
+    blocked: f64, reflection: f64, delay: f64) -> RenderParams {
+    let gain = e.gain*bus
+    let step = rate.to_f64()*e.pitch/48000.0
+    if !e.spatial { return RenderParams { left: gain.to_f32(), right: gain.to_f32(), step, send: e.send.to_f32() } }
+    let d = e.position.sub(l.position)
+    let distance = std.f64.sqrt(d.len_sq())
+    let ray = direction_or(d,game2d.math3d.Vec3.zero())
+    let forward = direction_or(l.forward,game2d.math3d.Vec3 { z: -1.0 })
+    let right = direction_or(forward.cross(l.up),game2d.math3d.Vec3 { x: 1.0 })
+    let pan = std.f64.clamp(ray.dot(right),-1.0,1.0)*std.f64.min(1.0,distance/e.radius)
+    let rear = std.f64.max(0.0,-ray.dot(forward))
+    let elevation = if binaural {
+        std.f64.clamp(ray.dot(right.cross(forward)),-1.0,1.0)*std.f64.min(1.0,distance/e.radius)
+    } else { 0.0 }
+    // Separate radial velocities avoid boosting a source moving with the listener.
+    let toward = std.f64.clamp(l.velocity.dot(ray),-170.0,170.0)
+    let away = std.f64.clamp(e.velocity.dot(ray),-170.0,170.0)
+    let ratio = std.f64.clamp((343.0+toward)/(343.0+away),0.5,2.0)
+    let fade = std.f64.clamp(5.0*(1.0-distance/e.range),0.0,1.0)
+    gain = gain*e.radius/std.f64.max(distance,e.radius)*fade*fade*(3.0-2.0*fade)
+    if e.direction.len_sq() > 0.000001 && distance > 0.0001 {
+        let directivity = 0.5-0.5*e.direction.normalized().dot(ray)
+        gain = gain*(e.back_gain+(1.0-e.back_gain)*directivity)
+    }
+    let occ = 1.0-(1.0-e.occlusion)*(1.0-std.f64.clamp(blocked,0.0,1.0))
+    let direct = gain*(1.0-0.78*occ)
+    let width = if binaural { 0.76 } else { 1.0 }
+    let left = std.f64.sqrt(0.5-0.5*width*pan)
+    let right_gain = std.f64.sqrt(0.5+0.5*width*pan)
+    // Analytic approximation to interaural time difference (max 650 us).
+    let itd = if binaural { pan*(25.0+6.2*pan*pan) } else { 0.0 }
+    let shade = if binaural { 3.8 } else { 0.0 }
+    let loss = 1.0+0.015*distance+0.9*rear+10.0*occ*occ
+    RenderParams {
+        left: (direct*left).to_f32(), right: (direct*right_gain).to_f32()
+        step: step*ratio, send: e.send.to_f32()
+        itd: itd.to_f32(), elevation: elevation.to_f32()
+        left_filter: (1.0/(loss+shade*std.f64.max(pan,0.0))).to_f32()
+        right_filter: (1.0/(loss+shade*std.f64.max(-pan,0.0))).to_f32()
+        echo: (gain*std.f64.clamp(reflection,0.0,1.0)*0.70710678).to_f32()
+        delay: (48000.0*std.f64.clamp(delay,0.0,0.06)).to_f32()
+    }
+}
+
+// A power-of-two line carries the head delay and first image return. Linear
+// interpolation handles fractional ear spacing as the listener turns.
+priv fn tap(ring: [f32], head: u64, delay: f32) -> f32 {
+    let n = delay.to_u64()
+    let i = (head+4096-n) & 4095u64
+    std.f32.lerp(ring[i],ring[(i+4095)&4095u64],delay-n.to_f32())
+}
+
+priv fn Source.render(mut v: Source, clip: game2d.audio.PcmClip, params: RenderParams, mut out: SpatialBlock) {
+    if !v.initialized {
+        if v.stopping { v.done = true; return }
+        v.previous = params
+        v.initialized = true
+    }
+    let old = v.previous
+    let goal = params
+    if v.stopping { goal.left = 0.0f32; goal.right = 0.0f32; goal.echo = 0.0f32 }
+    let n = clip.frame_count()
+    let count = n.to_f64()
+    let scale = 1.0f32/(800-v.offset).to_f32()
+    let echoing = old.echo != 0.0f32 || goal.echo != 0.0f32
+    let echo_tail = if echoing { std.f32.max(old.delay,goal.delay).to_u64()+80 } else { 0u64 }
+    for i in v.offset..800u64 {
+        let t = (i+1-v.offset).to_f32()*scale
+        let step = old.step+(goal.step-old.step)*t.to_f64()
+        if v.frame >= count && v.emitter.looping { v.frame = std.f64.rem_euclid(v.frame,count) }
+        let l = 0.0f32
+        let r = 0.0f32
+        if v.frame < count {
+            let at = v.frame.to_u64()
+            let next = if at+1 < n { at+1 } else if v.emitter.looping { 0u64 } else { at }
+            let frac = (v.frame-at.to_f64()).to_f32()
+            l = std.f32.lerp(clip.stereo[2*at],clip.stereo[2*next],frac)
+            r = std.f32.lerp(clip.stereo[2*at+1],clip.stereo[2*next+1],frac)
+            v.frame = v.frame+step
+            if v.emitter.spatial { v.tail = if echoing { echo_tail } else { 80u64 } }
+        } else if v.tail > 0 { v.tail = v.tail-1 }
+        else { break }
+        let echo = 0.0f32
+        if v.emitter.spatial {
+            let mono = (l+r)*0.5f32
+            v.ring[v.head] = mono
+            let itd = std.f32.lerp(old.itd,goal.itd,t)
+            l = if itd > 0.0f32 { tap(v.ring,v.head,itd) } else { mono }
+            r = if itd < 0.0f32 { tap(v.ring,v.head,-itd) } else { mono }
+            // A short pinna reflection moves the first comb notch from
+            // ~5.7 to ~10 kHz with elevation. Normalize at DC. These are
+            // generic cues, not a measured or individualized transfer function.
+            let elevation = std.f32.lerp(old.elevation,goal.elevation,t)
+            if elevation != 0.0f32 {
+                let depth = 0.22f32*std.f32.abs(elevation)
+                let lag = 3.3f32-0.9f32*elevation
+                l = std.f32.lerp(l,tap(v.ring,v.head,lag+std.f32.max(0.0f32,itd)),depth)
+                r = std.f32.lerp(r,tap(v.ring,v.head,lag+std.f32.max(0.0f32,-itd)),depth)
+            }
+            v.low_l = v.low_l+std.f32.lerp(old.left_filter,goal.left_filter,t)*(l-v.low_l)
+            v.low_r = v.low_r+std.f32.lerp(old.right_filter,goal.right_filter,t)*(r-v.low_r)
+            l = v.low_l
+            r = v.low_r
+            if echoing {
+                // Crossfade taps when the strongest reflector changes. A
+                // single moving delay would pitch-bend at surface boundaries.
+                let a = tap(v.ring,v.head,old.delay)*old.echo
+                let b = tap(v.ring,v.head,goal.delay)*goal.echo
+                v.echo_low = v.echo_low+0.38f32*(std.f32.lerp(a,b,t)-v.echo_low)
+                echo = v.echo_low
+            } else { v.echo_low = 0.0f32 }
+            v.head = (v.head+1)&4095u64
+        }
+        let left = l*std.f32.lerp(old.left,goal.left,t)+echo
+        let right = r*std.f32.lerp(old.right,goal.right,t)+echo
+        let wet = std.f32.lerp(old.send,goal.send,t)
+        out.dry[2*i] = out.dry[2*i]+left
+        out.dry[2*i+1] = out.dry[2*i+1]+right
+        out.send[2*i] = out.send[2*i]+left*wet
+        out.send[2*i+1] = out.send[2*i+1]+right*wet
+    }
+    v.previous = goal
+    v.offset = 0
+    v.done = v.stopping || (!v.emitter.looping && v.frame >= count && v.tail == 0)
+}
+
+pub fn SpatialMixer.mix_scene(mut m: SpatialMixer, listener: Listener, room: Acoustics) -> SpatialBlock {
+    let out = SpatialBlock {
+        dry: Vec.filled<f32>(1600,0.0f32)
+        send: Vec.filled<f32>(1600,0.0f32)
+    }
+    let l = listener
+    if !finite_vector(l.position) || !finite_vector(l.velocity) { l = Listener {} }
+    for voice in mut m.voices {
+        let e = voice.emitter
+        let path = if e.spatial && !room.solids.is_empty() && e.position.sub(l.position).len_sq() < e.range*e.range {
+            room.trace(l.position,e.position)
+        } else { Path {} }
+        let index = voice.clip-1
+        let params = render_params(e,l,m.clips[index].sample_rate,m.buses[e.bus],m.binaural,
+            path.occlusion,path.reflection,path.delay)
+        voice.render(m.clips[index],params,mut out)
+    }
+    m.voices.retain { v => !v.done }
+    out
+}
+
+pub fn SpatialMixer.mix(mut m: SpatialMixer, listener: Listener) -> SpatialBlock {
+    m.mix_scene(listener,Acoustics {})
+}

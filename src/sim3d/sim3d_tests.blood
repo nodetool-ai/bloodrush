@@ -1,0 +1,48 @@
+namespace game2d.sim3d
+
+priv fn floor_box() -> game2d.physics3d.Aabb {
+    game2d.physics3d.Aabb {
+        center: game2d.math3d.Vec3.new(0.0,-0.5,0.0)
+        half: game2d.math3d.Vec3.new(20.0,0.5,20.0)
+    }
+}
+
+test "character JSON snapshot replays a buffered jump and a turn exactly" {
+    let solids = [floor_box()]
+    let config = CharacterConfig {}
+    let p = Character { grounded: true }
+    p.step(CharacterInput { jump: true },config,solids)
+    for _ in 0..44 { p.step(CharacterInput { z: -1.0 },config,solids) }
+    p.step(CharacterInput { x: 1.0, jump: true },config,solids)
+    assert !p.grounded && p.jump_buffer > 0 && p.velocity.y < 0.0
+    let saved = std.json.encode(p)
+    let restored = std.json.decode<Character>(saved)?
+    assert restored == p
+    for tick in 0..70 {
+        let input = CharacterInput { x: 1.0, z: -1.0, jump: true }
+        p.step(input,config,solids)
+        restored.step(input,config,solids)
+        assert p == restored
+        if tick == 6 { assert !p.grounded && p.velocity.y > 0.0 }
+    }
+    assert p.grounded && p.jump_buffer == 0
+}
+
+test "controller respects custom size speed jump gravity and disabled input windows" {
+    let solids = [floor_box()]
+    let config = CharacterConfig {
+        half: game2d.math3d.Vec3.new(0.5,1.25,0.5)
+        speed: 3.0, jump_speed: 4.0, gravity: 30.0
+        buffer_ticks: 0, grace_ticks: 0
+    }
+    let p = Character { grounded: true }
+    for _ in 0..10 { p.step(CharacterInput { x: 1.0, z: 1.0 },config,solids) }
+    assert p.grace == 0 && p.grounded
+    assert std.f64.abs(p.center(config).y - 1.25) < 1e-8
+    assert std.f64.abs(p.velocity.len_sq() - 9.0) < 1e-8
+    p.step(CharacterInput { jump: true },config,solids)
+    assert p.velocity.y == 3.5 && !p.grounded
+    p.step(CharacterInput {},config,solids)
+    p.step(CharacterInput { jump: true },config,solids)
+    assert p.velocity.y == 2.5 && p.jump_buffer == 0
+}

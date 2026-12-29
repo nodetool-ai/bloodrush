@@ -1,0 +1,97 @@
+namespace game2d.skyward
+
+test "courier blends in flight and keeps both ribbons pinned with constant segment length" {
+    let g = Game.new()
+    let motion = MotionState {}
+    let air: f64 = 0.0
+    let impact: f64 = 0.0
+    for _ in 0u64..160u64 {
+        let input = g.pilot()
+        g.step(input)
+        motion.update(g,false)
+        air = std.f64.max(air,motion.flight)
+        impact = std.f64.max(impact,motion.landing)
+        assert motion.scarf.len() == 15
+        for i in 0u64..motion.scarf.len() {
+            let prev = if i == 0 || i == 9 { v(-0.219,0.993,0.331) } else { motion.scarf[i-1] }
+            let thread = motion.edge[i].sub(motion.scarf[i])
+            let row = if i < 9 { (i+1).to_f64()/9.0 } else { (i-8).to_f64()/6.0 }
+            let width = 0.105-0.037*row
+            assert std.f64.abs(thread.len_sq()-width*width) < 1e-8
+            assert std.f64.abs(thread.dot(prev.sub(motion.scarf[i]))) < 1e-8
+            assert std.f64.abs(prev.sub(motion.scarf[i]).len_sq()-0.152*0.152) < 1e-8
+        }
+    }
+    assert air > 0.95 && impact == 1.0 && motion.run > 0.0
+}
+
+test "stance locks a contact in world space and probes both feet at a ledge" {
+    let g = Game.new()
+    let motion = MotionState {}
+    motion.update(g,false)
+    let left = motion.anchors[0]
+    g.player.feet.x = 0.04
+    motion.update(g,false)
+    assert motion.anchors[0] == left
+    g.player.feet.x = 4.95
+    motion.update(g,true)
+    assert std.f64.abs(motion.feet[0].y-motion.feet[1].y-0.07) < 1e-8
+    g.player.grounded = false
+    g.player.velocity.y = 5.0
+    motion.update(g,false)
+    assert motion.takeoff == 1.0 && motion.feet[1].y > 0.118
+}
+
+test "courier banks into a turn, settles after impact and releases gaze behind the head" {
+    let g = Game.new()
+    let motion = MotionState {}
+    motion.update(g,true)
+    g.player.yaw = 0.4
+    g.player.velocity = v(-3.0,-10.0,-6.0)
+    g.player.grounded = false
+    motion.update(g,false)
+    assert motion.bank > 0.0 && motion.bank <= 0.24
+    g.player.velocity = v(0.0,0.0,0.0)
+    g.player.grounded = true
+    motion.update(g,false)
+    let contact = motion.compression
+    assert contact > 0.0
+    motion.update(g,false)
+    assert motion.compression > contact
+    g.player.yaw = std.f64.PI
+    let rebound = false
+    for _ in 0..60 {
+        motion.update(g,false)
+        if motion.compression < 0.0 { rebound = true }
+    }
+    assert rebound && std.f64.abs(motion.compression) < 0.0001
+    assert std.f64.abs(motion.bank) < 0.0001
+    assert std.f64.abs(motion.gaze_yaw) < 0.0001
+    assert std.f64.abs(motion.gaze_pitch) < 0.0001
+}
+
+test "two-island and extended courses target gate or next crystal and center the shrine" {
+    let g = Game {
+        islands: [
+            game2d.physics3d.Aabb { center: v(0.0,-1.0,0.0), half: v(4.0,1.0,4.0) }
+            game2d.physics3d.Aabb { center: v(2.0,-1.0,-8.0), half: v(4.0,1.0,4.0) }
+        ]
+        gate: v(2.0,0.0,-8.0)
+    }
+    let motion = MotionState {}
+    motion.update(g,false)
+    assert motion.gaze_yaw < 0.0 && motion.gaze_pitch > 0.0
+    for count in 1u64..13u64 {
+        g.islands.push(game2d.physics3d.Aabb { center: v(-2.0,-1.0,-count.to_f64()*8.0), half: v(4.0,1.0,4.0) })
+        g.crystals.push(v(-2.0,1.15,-count.to_f64()*8.0))
+        g.collected.push(false)
+        motion.update(g,true)
+        assert motion.gaze_yaw > 0.0 && motion.gaze_pitch < 0.0
+        for i in 0u64..count {
+            let a = shrine_angle(i,count)
+            assert a == -shrine_angle(count-1-i,count)
+            assert std.f64.abs(a) <= 1.261
+            if count == 5 { assert a == (i.to_f64()-2.0)*0.39 }
+        }
+    }
+}

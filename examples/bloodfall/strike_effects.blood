@@ -1,0 +1,120 @@
+namespace game2d.bloodfall
+
+// A straight thrust sweeps almost no area. Draw a fine accelerating line
+// along the actual shaft with a short glint running toward its point.
+fn Painter.lance(mut p: Painter, b: Blade, tint: u32) {
+    if b.swing<8 { return }
+    let u = (16.0-b.swing.to_f64())/9.0
+    let speed = sin(3.14159*u)
+    let front = b.motion.tip
+    let back = b.motion.last_grip
+    let edge = front.sub(back).normalized()
+    let cross = edge.cross(v(0.0,1.0,0.0)).normalized()
+    let up = cross.cross(edge).normalized()
+    let head = mix3(back,front,0.23+0.755*ease(u*1.83))
+    p.streak(head.sub(edge.scale(1.37*speed)),head,0.031*speed,LIGHT,4.0)
+    p.streak(head.sub(up.scale(0.145*speed)),head.add(up.scale(0.145*speed)),0.036*speed,tint,3.8)
+    for i in 0..5 {
+        let a = 1.24*i.to_f64()+0.54
+        let lift = up.scale(cos(a)).add(cross.scale(sin(a)))
+        let line = head.add(lift.scale(0.064+0.051*u)).sub(edge.scale(0.057*i.to_f64()))
+        let tail = line.sub(edge.scale((1.12+0.32*cos(a*3.0))*speed))
+        p.streak(tail,line,0.019*speed,tint,2.4)
+    }
+}
+
+// Lines hug the outside of the moving boot. The planted foot cannot
+// emit them, and a recoil never draws the same stroke in reverse.
+fn Painter.heel_wake(mut p: Painter, b: Blade) {
+    if b.swing<12 || b.feet.len()<2 { return }
+    let boot = b.feet[1]
+    let speed = std.f64.sqrt(boot.velocity.len_sq())
+    if speed<0.042 { return }
+    let heel = boot.heel()
+    let hot = ease(speed/0.293)
+    let up = v(0.0,1.0,0.0)
+    for i in 0..4 {
+        let turn = i.to_f64()*1.571+0.18
+        let side = b.facing().x.scale(sin(turn)).add(up.scale(cos(turn)))
+        let tip = heel.add(side.scale(0.079))
+        let end = tip.sub(boot.velocity.scale(2.2+0.633*sin(turn))).add(side.scale(0.092*hot))
+        p.streak(tip,end,0.018*hot,if i==0 { LIGHT } else { 0xffc167u32 },1.61)
+    }
+}
+
+// Short arcs collapse toward the tsuba during the draw. This is attached
+// to the actual hilt so a missed attack gets the tell but no impact flare.
+fn Painter.draw_flash(mut p: Painter, b: Blade, tick: u64) {
+    if b.windup==0 && b.swing<14 { return }
+    let edge = b.form(tick.to_f64()/60.0,0).edge(tick)
+    let left = if b.windup>0 { b.windup.to_f64() } else { b.swing.to_f64()-16.0 }
+    let u = ease((12.0-left)/12.0)
+    let strength = u*ease((left+3.0)/4.0)
+    let origin = edge.guard
+    let plane = b.facing()
+    for i in 0..23 {
+        let a = i.to_f64()*2.4+u*1.363
+        let d = plane.direction(v(0.334*cos(3.0*a),sin(a),cos(a)))
+        let radius = (0.117+0.81*(1.0-u))*(1.0+0.247*sin(a*7.0))
+        let inwards = origin.add(d.scale(radius))
+        p.streak(inwards,inwards.add(d.scale(0.329*strength)),0.024*strength,
+            if i%4==0 { LIGHT } else { 0xff2841u32 },2.3)
+    }
+    let reach = plane.z.scale(0.571*strength)
+    p.streak(origin.sub(reach),origin.add(reach),0.045*strength,LIGHT,3.47)
+    p.glow(p.s.gem,origin,uniform(0.131*strength),0xff8c32u32,5.1)
+}
+
+// The white seam follows the angle of the strike through hit-stop. The
+// red fibers are shorter and leave the seam in the direction of the cut.
+fn Painter.flash_cut(mut p: Painter, e: Burst, frame: u64, eye: game2d.math3d.Vec3) {
+    let time = e.clock(frame)
+    if time>7.5 { return }
+    let plane = impact_frame(e.origin,eye)
+    let forward = if plane.x.dot(e.dir)>0.0 { 1.0 } else { -1.0 }
+    let line = plane.x.scale(forward).add(plane.y.scale(0.153))
+    let origin = plane.pos.add(plane.z.scale(0.163))
+    let open = 0.39+0.61*ease((time+0.41)/2.0)
+    let fade = ease(1.0-time/7.5)
+    let start = origin.sub(line.scale(3.462*open))
+    let finish = origin.add(line.scale(2.436*open))
+    p.streak(start,finish,0.061*fade,0xff194bu32,3.94)
+    p.streak(start.add(plane.z.scale(0.041)),finish.add(plane.z.scale(0.041)),0.024*fade,LIGHT,5.19)
+    let r = Scatter { state: e.seed }
+    for i in 0..28 {
+        let base = r.pick(-2.51,1.98)
+        let y = r.pick(-0.177,0.177)
+        let dx = r.pick(0.14,0.671)
+        let near = origin.add(line.scale(base*open)).add(plane.y.scale(y*(0.255+time*0.52)))
+        p.streak(near,near.add(line.scale(dx*fade)),0.017*fade,if i%3==0 { BONE } else { VERMILION },2.29)
+    }
+}
+
+// A compressed pressure wave and a forward spray of brass flecks mark
+// blunt contact. Palm strikes have a smaller radius than the two kicks.
+fn Painter.armor_shock(mut p: Painter, e: Burst, frame: u64, eye: game2d.math3d.Vec3) {
+    let t = (e.clock(frame)+0.79)/16.0
+    if t>=1.0 { return }
+    let plane = impact_frame(e.origin,eye)
+    let size = if e.art==.Bind { 0.633 } else if e.art==.FlyingKick { 1.028 } else { 0.877 }
+    let along = if plane.x.dot(e.dir)>0.0 { 1.0 } else { -1.0 }
+    let fade = (1.0-t)*(1.0-t)
+    let origin = plane.pos.add(plane.z.scale(0.067))
+    let radius = size*(0.067+1.062*std.f64.sqrt(t))
+    let ring = origin.add(e.dir.scale(size*0.57*t))
+    let r = Scatter { state: e.seed }
+    for i in 0..42 {
+        let a = i.to_f64()*TAU/42.0
+        let radial = plane.direction(v(0.379*along*cos(a),sin(a),0.92*cos(a)))
+        let tangent = plane.direction(v(-0.379*along*sin(a),cos(a),-0.92*sin(a)))
+        let pos = ring.add(radial.scale(radius))
+        let color = if i%5==1 { 0xff9f22u32 } else { 0xffe6acu32 }
+        if i%8!=0 { p.streak(pos,pos.add(tangent.scale(0.165*radius)),0.049*fade,color,2.82) }
+        let drive = e.dir.scale(r.pick(-0.23,1.62))
+        let fly = drive.add(radial.scale(r.pick(0.48,1.51))).scale(size)
+        let head = origin.add(fly.scale(0.151+1.62*t)).sub(v(0.0,0.623*t*t,0.0))
+        if head.y>0.0 { p.streak(head.sub(fly.scale(0.238*fade)),head,0.035*fade,color,2.07) }
+    }
+    let beam = e.dir.scale(size*fade)
+    p.streak(origin.sub(beam.scale(0.573)),origin.add(beam.scale(0.925)),0.073*fade,LIGHT,3.73)
+}

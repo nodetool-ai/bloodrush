@@ -1,0 +1,57 @@
+namespace game2d.bloodfall
+
+// Fold under a level cut or thrust. There is no general invincibility.
+// The planted lead foot and lowered hat are both vulnerable to a reap.
+const SLIP_TIME: u64 = 31
+
+fn Blade.lower(mut b: Blade) {
+    b.motion.from = b.motion.key.clone()
+    b.motion.reaction = 0
+    b.interrupt(0)
+    b.stage = 0
+    b.art = .Slash
+    b.slip = SLIP_TIME
+}
+
+fn Blade.high_line(b: Blade) -> bool {
+    b.art==.Thrust || b.art==.IceFang || b.art==.Hook || (b.art==.Slash && !b.heavy && !b.rush && b.stage<2)
+}
+
+fn Blade.ducking(b: Blade) -> bool {
+    b.slip>=16 && b.slip<=25
+}
+
+fn Blade.slip_key(b: Blade, rest: Key) -> Key {
+    let age = (SLIP_TIME-b.slip).to_f64()
+    let crouch = Key { shift: v(-0.109,-0.507,0.158), pelvis: 0.365,
+        torso: v(0.344,1.171,0.139), hands: v(0.462,-0.344,0.008),
+        steel: v(1.643,-0.167,1.148), loosen: 1.0, reach: v(-0.293,-0.372,-0.473) }
+    let low = ease(age/6.0)
+    let k = b.motion.from.blend(crouch,low)
+    // Take the weight over the bent leg. Lead the descent with the hips
+    // and draw the right elbow back as the point goes by overhead.
+    k.shift = mix3(b.motion.from.shift,crouch.shift,ease(age/5.0))
+    let settle = ease((age-5.0)/13.0)
+    let close = ease((1.91-b.motion.range)/0.473)
+    k.shift.z = k.shift.z-0.147*settle+0.173*close*low
+    k.torso.x = k.torso.x-0.436*settle
+    k.hands.z = k.hands.z+0.219*settle
+    k.steel.x = k.steel.x+0.19*settle
+    k.blend(rest,ease((age-20.0)/11.0))
+}
+
+fn willow_keys() -> Cut {
+    // Drive upward off the bent leg. Reverse the shoulders and let the
+    // wrist unfurl, trailing the shoulder through a one-handed diagonal.
+    Cut {
+        coil: Key { shift: v(-0.073,-0.425,0.122), pelvis: -0.216,
+            torso: v(-0.431,0.887,0.057), hands: v(0.536,-0.404,-0.097),
+            steel: v(1.576,-0.298,0.8), loosen: 1.0, reach: v(-0.305,-0.128,-0.44) }
+        contact: Key { shift: v(0.09,-0.125,-0.189), pelvis: 0.551,
+            torso: v(0.442,0.322,-0.253), hands: v(0.155,-0.211,-0.682),
+            steel: v(0.021,0.093,0.667), loosen: 1.0, reach: v(-0.399,-0.248,0.276) }
+        finish: Key { shift: v(0.085,0.043,-0.117), pelvis: 0.688,
+            torso: v(1.147,-0.155,-0.304), hands: v(-0.263,0.341,-0.538),
+            steel: v(-1.502,1.316,-0.318), loosen: 1.0, reach: v(-0.378,-0.314,0.271) }
+    }
+}

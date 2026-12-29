@@ -1,0 +1,155 @@
+namespace game2d.bloodfall
+
+// Join a grid of points into one surface with shared normals. Polished steel
+// and lacquer show every facet of a flat-shaded mesh, so blend each corner
+// with its neighbors unless the fold between them is sharper than the crease
+// cosine. Rows run up the profile and columns run around it. `us` optionally
+// supplies a U coordinate per column, with V following the rows.
+fn weld(mut b: game2d.render3d.MeshBank, grid: Vec<game2d.math3d.Vec3>, cols: u64, around: bool, rolled: bool,
+    crease: f64, us: Vec<f64>) -> game2d.render3d.Mesh {
+    let first = b.start()
+    let rows = grid.len()/cols
+    let across = if around { cols } else { cols-1 }
+    let along = if rolled { rows } else { rows-1 }
+    let faces: Vec<game2d.math3d.Vec3> = []
+    for j in 0u64..along {
+        for i in 0u64..across {
+            let a = grid[j*cols+i]
+            let c = grid[((j+1)%rows)*cols+(i+1)%cols]
+            let d = grid[j*cols+(i+1)%cols]
+            let e = grid[((j+1)%rows)*cols+i]
+            faces.push(c.sub(a).cross(d.sub(e)))
+        }
+    }
+    for j in 0u64..along {
+        for i in 0u64..across {
+            let own = faces[j*across+i].normalized()
+            for half in 0u64..2u64 {
+                let corners = if half==0 { [0u64,1u64,3u64] } else { [0u64,3u64,2u64] }
+                let points: Vec<game2d.math3d.Vec3> = []
+                for n in corners { points.push(grid[((j+n%2)%rows)*cols+(i+n/2)%cols]) }
+                if points[1].sub(points[0]).cross(points[2].sub(points[0])).len_sq()<0.0000000000000001 { continue }
+                let k: u64 = 0
+                for n in corners {
+                    let vi = i+n/2
+                    let vj = j+n%2
+                    let sum = uniform(0.0)
+                    for q in 0u64..4u64 {
+                        // Offset by one so the previous cell never underflows.
+                        let ci = vi+q%2
+                        let cj = vj+q/2
+                        if !around && (ci==0 || ci>across) { continue }
+                        if !rolled && (cj==0 || cj>along) { continue }
+                        let face = faces[((cj+along-1)%along)*across+(ci+across-1)%across]
+                        if face.normalized().dot(own)>=crease { sum = sum.add(face) }
+                    }
+                    let normal = if sum.len_sq()>0.0 { sum.normalized() } else { own }
+                    if us.is_empty() { seam(mut b,points[k],normal,1.0,0.0) }
+                    else { seam(mut b,points[k],normal,us[vi%cols],vj.to_f64()/along.to_f64()) }
+                    k = k+1
+                }
+            }
+        }
+    }
+    b.finish(first)
+}
+
+// Revolve a bottom-to-top profile, rounding everything below about 55 degrees.
+fn turned(mut b: game2d.render3d.MeshBank, sides: u64, heights: [f64], radii: [f64]) -> game2d.render3d.Mesh {
+    let grid: Vec<game2d.math3d.Vec3> = []
+    for j in 0u64..heights.len() {
+        for i in 0u64..sides {
+            let a = TAU*i.to_f64()/sides.to_f64()
+            grid.push(v(radii[j]*cos(a),heights[j],radii[j]*sin(a)))
+        }
+    }
+    let plain: Vec<f64> = []
+    weld(mut b,grid,sides,true,false,0.57,plain)
+}
+
+fn ball(mut b: game2d.render3d.MeshBank, sides: u64, rings: u64) -> game2d.render3d.Mesh {
+    let heights: Vec<f64> = []
+    let radii: Vec<f64> = []
+    for i in 0u64..(rings+1) {
+        let a = 3.141592653589793*i.to_f64()/rings.to_f64()
+        heights.push(-0.5*cos(a))
+        radii.push(if i==0 || i==rings { 0.0 } else { 0.5*sin(a) })
+    }
+    turned(mut b,sides,heights,radii)
+}
+
+// A katana section in the cutting plane: a slightly convex bevel from the
+// edge to a hard ridge, a flat taper to the back and a peaked spine. The
+// curve, width and point match steel_point, which the wake and contact use.
+fn katana(mut b: game2d.render3d.MeshBank, style: u64) -> game2d.render3d.Mesh {
+    let xs = [0.0f64,0.0037,0.0062,0.008,0.005,0.0,-0.005,-0.008,-0.0062,-0.0037]
+    let zs = [-0.024f64,-0.0155,-0.0065,0.003,0.019,0.0215,0.019,0.003,-0.0065,-0.0155]
+    let us: Vec<f64> = [0.0,0.2,0.42,0.62,0.94,1.0,0.94,0.62,0.42,0.2]
+    let grid: Vec<game2d.math3d.Vec3> = []
+    for j in 0..113 {
+        // Finer steps at the point keep its curve round, and enough of them
+        // along the body let a highlight slide without stepping.
+        let u = j.to_f64()/112.0
+        let t = u*(1.36-0.36*u)
+        let taper = 1.0-ease((t-0.913)/0.087)
+        let width = blade_width(style,t)
+        for i in 0u64..xs.len() {
+            grid.push(v(xs[i]*std.f64.sqrt(width)*taper,t*1.24,0.09*t*t+zs[i]*width*taper))
+        }
+    }
+    weld(mut b,grid,xs.len(),true,false,0.95,us)
+}
+
+// One turn of a loosely wound scarf. Pleats spiral around the roll, and the
+// front sags over the collarbone. Units are chest units, centered on the neck.
+fn cowl(mut b: game2d.render3d.MeshBank) -> game2d.render3d.Mesh {
+    let cols = 96u64
+    let grid: Vec<game2d.math3d.Vec3> = []
+    for j in 0..28 {
+        let s = TAU*j.to_f64()/28.0
+        for i in 0u64..cols {
+            let a = TAU*i.to_f64()/cols.to_f64()
+            let front = std.f64.max(0.0,-sin(a))
+            let pleat = 1.0+0.12*cos(5.0*s+2.0*a+0.9*sin(2.0*a))+0.075*cos(3.0*s-3.0*a+1.4*sin(a))
+            let fullness = 1.0+0.13*sin(2.0*a+0.8)+0.16*front
+            let radial = 0.061*pleat*fullness*cos(s)
+            let rise = 0.049*pleat*fullness*sin(s)
+            let r = 0.183+0.008*sin(3.0*a+1.0)+0.017*front+radial-0.36*rise
+            grid.push(v(r*cos(a),rise-0.04*front*front+0.007*sin(3.0*a),0.95*r*sin(a)))
+        }
+    }
+    let plain: Vec<f64> = []
+    weld(mut b,grid,cols,true,true,-0.2,plain)
+}
+
+// A flat silk lace lying on a plate. `out` points away from the body.
+fn Painter.lace(mut p: Painter, at: game2d.math3d.Vec3, out: game2d.math3d.Vec3, size: game2d.math3d.Vec3, color: u32) {
+    let y = v(0.0,1.0,0.0)
+    p.put(p.s.pillar,game2d.render3d.Pose { pos: at, x: y.cross(out).normalized(), y, z: out },size,color,0.0)
+}
+
+// Handle, collar and guard share the blade's own frame, so the flats stay in
+// line with the steel as the wrists turn. Pale rayskin shows between the wraps.
+fn Painter.fitting(mut p: Painter, mesh: game2d.render3d.Mesh, frame: game2d.render3d.Pose, y: f64,
+    size: game2d.math3d.Vec3, color: u32) {
+    p.put(mesh,frame.child(game2d.render3d.Pose { pos: v(0.0,y,-0.002) }),size,color,0.0)
+}
+
+fn Painter.hilt(mut p: Painter, frame: game2d.render3d.Pose, cord: u32) {
+    p.material = 8u32
+    p.fitting(p.s.pillar,frame,-0.232,v(0.041,0.456,0.053),0xc9bda4u32)
+    for i in 0..10 {
+        let y = -0.437+0.0425*i.to_f64()
+        for s in [-1.0f64,1.0f64] {
+            for slope in [-1.0f64,1.0f64] {
+                let a = frame.point(v(s*0.0215,y,-0.002-0.023*slope))
+                let c = frame.point(v(s*0.0215,y+0.0425,-0.002+0.023*slope))
+                p.link(p.s.pillar,a,c,0.014,0.014,cord)
+            }
+        }
+    }
+    p.material = 3u32
+    p.fitting(p.s.cuff,frame,-0.455,v(0.051,0.032,0.064),BRASS)
+    p.fitting(p.s.cuff,frame,-0.013,v(0.05,0.026,0.063),BRASS)
+    p.fitting(p.s.cuff,frame,0.041,v(0.026,0.078,0.057),BRASS)
+}

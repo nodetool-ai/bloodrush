@@ -1,0 +1,73 @@
+namespace game2d.bloodfall
+
+// Loft a curved, flattened lock around a ridged center. A pointed end and
+// two light-facing planes give the hair a clean silhouette in close-ups.
+fn lock_mesh(mut b: game2d.render3d.MeshBank) -> game2d.render3d.Mesh {
+    let first = b.start()
+    let widths = [0.304f64,0.429,0.511,0.488,0.419,0.311,0.209,0.108,0.036,0.001]
+    for j in 1u64..widths.len() {
+        for i in 0u64..8u64 {
+            for corner in [0u64,1u64,3u64,0u64,3u64,2u64] {
+                let k = j-1+corner%2
+                let t = k.to_f64()/(widths.len()-1).to_f64()
+                let u = (i+corner/2).to_f64()/8.0
+                let a = TAU*u
+                let sweep = sin(t*3.14159)
+                let x = cos(a)*widths[k]+0.295*sweep-0.109*sin(TAU*t)
+                let z = sin(a)*widths[k]+0.231*sweep
+                let n = v(cos(a),0.207*t-0.15*cos(a)*cos(3.14159*t),sin(a)).normalized()
+                seam(mut b,v(x,t-0.5,z),n,u,t)
+            }
+        }
+    }
+    b.finish(first)
+}
+
+fn Painter.lock(mut p: Painter, root: game2d.math3d.Vec3, end: game2d.math3d.Vec3, out: game2d.math3d.Vec3,
+    width: f64, depth: f64, tint: u32) {
+    let f = limb_frame(root,end,out)
+    let length = std.f64.sqrt(end.sub(root).len_sq())
+    p.put(p.s.lock,f,v(width,length,depth),tint,0.0)
+}
+
+fn Painter.locks(mut p: Painter, e: Expression) {
+    let black = 0x141020u32
+    let violet = 0x252031u32
+    let dark = 0x1d1523u32
+    let wind = e.sway
+    let random = Scatter { state: 8225u32 }
+    p.material = 0u32
+    p.draw(p.s.sphere,v(0.0,0.878,0.041),v(0.336,0.28,0.334),dark)
+    for side in [-1.0f64,1.0f64] {
+        let outward = v(side,0.0,0.0)
+        let back = v(0.0,0.0,1.0)
+        // The large mass at the nape carries the motion, interrupted by
+        // variable-length ends and a second layer of finer wisps.
+        for i in 0..12 {
+            let t = i.to_f64()/11.0
+            let a = t*1.72
+            let root = v(side*0.154*cos(a),0.933,-0.041+0.199*sin(a))
+            let lift = random.pick(-0.027,0.026)
+            let depth = 0.24+random.pick(-0.024,0.035)
+            let end = v(side*(0.183-0.039*t)*cos(a)+wind*0.78,0.789-0.14*t+lift,-0.061+depth*sin(a)+0.097*t*t+wind*0.63)
+            let dir = mix3(outward,back,t).normalized()
+            let color = if i%4==0 { violet } else if i%2==0 { dark } else { black }
+            p.lock(root,end,dir,0.062,0.072,color)
+            if i%2==0 {
+                let top = root.add(dir.scale(0.022))
+                let tail = end.add(v(wind*0.32,-0.016,0.036))
+                p.lock(top,tail,dir,0.043,0.029,INK)
+            }
+        }
+        let ear = v(side*0.144,0.911,-0.108)
+        let tip = v(side*0.154+0.027*side*e.pain,0.735+0.014*side,-0.088+wind*0.93)
+        p.lock(ear,tip,outward,0.042,0.078,dark)
+        p.lock(v(side*0.147,0.925,-0.128),tip.add(v(side*0.019,0.021,-0.031)),outward,0.031,0.04,black)
+        let height = 0.017*side
+        let bang = v(side*0.115,0.975,-0.128)
+        let point = v(side*0.146,0.85+height,-0.145+wind*0.177)
+        p.lock(bang,point,outward,0.044,0.055,violet)
+        p.lock(v(side*0.056,0.954,-0.159),v(side*0.128+wind*0.124,0.896+height,-0.181),v(0.0,0.0,-1.0),0.034,0.052,black)
+        p.link(p.s.cuff,v(side*0.115,0.724,-0.128),v(side*0.209,0.96,0.017),0.015,0.016,0x985032u32)
+    }
+}

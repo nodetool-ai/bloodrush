@@ -1,0 +1,9 @@
+Bloodrush is a game engine for AI coding agents. It’s written in the Blood programming language.
+
+“Give him ice powers.”
+
+Tell Codex or Claude Code. The agent edits the game in Blood. You play it.
+
+The samurai demo is Bloodfall.
+
+https://github.com/nodetool-ai/bloodrush

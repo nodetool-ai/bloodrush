@@ -1,0 +1,218 @@
+namespace game2d.bloodfall
+
+// The face and headdress share the same tracking frame. Broad masses
+// carry the silhouette. Fine locks and cords take the secondary motion.
+fn Painter.wolf(mut p: Painter, e: Expression) {
+    let ice = 0xf2f7ffu32
+    let silver = 0xb7c9e6u32
+    let shade = 0x8292b7u32
+    let wind = e.sway
+    let r = Scatter { state: 79383u32 }
+    p.material = 0u32
+    p.draw(p.s.sphere,v(0.0,0.986,0.017),v(0.397,0.307,0.433),shade)
+    for side in [-1.0f64,1.0f64] {
+        let outward = v(side,0.0,0.0)
+        // The hairline sweeps up over the temples. Vary the length and
+        // overlap of three courses of locks to keep the back full.
+        for i in 0..15 {
+            let t = i.to_f64()/14.0
+            let a = 1.53*t
+            let root = v(side*0.151*sin(a),0.949+0.078*cos(a),-0.177*cos(a))
+            let tip = v(side*(0.081+0.174*sin(a))+wind*0.37,1.193-0.061*t+r.pick(-0.049,0.083),
+                0.204+0.168*t+r.pick(-0.074,0.065))
+            let up = v(side*sin(a),0.67,-cos(a)).normalized()
+            let color = if i%4==0 { ice } else if i%4==1 { shade } else { silver }
+            p.lock(root,tip,up,0.098,0.091,color)
+            p.lock(root.add(up.scale(0.023)),tip.add(v(0.016*side,-0.027,0.06)),up,0.043,0.038,ice)
+        }
+        for i in 0..14 {
+            let t = i.to_f64()/13.0
+            let a = t*1.711-0.166
+            let up = v(side*cos(a),0.0,sin(a))
+            let root = v(side*0.144*cos(a),0.954,-0.046+0.157*sin(a))
+            let end = v(side*0.25*cos(a)+wind*(t+0.25),0.927-0.196*t+r.pick(-0.079,0.07),0.148+0.219*sin(a)+wind)
+            p.lock(root,end,up,0.115,0.103,if i%3==0 { ice } else { silver })
+        }
+        let lock = v(side*0.151,0.972,-0.118)
+        p.lock(lock,v(side*0.142+0.29*wind,0.767,-0.119),outward,0.065,0.08,silver)
+        p.lock(lock,v(side*0.164,0.826,-0.15),outward,0.048,0.064,ice)
+        let stripe = 0x174483u32
+        for i in 0..2 {
+            let q = i.to_f64()
+            let top = v(side*(0.134-0.024*q),0.829,-0.165-0.023*q)
+            let cheek = v(side*(0.101-0.023*q),0.792,-0.193-0.01*q)
+            let end = v(side*(0.083-0.012*q),0.76+0.006*q,-0.188-0.013*q)
+            p.link(p.s.gem,top,cheek,0.014,0.011,stripe)
+            p.link(p.s.cone,cheek,end,0.009,0.008,stripe)
+        }
+    }
+    for i in 0..7 {
+        let t = i.to_f64()/6.0
+        let x = -0.128+0.256*t
+        let y = if i==2 { 0.847 } else { r.pick(0.884,0.937) }
+        p.lock(v(x,1.057,-0.128),v(x-0.042+0.26*wind,y,-0.218+0.027*x),
+            v(0.0,0.0,-1.0),0.062,0.062,if i%3==0 { silver } else { ice })
+    }
+}
+
+fn Painter.monk(mut p: Painter, e: Expression) {
+    p.material = 0u32
+    p.draw(p.s.mask,v(0.0,0.95,-0.009),v(0.341,0.298,0.397),complexion(MONK))
+    for side in [-1.0f64,1.0f64] {
+        p.material = 3u32
+        let hoop = v(side*0.186,0.719,-0.043+0.26*e.sway)
+        p.turn(p.s.ring,hoop,v(0.079,0.014,0.097),BRASS,-side*0.26,1.57,0.0)
+        p.draw(p.s.sphere,hoop.add(v(0.0,0.044,0.0)),uniform(0.022),GOLD)
+        p.draw(p.s.gem,hoop.add(v(0.0,-0.061,0.0)),v(0.023,0.044,0.023),0xf74011u32)
+        // Close-cut beard with a lacquered clasp below the jaw.
+        p.material = 0u32
+        for i in 0..8 {
+            let t = i.to_f64()/7.0
+            let edge = v(side*0.125*t,0.696+0.019*t,-0.21+0.082*t*t)
+            let chin = v(side*(0.028+0.034*t),0.584-0.038*e.jaw+0.074*t,-0.163)
+            p.lock(edge,chin,v(side*t,0.0,-1.0),0.046,0.044,if i%3==0 { 0x392438u32 } else { INK })
+        }
+        for i in 0..3 {
+            let j = i.to_f64()
+            let a = v(side*(0.019+j*0.022),0.941,-0.202+0.009*j)
+            let b = a.add(v(0.0,0.025,0.014))
+            p.link(p.s.gem,a,b,0.013,0.015,0x55272bu32)
+        }
+    }
+    p.material = 3u32
+    p.draw(p.s.cuff,v(0.0,0.596-0.034*e.jaw,-0.157),v(0.082,0.024,0.083),BRASS)
+    p.draw(p.s.gem,v(0.0,0.919,-0.212),v(0.023,0.067,0.017),GOLD)
+}
+
+fn Painter.viper(mut p: Painter, e: Expression) {
+    let scale = 0x0d634eu32
+    let jade = 0x49ed9eu32
+    let gold = 0xe9b864u32
+    p.material = 8u32
+    p.draw(p.s.sphere,v(0.0,0.983,0.034),v(0.442,0.341,0.449),0x103631u32)
+    for j in 0..5 {
+        let t = j.to_f64()
+        let w = 0.451-0.01*t
+        p.turn(p.s.cuff,v(0.0,0.918+0.038*t,0.007),v(w,0.076,w+0.044),
+            if j%2==0 { scale } else { 0x104a44u32 },0.0,-0.152,0.131-0.05*t)
+    }
+    p.material = 3u32
+    p.draw(p.s.gem,v(0.0,0.988,-0.251),v(0.109,0.182,0.066),gold)
+    p.draw(p.s.gem,v(0.0,0.986,-0.275),v(0.089,0.141,0.056),0x0b5431u32)
+    p.glow(p.s.gem,v(0.0,0.982,-0.304),v(0.021,0.094,0.019),jade,0.82)
+    // A flared hood of articulated scales rises behind the jaw.
+    for side in [-1.0f64,1.0f64] {
+        let prev = v(side*0.176,0.743,-0.031)
+        for i in 0..9 {
+            let t = i.to_f64()/8.0
+            let x = 0.174+0.138*sin(2.57*t)
+            let q = v(side*x,0.728+0.401*t,0.218*t-0.031)
+            p.turn(p.s.gem,q,v(0.171,0.149,0.057),if i%3==0 { 0x158666u32 } else { scale },
+                0.41*side,-0.136,-0.21*side)
+            p.link(p.s.cuff,prev,q,0.024,0.016,gold)
+            prev = q
+        }
+        p.link(p.s.cone,prev,v(side*0.329,1.261,0.25),0.078,0.065,gold)
+        let ear = v(side*0.17,0.864,-0.072)
+        p.lock(ear,ear.add(v(side*0.039, -0.238,0.111+e.sway)),v(side,0.0,0.0),0.098,0.128,INK)
+        // Jaw plates end below the eyes. Two hooked ivory fangs sit
+        // outside the breathing slits and turn towards the chin.
+        let seat = v(0.0,0.71-0.013*e.jaw,-0.116)
+        if side<0.0 { p.turn(p.s.cuff,seat,v(0.352,0.181,0.334),0x102630u32,0.0,0.083,0.0) }
+        let bridge = v(0.0,0.799,-0.271)
+        let corner = v(side*0.161,0.791,-0.128)
+        let lip = v(side*0.082,0.768,-0.257)
+        p.link(p.s.cuff,bridge,lip,0.046,0.044,scale)
+        p.link(p.s.cuff,lip,corner,0.047,0.053,scale)
+        p.link(p.s.cuff,bridge,lip.add(v(0.0,0.016,-0.012)),0.012,0.012,gold)
+        for j in 0..3 {
+            let y = 0.745-0.036*j.to_f64()
+            p.link(p.s.cone,v(side*0.009,y,-0.286),v(side*0.134,y+0.021,-0.239),0.012,0.012,jade)
+        }
+        let hinge = lip.add(v(side*0.016,-0.067,-0.004))
+        p.link(p.s.greave,hinge,lip,0.04,0.044,BONE)
+        p.link(p.s.cone,hinge,v(side*0.062,0.624,-0.294),0.032,0.035,BONE)
+    }
+}
+
+fn Painter.fox(mut p: Painter, e: Expression) {
+    let shell = 0xfff0dau32
+    let dye = 0xd5193du32
+    let gold = 0xe6a345u32
+    p.material = 0u32
+    let tie = v(0.0,1.123,0.178)
+    p.draw(p.s.sphere,v(0.0,0.971,0.051),v(0.408,0.363,0.426),INK)
+    p.link(p.s.cuff,v(0.0,1.067,0.111),tie,0.133,0.116,gold)
+    let r = Scatter { state: 1191u32 }
+    for i in 0..27 {
+        let theta = i.to_f64()*2.399
+        let dir = v(sin(theta),cos(theta),0.0)
+        let end = v(0.173*sin(theta)+1.83*e.sway,1.043+0.109*cos(theta)+r.pick(-0.192,0.175),
+            0.46+r.pick(0.01,0.177)-e.sway)
+        let color = if i%4==0 { 0xb73167u32 } else if i%3==0 { 0x5f2453u32 } else { 0x291e39u32 }
+        p.lock(tie.add(dir.scale(0.038)),end,dir,0.095,0.104,color)
+    }
+    // Glazed porcelain with lacquered markings.
+    p.material = 3u32
+    p.draw(p.s.mask,v(0.0,0.853,-0.159),v(0.394,0.451,0.276),shell)
+    p.draw(p.s.mask,v(0.0,0.759,-0.229),v(0.216,0.24,0.216),shell)
+    for side in [-1.0f64,1.0f64] {
+        let out = v(side,0.0,0.0)
+        let start = v(side*0.044,1.018,-0.213)
+        let end = v(side*0.236,1.282,-0.03)
+        let edge = v(side*0.202,0.907,-0.105)
+        let ridge = v(side*0.136,1.031,-0.033)
+        p.fabric(start,end,edge,shell)
+        p.fabric(start,ridge,end,0xc3a17fu32)
+        p.fabric(edge,end,ridge,0xe3caaeu32)
+        p.fabric(edge,ridge,start,shell)
+        let a = v(side*0.094,1.019,-0.2)
+        let b = v(side*0.219,1.217,-0.087)
+        let c = v(side*0.176,0.977,-0.154)
+        if side>0.0 { p.fabric(a,b,c,dye) } else { p.fabric(a,c,b,dye) }
+        p.link(p.s.cone,c,b,0.019,0.013,gold)
+        for i in 0..5 {
+            let t = i.to_f64()/4.0
+            p.lock(edge,v(side*(0.241+0.048*sin(3.14*t)),0.936-0.233*t,0.118+e.sway),out,0.073,0.113,INK)
+        }
+        // Contiguous strips of lacquer follow the mask surface. Keep
+        // the raised black eye slightly proud of its vermilion outline.
+        for band in 0..2 {
+            let outer = band==0
+            let top = v(side*0.032,0.851,if outer { -0.307 } else { -0.321 })
+            let bottom = top
+            let ink = if outer { dye } else { INK }
+            for i in 1..13 {
+                let t = i.to_f64()/12.0
+                let h = sin(t*3.14159)
+                let wide = h*(if outer { 0.037 } else { 0.023 })
+                let center = v(side*(0.032+0.152*t),0.851+0.073*t*t,(if outer { -0.307 } else { -0.321 })+0.078*t*t)
+                let up = center.add(v(0.0,wide,0.0))
+                let low = center.sub(v(0.0,wide,0.0))
+                if side>0.0 {
+                    if i<12 { p.fabric(top,up,low,ink) }
+                    if i>1 { p.fabric(top,low,bottom,ink) }
+                } else {
+                    if i<12 { p.fabric(top,low,up,ink) }
+                    if i>1 { p.fabric(top,bottom,low,ink) }
+                }
+                top = up
+                bottom = low
+            }
+        }
+        p.glow(p.s.gem,v(side*0.095,0.865,-0.315),v(0.018,0.044,0.014),0xffb232u32,1.22)
+        p.link(p.s.cone,v(side*0.041,0.913,-0.296),v(side*0.121,0.971,-0.246),0.026,0.022,dye)
+        p.link(p.s.cone,v(side*0.078,0.788,-0.309),v(side*0.199,0.826,-0.178),0.027,0.019,dye)
+        p.link(p.s.cone,v(side*0.087,0.751,-0.289),v(side*0.164,0.787,-0.213),0.015,0.018,dye)
+        p.link(p.s.cone,v(0.0,0.711,-0.329),v(side*0.079,0.729,-0.301),0.009,0.01,INK)
+        let knot = v(side*0.197,0.802,-0.089)
+        let bell = knot.add(v(side*(0.031+e.sway),-0.154,0.013+e.sway))
+        p.link(p.s.pillar,knot,bell,0.012,0.011,dye)
+        p.draw(p.s.sphere,knot,uniform(0.037),gold)
+        p.draw(p.s.dome,bell,uniform(0.054),gold)
+        p.link(p.s.greave,bell,bell.add(v(0.025+e.sway,-0.081,0.026)),0.038,0.039,dye)
+    }
+    p.draw(p.s.gem,v(0.0,0.988,-0.276),v(0.047,0.122,0.04),dye)
+    p.draw(p.s.gem,v(0.0,0.993,-0.293),v(0.018,0.08,0.022),gold)
+    p.draw(p.s.sphere,v(0.0,0.757,-0.332),v(0.072,0.037,0.031),INK)
+}

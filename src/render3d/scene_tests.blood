@@ -1,0 +1,84 @@
+namespace game2d.render3d
+
+test "unit primitive faces wind outward with finite unit normals" {
+    let b = MeshBank {}
+    let cube = b.cube()
+    let ball = b.sphere(8,4)
+    assert cube == Mesh { first: 0, count: 36 }
+    assert ball.first == 36 && ball.count == 144
+    assert b.start() == cube.count + ball.count
+    for i in 0u64..b.start() {
+        let j = i*8
+        let p = point(b.vertices[j].to_f64(),b.vertices[j+1].to_f64(),b.vertices[j+2].to_f64())
+        let n = point(b.vertices[j+4].to_f64(),b.vertices[j+5].to_f64(),b.vertices[j+6].to_f64())
+        assert std.f64.abs(n.len_sq()-1.0) < 1e-6
+        assert p.dot(n) > 0.0
+    }
+    let before = b.start()
+    b.triangle(point(0.0,0.0,0.0),point(1.0,0.0,0.0),point(2.0,0.0,0.0))
+    assert b.start() == before
+}
+
+test "nested poses rotate local translations before applying parent translation" {
+    let p = Pose.at(point(4.0,1.0,2.0),std.f64.HALF_PI,0.0,0.0)
+    let local = Pose { pos: point(0.0,2.0,-3.0) }
+    let model = p.child(local).scaled(point(2.0,3.0,4.0))
+    assert model.pos.sub(point(1.0,3.0,2.0)).len_sq() < 1e-20
+    assert model.point(point(1.0,1.0,1.0)).sub(point(5.0,6.0,0.0)).len_sq() < 1e-20
+}
+
+test "batch groups equal meshes and appends the overlay after geometry" {
+    let b = MeshBank {}
+    let cube = b.cube()
+    let ball = b.sphere(5,3)
+    let scene = Scene {}
+    let marker = Instance {
+        mesh: cube, pose: Pose { pos: point(1.0,2.0,3.0) }
+        color: 0xff0080u32, emissive: 0.5, fade_near: 2.0
+    }
+    let item = Instance { mesh: ball, pose: Pose {}, color: 0x00ff00u32 }
+    scene.objects.push(item.clone())
+    scene.objects.push(marker.clone())
+    scene.objects.push(move item)
+    let data = scene.batch()
+    assert data.len() == 60
+    assert data[3] == 1.0f32 && data[7] == 2.0f32 && data[11] == 3.0f32
+    assert data[12] == 1.0f32 && data[13] == 0.0f32 && data[15] == 0.5f32
+    assert data[16] == 0.0f32 && data[17] == 36.0f32 && data[18] == 0.0f32 && data[19] == 2.0f32
+    assert data[36] == 36.0f32 && data[56] == 36.0f32
+    marker.overlay(mut data,0.75)
+    assert data.len() == 80 && data[78] == 1.0f32 && data[79] == 0.75f32
+}
+
+test "3D camera emits the two transforms and three float4 frame uniforms" {
+    let c = Camera { eye: point(0.0,0.0,1.0), target: game2d.math3d.Vec3.zero(), fov_y: std.f64.HALF_PI }
+    let sun = Sun { direction: point(0.0,2.0,0.0), fog: 0.125 }
+    let d = c.uniforms(2.0,sun,2.5)
+    assert d.len() == 44
+    for f in d { assert std.f32.is_finite(f) }
+    assert d[0] == 0.5f32 && d[5] == 1.0f32 && d[11] == -1.0f32
+    assert d[34] == 1.0f32 && d[35] == 2.5f32
+    assert d[37] == 1.0f32 && d[39] == 0.125f32
+    assert d[42] == -1.0f32 && d[43] == 1.0f32
+}
+
+test "material IDs preserve HUD and default geometry codes" {
+    let b = MeshBank {}
+    let scene = Scene {}
+    let first = Instance { mesh: b.cube(), pose: Pose {}, color: 0xffffffu32, material: 5u32 }
+    scene.objects.push(first.clone())
+    let data = scene.batch()
+    first.overlay(mut data,0.5)
+    assert data[18] == 6.0f32 && data[38] == 1.0f32
+}
+
+test "local light records normalize spot direction and cap the frame at eight lights" {
+    let c = Camera { eye: point(0.0,0.0,2.0), target: point(0.0,0.0,0.0) }
+    let d = c.uniforms(1.0,Sun {},0.0)
+    let l = Light { position: point(0.0,1.0,0.0), radius: 5.0, color: point(1.0,0.5,0.0),
+        direction: point(0.0,-3.0,0.0), cone: 0.5 }
+    for _ in 0..8 { assert l.append(mut d) }
+    assert d.len() == 140 && d[47] == 5.0f32 && d[53] == -1.0f32 && d[55] == 0.5f32
+    assert !l.append(mut d)
+    assert d.len() == 140
+}

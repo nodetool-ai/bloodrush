@@ -1,0 +1,291 @@
+namespace game2d.audio3d
+
+/// Wet return gain, low-frequency RT60 in seconds, HF damping and fade
+/// distance inside the bounds in metres. Later overlapping zones take priority.
+@derive(Eq, std.Json)
+pub struct Zone {
+    pub bounds: game2d.physics3d.Aabb = game2d.physics3d.Aabb {
+        center: game2d.math3d.Vec3 {}, half: game2d.math3d.Vec3 {}
+    }
+    pub wet: f64 = 0.22
+    pub decay: f64 = 1.15
+    pub damping: f64 = 0.5
+    pub fade: f64 = 1.0
+}
+
+/// Direct obstruction and strongest visible first-order image-source return.
+/// Delay is relative to the direct sound, in seconds.
+@derive(Copy, Eq)
+pub struct Path {
+    pub occlusion: f64 = 0.0
+    pub reflection: f64 = 0.0
+    pub delay: f64 = 0.0
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Surface {
+    pub absorption: f64 = 0.14
+    pub density: f64 = 1.0
+}
+
+/// World units are metres. Surface i applies to solid i, with defaults
+/// for omitted entries. Reuse collision boxes or supply acoustic proxies.
+@derive(Eq, std.Json)
+pub struct Acoustics {
+    pub solids: Vec<game2d.physics3d.Aabb> = []
+    pub surfaces: Vec<Surface> = []
+    pub zones: Vec<Zone> = []
+    pub outside: Zone = Zone {}
+}
+
+priv fn bound_fx(x: f64, lo: f64, hi: f64) -> f64 {
+    if !std.f64.is_finite(x) { return lo }
+    std.f64.min(hi,std.f64.max(lo,x))
+}
+
+pub fn Acoustics.zone(room: Acoustics, listener: game2d.math3d.Vec3) -> Zone {
+    let result = room.outside.clone()
+    for z in room.zones {
+        let p = listener.sub(z.bounds.center)
+        let h = z.bounds.half
+        let edge = std.f64.min(h.x-std.f64.abs(p.x),std.f64.min(h.y-std.f64.abs(p.y),h.z-std.f64.abs(p.z)))
+        if edge < 0.0 { continue }
+        let u = if z.fade <= 0.0 { 1.0 } else { bound_fx(edge/z.fade,0.0,1.0) }
+        let blend = u*u*(3.0-2.0*u)
+        result.wet = result.wet + blend*(z.wet-result.wet)
+        result.decay = result.decay + blend*(z.decay-result.decay)
+        result.damping = result.damping + blend*(z.damping-result.damping)
+    }
+    result
+}
+
+@derive(Copy)
+priv struct SoundSegment {
+    enter: f64 = 0.0
+    leave: f64 = 1.0
+}
+
+priv fn SoundSegment.clip(mut s: SoundSegment, x: f64, delta: f64, half: f64) -> bool {
+    if std.f64.abs(delta) < 1e-10 { return std.f64.abs(x) < half-1e-8 }
+    let a = (-half-x)/delta
+    let b = (half-x)/delta
+    s.enter = std.f64.max(s.enter,std.f64.min(a,b))
+    s.leave = std.f64.min(s.leave,std.f64.max(a,b))
+    s.leave > s.enter
+}
+
+// Fraction of the open segment in the interior, including embedded emitters.
+priv fn occupied(a: game2d.math3d.Vec3, d: game2d.math3d.Vec3, box: game2d.physics3d.Aabb) -> f64 {
+    let s = SoundSegment {}
+    let p = a.sub(box.center)
+    let h = box.half
+    if !s.clip(p.x,d.x,h.x) || !s.clip(p.y,d.y,h.y) || !s.clip(p.z,d.z,h.z) { return 0.0 }
+    s.leave-s.enter
+}
+
+priv fn Acoustics.surface(room: Acoustics, i: u64) -> Surface {
+    if i < room.surfaces.len() { room.surfaces[i] } else { Surface {} }
+}
+
+priv fn Acoustics.clear_leg(room: Acoustics, start: game2d.math3d.Vec3,
+    end: game2d.math3d.Vec3, skip: u64) -> bool {
+    let d = end.sub(start)
+    for i in 0u64..room.solids.len() {
+        if i != skip && room.surface(i).density > 0.0 && occupied(start,d,room.solids[i]) > 1e-7 { return false }
+    }
+    true
+}
+
+priv fn Acoustics.reflect(room: Acoustics, mut path: Path, i: u64, listener: game2d.math3d.Vec3,
+    source: game2d.math3d.Vec3, direct: f64, axis: game2d.math3d.Vec3, radius: f64) {
+    let box = room.solids[i]
+    let side = listener.sub(box.center).dot(axis)
+    let normal = if side >= 0.0 { axis } else { axis.scale(-1.0) }
+    let a = std.f64.abs(side)-radius
+    let b = source.sub(box.center).dot(normal)-radius
+    if a <= 0.0001 || b <= 0.0001 { return }
+    // Mirror source in the listener-facing plane, intersect the bounded face.
+    let ray = source.sub(normal.scale(2.0*b)).sub(listener)
+    let point = listener.add(ray.scale(a/(a+b)))
+    let p = point.sub(box.center)
+    if std.f64.abs(p.x) > box.half.x+1e-7 || std.f64.abs(p.y) > box.half.y+1e-7 ||
+        std.f64.abs(p.z) > box.half.z+1e-7 { return }
+    let distance = std.f64.sqrt(ray.len_sq())
+    let delay = (distance-direct)/343.0
+    if delay < 0.00005 || delay > 0.06 { return }
+    let reflective = 1.0-bound_fx(room.surface(i).absorption,0.0,1.0)
+    let gain = 0.34*reflective*(1.0+direct)/(1.0+distance)
+    if gain <= path.reflection || !room.clear_leg(listener,point,i) || !room.clear_leg(source,point,i) { return }
+    path.delay = delay
+    path.reflection = gain
+}
+
+pub fn Acoustics.trace(room: Acoustics, listener: game2d.math3d.Vec3, source: game2d.math3d.Vec3) -> Path {
+    let path = Path {}
+    let d = source.sub(listener)
+    let length = std.f64.sqrt(d.len_sq())
+    if !std.f64.is_finite(length) { return path }
+    let depth = 0.0
+    for i in 0u64..room.solids.len() {
+        let box = room.solids[i]
+        let thickness = length*occupied(listener,d,box)
+        if thickness > 0.00001 {
+            depth = depth + (0.6+thickness)*bound_fx(room.surface(i).density,0.0,20.0)
+            continue
+        }
+        room.reflect(mut path,i,listener,source,length,game2d.math3d.Vec3.new(1.0,0.0,0.0),box.half.x)
+        room.reflect(mut path,i,listener,source,length,game2d.math3d.Vec3.new(0.0,1.0,0.0),box.half.y)
+        room.reflect(mut path,i,listener,source,length,game2d.math3d.Vec3.new(0.0,0.0,1.0),box.half.z)
+    }
+    path.occlusion = 1.0-std.f64.exp(-depth)
+    path
+}
+
+// A delay line has one owner. Reads and writes stay inside its allocated ring.
+priv struct DelayLine {
+    cells: Vec<f64>
+    head: u64 = 0
+    low: f64 = 0.0
+    loss: f64 = 0.0
+}
+
+priv fn DelayLine.new(n: u64) -> DelayLine {
+    DelayLine { cells: Vec.filled<f64>(n,0.0) }
+}
+
+priv fn DelayLine.tune(mut line: DelayLine, rt60: f64) {
+    // At RT60, the feedback path must have fallen by 60 dB in amplitude.
+    line.loss = std.f64.exp(-6.907755279*line.cells.len().to_f64()/(48000.0*rt60))
+}
+
+priv fn DelayLine.push(mut line: DelayLine, sample: f64) {
+    line.cells[line.head] = if std.f64.abs(sample) < 1e-24 { 0.0 } else { sample }
+    line.head = line.head+1
+    if line.head == line.cells.len() { line.head = 0 }
+}
+
+priv fn DelayLine.diffuse(mut line: DelayLine, sample: f64) -> f64 {
+    let y = line.cells[line.head]-0.64*sample
+    line.push(sample+0.64*y)
+    y
+}
+
+priv fn DelayLine.read(mut line: DelayLine, damping: f64) -> f64 {
+    line.low = line.low + (1.0-damping)*(line.cells[line.head]-line.low)
+    if std.f64.abs(line.low) < 1e-24 { line.low = 0.0 }
+    line.low*line.loss
+}
+
+@derive(Copy)
+priv struct Tone {
+    low: f64 = 0.0
+    body: f64 = 0.0
+}
+
+priv fn Tone.apply(mut t: Tone, sample: f64, bass: f64, mid: f64, treble: f64) -> f64 {
+    // Complementary first-order splits near 180 Hz and 4 kHz at 48 kHz.
+    t.low = t.low + 0.0232865*(sample-t.low)
+    t.body = t.body + 0.407615*(sample-t.body)
+    mid*sample+(bass-mid)*t.low+(treble-mid)*(sample-t.body)
+}
+
+/// Persistent 48 kHz master bus. Tone, volume, threshold and ceiling use
+/// linear amplitudes. Ratio 1 bypasses compression. Peak and RMS cover
+/// the latest block, gain is the last linked compressor × limiter multiplier.
+/// Clone the master along with the mixer to rewind the tail and dynamics.
+pub struct Master {
+    pub bass: f64 = 1.0
+    pub mid: f64 = 1.0
+    pub treble: f64 = 1.0
+    pub threshold: f64 = 0.5
+    pub ratio: f64 = 2.0
+    pub ceiling: f64 = 0.96
+    pub volume: f64 = 1.0
+    pub peak: f64 = 0.0
+    pub rms: f64 = 0.0
+    pub gain: f64 = 1.0
+    priv left: Tone = Tone {}
+    priv right: Tone = Tone {}
+    priv envelope: f64 = 0.0
+    priv limiting: f64 = 1.0
+    priv wet: f64 = 0.0
+    priv a: DelayLine
+    priv b: DelayLine
+    priv c: DelayLine
+    priv d: DelayLine
+    priv scatter_l: DelayLine
+    priv scatter_r: DelayLine
+    priv spread_l: DelayLine
+    priv spread_r: DelayLine
+}
+
+pub fn Master.new() -> Master {
+    Master {
+        a: DelayLine.new(1103), b: DelayLine.new(1499)
+        c: DelayLine.new(1867), d: DelayLine.new(2081)
+        scatter_l: DelayLine.new(149), scatter_r: DelayLine.new(181)
+        spread_l: DelayLine.new(487), spread_r: DelayLine.new(421)
+    }
+}
+
+priv fn safe_pcm(x: f32) -> f64 {
+    if std.f32.is_finite(x) { x.to_f64() } else { 0.0 }
+}
+
+/// Process interleaved stereo in place. A missing send means silence at
+/// the reverb input while existing tails continue. Ignore an unpaired sample.
+pub fn Master.process(mut m: Master, mut dry: Vec<f32>, send: [f32], zone: Zone) {
+    let target = bound_fx(zone.wet,0.0,1.0)
+    let damping = bound_fx(zone.damping,0.0,0.96)
+    let rt60 = bound_fx(zone.decay,0.08,15.0)
+    m.a.tune(rt60)
+    m.b.tune(rt60)
+    m.c.tune(rt60)
+    m.d.tune(rt60)
+    let threshold = bound_fx(m.threshold,0.001,1.0)
+    let exponent = 1.0/bound_fx(m.ratio,1.0,20.0)-1.0
+    let ceiling = bound_fx(m.ceiling,0.01,1.0)
+    let volume = bound_fx(m.volume,0.0,4.0)
+    let bass = bound_fx(m.bass,0.0,4.0)
+    let mid = bound_fx(m.mid,0.0,4.0)
+    let treble = bound_fx(m.treble,0.0,4.0)
+    m.peak = 0.0
+    let energy = 0.0
+    let frames = dry.len()/2
+    for frame in 0u64..frames {
+        let i = frame*2
+        let sl = if i+1 < send.len() { safe_pcm(send[i]) } else { 0.0 }
+        let sr = if i+1 < send.len() { safe_pcm(send[i+1]) } else { 0.0 }
+        let x = m.spread_l.diffuse(m.scatter_l.diffuse(sl))
+        let y = m.spread_r.diffuse(m.scatter_r.diffuse(sr))
+        let a = m.a.read(damping)
+        let b = m.b.read(damping)
+        let c = m.c.read(damping)
+        let d = m.d.read(damping)
+        // Orthogonal Hadamard feedback with separate left and right drives.
+        m.a.push(0.5*(x+a+b+c+d))
+        m.b.push(0.5*(y+a-b+c-d))
+        m.c.push(0.5*(x+a+b-c-d))
+        m.d.push(0.5*(y+a-b-c+d))
+        m.wet = m.wet + 0.001*(target-m.wet)
+        let l = m.left.apply(safe_pcm(dry[i])+m.wet*(a-d),bass,mid,treble)*volume
+        let r = m.right.apply(safe_pcm(dry[i+1])+m.wet*(b+c),bass,mid,treble)*volume
+
+        // Stereo-linked peak compressor, 10 ms attack and 120 ms release.
+        let peak = std.f64.max(std.f64.abs(l),std.f64.abs(r))
+        let rate = if peak > m.envelope { 0.00208116 } else { 0.000173596 }
+        m.envelope = m.envelope + rate*(peak-m.envelope)
+        let comp = if m.envelope > threshold { std.f64.pow(m.envelope/threshold,exponent) } else { 1.0 }
+        // Zero-latency sample-peak limiter with a 90 ms recovery.
+        m.limiting = m.limiting + 0.000231455*(1.0-m.limiting)
+        if peak*comp*m.limiting > ceiling { m.limiting = ceiling/(peak*comp) }
+        m.gain = comp*m.limiting
+        let out_l = l*m.gain
+        let out_r = r*m.gain
+        dry[i] = out_l.to_f32()
+        dry[i+1] = out_r.to_f32()
+        m.peak = std.f64.max(m.peak,peak*m.gain)
+        energy = energy + out_l*out_l + out_r*out_r
+    }
+    m.rms = if frames == 0 { 0.0 } else { std.f64.sqrt(energy/(2.0*frames.to_f64())) }
+}

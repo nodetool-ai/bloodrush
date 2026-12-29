@@ -1,0 +1,118 @@
+namespace game2d.render3d
+
+@derive(Eq, Show)
+pub struct ObjError {
+    /// One-based line number, or zero for a file-wide error.
+    pub line: u64
+    pub message: str
+}
+
+priv fn obj_number(token: str, line: u64) -> f64 fails { ObjError } {
+    let n = try { std.num.parse_f64(token)? } catch {
+        _ => { fail ObjError { line, message: "Invalid OBJ coordinate" } }
+    }
+    if !std.f64.is_finite(n) || std.f64.abs(n) > 1000000.0 {
+        fail ObjError { line, message: "OBJ coordinate outside +/-1000000" }
+    }
+    // Compute normals on the same positions that will reach the GPU.
+    n.to_f32().to_f64()
+}
+
+priv fn obj_index(token: str, count: u64, line: u64) -> u64 fails { ObjError } {
+    let n = try { std.num.parse_i64(token)? } catch {
+        _ => { fail ObjError { line, message: "Invalid OBJ index" } }
+    }
+    let size = count.to_i64()
+    if n == 0 || n < -size || n > size {
+        fail ObjError { line, message: "OBJ index does not reference an earlier record" }
+    }
+    if n < 0 { (size + n).to_u64() } else { (n - 1).to_u64() }
+}
+
+priv struct ObjGeometry {
+    positions: Vec<game2d.math3d.Vec3> = []
+    texcoords: u64 = 0
+    normals: u64 = 0
+    staged: MeshBank = MeshBank {}
+}
+
+priv fn ObjGeometry.corner(g: ObjGeometry, token: str, line: u64) -> game2d.math3d.Vec3 fails { ObjError } {
+    let fields = token.split("/")
+    if fields.len() > 3 || token.ends_with("/") {
+        fail ObjError { line, message: "Expected v, v/vt, v//vn or v/vt/vn" }
+    }
+    let pos = obj_index(fields[0], g.positions.len(), line)?
+    if fields.len() > 1 && !fields[1].is_empty() {
+        let _ = obj_index(fields[1], g.texcoords, line)?
+    }
+    if fields.len() == 3 {
+        let _ = obj_index(fields[2], g.normals, line)?
+    }
+    g.positions[pos]
+}
+
+priv fn ObjGeometry.face(mut g: ObjGeometry, words: [str], line: u64) fails { ObjError } {
+    let n = words.len() - 1
+    if n < 3 || n > 256 { fail ObjError { line, message: "Expected 3 to 256 face corners" } }
+    if g.staged.start() / 3 + n - 2 > 100000 {
+        fail ObjError { line, message: "OBJ exceeds 100000 triangles" }
+    }
+    let p: Vec<game2d.math3d.Vec3> = []
+    for i in 1..words.len() { p.push(g.corner(words[i], line)?) }
+    let normal = p[1].sub(p[0]).cross(p[2].sub(p[0]))
+    for i in 0..n {
+        let a = p[i]
+        let b = p[(i+1) % n]
+        let c = p[(i+2) % n]
+        if b.sub(a).cross(c.sub(a)).dot(normal) <= 0.0 {
+            fail ObjError { line, message: "Expected a non-degenerate convex OBJ face" }
+        }
+    }
+    for i in 2..n {
+        // A self-intersecting face can turn consistently at every vertex
+        // yet reverse winding inside the fan.
+        if p[i-1].sub(p[0]).cross(p[i].sub(p[0])).dot(normal) <= 0.0 {
+            fail ObjError { line, message: "Invalid OBJ triangle fan" }
+        }
+        g.staged.triangle(p[0], p[i-1], p[i])
+    }
+}
+
+/// Append one flat-shaded Wavefront OBJ mesh, leaving the bank unchanged
+/// on failure. Input uses xyz positions and convex faces. Indices may be
+/// positive or relative to earlier records. UVs and normals are validated
+/// but discarded, as are material, group and smoothing declarations.
+pub fn MeshBank.obj(mut bank: MeshBank, source: str) -> Mesh fails { ObjError } {
+    let tail = if source.ends_with("\n") { 0u64 } else { 1u64 }
+    if source.len() > 4194304 || source.count("\n") + tail > 300000 {
+        fail ObjError { line: 0, message: "OBJ exceeds 4 MiB or 300000 lines" }
+    }
+    let g = ObjGeometry {}
+    let line: u64 = 0
+    for raw in source.lines() {
+        line = line + 1
+        if raw.len() > 16384 { fail ObjError { line, message: "OBJ line exceeds 16384 bytes" } }
+        let words = raw.splitn("#", 2)[0].split_whitespace()
+        if words.is_empty() { continue }
+        let kind = words[0]
+        if kind == "v" {
+            if words.len() != 4 { fail ObjError { line, message: "Expected v x y z" } }
+            if g.positions.len() >= 100000 { fail ObjError { line, message: "OBJ exceeds 100000 positions" } }
+            g.positions.push(point(obj_number(words[1], line)?, obj_number(words[2], line)?, obj_number(words[3], line)?))
+        } else if kind == "vt" || kind == "vn" {
+            if words.len() > 4 || words.len() < 2 || (kind == "vn" && words.len() != 4) {
+                fail ObjError { line, message: "Invalid OBJ texture coordinate or normal" }
+            }
+            for i in 1..words.len() { let _ = obj_number(words[i], line)? }
+            if kind == "vt" { g.texcoords = g.texcoords + 1 } else { g.normals = g.normals + 1 }
+        } else if kind == "f" {
+            g.face(words, line)?
+        } else if kind != "o" && kind != "g" && kind != "s" && kind != "mtllib" && kind != "usemtl" {
+            fail ObjError { line, message: "Unsupported OBJ record" }
+        }
+    }
+    if g.staged.start() == 0 { fail ObjError { line: 0, message: "OBJ contains no triangles" } }
+    let first = bank.start()
+    bank.vertices.append_copy(g.staged.vertices)
+    bank.finish(first)
+}

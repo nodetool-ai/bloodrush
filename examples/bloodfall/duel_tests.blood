@@ -1,0 +1,163 @@
+namespace game2d.bloodfall
+
+test "opponents close on a stationary player and can win" {
+    let g = Duel.new()
+    let start = g.foe.pos.sub(g.hero.pos).len_sq()
+    g.step(Command {})
+    assert g.foe.pos.sub(g.hero.pos).len_sq() < start
+    for _ in 0..1600 { g.step(Command {}) }
+    assert g.finished() && g.hero.health == 0 && g.round == 1
+}
+
+test "timed guard creates a counter window, late inputs cannot undo a cut" {
+    let g = Duel.new()
+    g.hero.pos = v(-1.0,0.0,0.0)
+    g.foe.pos = v(1.0,0.0,0.0)
+    g.foe.attack(false,3)
+    let late = g.clone()
+    let roll = g.clone()
+    g.step(Command { guard: true })
+    roll.step(Command { roll: true })
+    for _ in 0..8 {
+        g.step(Command {})
+        roll.step(Command {})
+        late.step(Command {})
+    }
+    assert g.parries == 1 && g.focus == 1 && g.hero.health == 100
+    assert g.foe.stun > 0 && g.bursts[0].sparks
+    assert late.hero.health < 100 && !late.bursts[0].sparks
+    assert roll.cooldown > 0 && roll.hero.health == 100
+    for _ in 0..24 { g.step(Command { heavy: true }) }
+    assert g.foe.health == 42 && g.bursts.len() == 2 && g.hits==1
+}
+
+test "charged heavy spends focus on contact, misses leave it intact" {
+    let g = Duel.new()
+    g.focus = 3
+    g.foe.pos = g.hero.pos.add(v(5.8,0.0,0.0))
+    g.wait = 100
+    g.step(Command { heavy: true })
+    for _ in 0..52 { g.step(Command {}) }
+    assert g.focus == 3 && g.bursts.is_empty()
+    g.foe.pos = g.hero.pos.add(v(1.7,0.0,0.0))
+    g.step(Command { heavy: true })
+    for _ in 0..25 { g.step(Command {}) }
+    assert g.focus == 0 && g.foe.health == 12 && g.bursts.len() == 1
+}
+
+test "showcase clears the campaign with bounded blood and a reproducible state" {
+    let g = Duel.new()
+    let copy = Duel.new()
+    let contacts: u64 = 0
+    for _ in 0..3500 {
+        let c = g.pilot()
+        g.step(c)
+        copy.step(c)
+        for hit in g.bursts {
+            if hit.player && hit.born==g.frame && !hit.sparks { contacts = contacts+1 }
+        }
+        assert g.hits==contacts && g.hits==copy.hits
+        assert g.hero.health == copy.hero.health && g.foe.health == copy.foe.health
+        assert g.bursts.len() < 80
+        if g.finished() { break }
+    }
+    assert g.round == 3 && g.hero.health > 0 && g.foe.health == 0 && g.parries >= 3
+}
+
+test "keyboard maps attack edges and movement axes" {
+    assert controls(1073741824u32).cut && controls(512u32).cut
+    assert controls(2147483648u32).guard && controls(4194304u32).heavy
+    let cmd = controls(32u32 | 64u32 | 16384u32)
+    assert cmd.roll && cmd.x < 0.0 && cmd.z < 0.0
+}
+
+test "linked cuts lift the opponent and the pursuit lands with a delayed crash" {
+    let g = Duel.new()
+    let rising = false
+    let airborne = false
+    for _ in 0..150 {
+        g.step(g.pilot())
+        if g.hero.stage == 2 && g.foe.height() > 0.1 {
+            assert !g.can_act(Command { cut: true })
+            if g.can_act(Command { heavy: true }) { rising = true }
+        }
+        if g.hero.stage == 3 && g.hero.height() > 0.7 && g.foe.height() > 0.7 {
+            airborne = true
+            let shot = g.shot()
+            assert shot.camera.target.y > 1.4
+            assert g.hero.feet.len() == 2
+        }
+        for edge in g.hero.trail {
+            let length = edge.tip.sub(edge.guard).len_sq()
+            assert length > 1.25 && length < 1.85 && g.tick <= edge.tick+7
+        }
+        if g.cue == "crash" { break }
+    }
+    assert rising && airborne && g.cue == "crash" && g.foe.height() == 0.0
+}
+
+test "a dash can cancel into a rushing blade after the opening steps" {
+    let g = Duel.new()
+    g.wait = 100
+    g.step(Command { roll: true, x: 1.0 })
+    assert !g.can_act(Command { cut: true })
+    for _ in 0..4 { g.step(Command {}) }
+    g.step(Command { cut: true })
+    assert g.hero.dash == 0 && g.hero.rush
+    for _ in 0..8 { g.step(Command {}) }
+    assert g.foe.health < g.foe.maximum && g.hero.trail.len() > 1
+}
+
+test "a follow-up needs a second timed guard" {
+    let g = Duel.new()
+    g.foe.pos = g.hero.pos.add(v(1.9,0.0,0.0))
+    g.foe.attack(false,3)
+    g.foe.volley = 1
+    g.step(Command { guard: true })
+    for _ in 0..14 { g.step(Command {}) }
+    assert g.parries == 1 && g.foe.windup > 0
+    let late = g.clone()
+    for _ in 0..25 {
+        g.step(Command { guard: g.foe.windup == 4 })
+        late.step(Command {})
+    }
+    assert g.parries == 2 && g.hero.health == 100 && late.hero.health < 100
+}
+
+test "tailored geometry has unit normals and all eight katanas converge at the tracked tip" {
+    let b = game2d.render3d.MeshBank {}
+    let s = Shapes.build(mut b)
+    assert s.faces.len()==FIGHTERS*JAWS
+    assert s.blades.len()==FIGHTERS
+    let meshes = s.faces.clone()
+    for m in s.blades { meshes.push(m) }
+    for m in [s.skirt,s.sleeve,s.robe,s.lame,s.boot,s.outsole,s.lock,s.saya,s.trouser,s.hat,s.cowl,s.stud,s.vein] {
+        meshes.push(m)
+    }
+    for m in meshes {
+        assert m.count > 0 && m.count%3 == 0
+        for i in m.first..(m.first+m.count) {
+            let k = i*8
+            let n = v(b.vertices[k+4].to_f64(),b.vertices[k+5].to_f64(),b.vertices[k+6].to_f64())
+            assert n.len_sq() > 0.999 && n.len_sq() < 1.001
+        }
+    }
+    let g = Duel.new()
+    let form = g.hero.form(0.0,0)
+    let edge = form.edge(0)
+    let tip = steel_point(1.0,1.0,2)
+    assert tip.sub(steel_point(1.0,-1.0,0)).len_sq() < 0.000001
+    assert edge.guard.add(form.direction.scale(tip.y)).add(form.bend.scale(tip.z)).sub(edge.tip).len_sq() < 0.000001
+    for m in s.blades {
+        let apex: u64 = 0
+        for i in m.first..(m.first+m.count) {
+            let k = i*8
+            let p = v(b.vertices[k].to_f64(),b.vertices[k+1].to_f64(),b.vertices[k+2].to_f64())
+            if p.y > 1.239 {
+                assert p.sub(tip).len_sq() < 0.000001
+                apex = apex+1
+            }
+        }
+        assert apex >= 10
+    }
+}

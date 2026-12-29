@@ -1,0 +1,250 @@
+namespace game2d.bloodfall
+
+// The two moves assigned to each fighter use the ordinary hit, parry,
+// hit-stop and recovery clocks. Follow-up strikes only start on contact.
+fn Technique.ranged(t: Technique) -> bool { t==.FireWave || t==.Bell }
+
+fn Technique.finisher(t: Technique) -> bool {
+    t==.BloodArt || t==.Sundown || t==.Burial || t==.Eruption || t==.Whiteout ||
+        t==.Storm || t==.Siphon || t==.Tails
+}
+
+fn Technique.skill(t: Technique) -> bool {
+    t==.Lotus || t==.Ward || t==.Wing || t.ranged() || t==.IceFang || t==.Hook || t==.Veil
+}
+
+fn Technique.powered(t: Technique) -> bool { t.skill() || t.finisher() }
+
+fn Technique.last_beat(t: Technique) -> u64 {
+    if t==.Whiteout { 2u64 }
+    else if t==.Burial || t==.Lotus || t==.Ward || t==.Tails { 1u64 }
+    else { 0u64 }
+}
+
+fn Technique.recharge(t: Technique) -> u64 {
+    match t {
+        .Lotus => 112u64
+        .Ward => 98u64
+        .Wing => 117u64
+        .FireWave => 142u64
+        .IceFang => 164u64
+        .Bell => 153u64
+        .Hook => 102u64
+        .Veil => 133u64
+        _ => 0u64
+    }
+}
+
+fn Technique.tell(t: Technique) -> u64 {
+    match t {
+        .Lotus => 8u64
+        .Ward => 0u64
+        .Sundown => 23u64
+        .Wing => 26u64
+        .Burial => 15u64
+        .FireWave => 17u64
+        .Eruption => 18u64
+        .IceFang => 13u64
+        .Whiteout => 11u64
+        .Bell => 19u64
+        .Storm => 22u64
+        .Hook => 12u64
+        .Siphon => 17u64
+        .Veil => 10u64
+        .Tails => 14u64
+        _ => 12u64
+    }
+}
+
+fn Blade.power_strike(b: Blade) -> Strike {
+    let first = b.beat==0
+    match b.art {
+        .Lotus => if first {
+            Strike { reach: 2.32, stride: 1.39, travel: 6, recovery: 25, damage: 11, stagger: 18, pause: 3, push: 0.051 }
+        } else {
+            Strike { reach: 2.38, stride: 0.78, recovery: 25, damage: 16, stagger: 16, pause: 5, push: 0.196 }
+        }
+        .Ward => Strike { reach: 2.54, stride: 2.19, travel: 6, recovery: 28, damage: 34, stagger: 26, pause: 7, push: 0.307 }
+        .Sundown => Strike { reach: 2.54, stride: 1.87, travel: 11, recovery: 43, damage: 78, stagger: DOWN_TIME, pause: 12, push: 0.317 }
+        .Wing => Strike { reach: 2.29, stride: 1.18, travel: 8, brake: 1.71, recovery: 23, damage: 25, stagger: 21, pause: 5, push: 0.229 }
+        .Burial => if first {
+            Strike { reach: 2.39, stride: 2.22, travel: 9, recovery: 29, damage: 23, stagger: 31, pause: 5, push: 0.11 }
+        } else {
+            Strike { reach: 2.51, stride: 1.47, travel: 8, recovery: 36, damage: 49, stagger: 29, pause: 10, push: 0.23 }
+        }
+        .FireWave => Strike { reach: 5.96, stride: 0.384, brake: 2.28, recovery: 39, damage: 20, stagger: 22, pause: 6, push: 0.241 }
+        .Eruption => Strike { reach: 2.52, stride: 2.11, travel: 7, recovery: 37, damage: 71, stagger: 31, pause: 10, push: 0.468 }
+        .IceFang => Strike { reach: 2.53, stride: 1.71, travel: 9, brake: 2.098, recovery: 24, damage: 15, stagger: 44, pause: 6, push: 0.023 }
+        .Whiteout => if b.beat<2 {
+            Strike { reach: 2.39, stride: if first { 2.23 } else { 0.66 }, travel: 7, recovery: 25, damage: 18, stagger: 22, pause: 4, push: 0.058 }
+        } else {
+            Strike { reach: 2.45, stride: 1.47, travel: 6, recovery: 34, damage: 36, stagger: 24, pause: 8, push: 0.337 }
+        }
+        .Bell => Strike { reach: 4.81, stride: 0.16, brake: 2.32, recovery: 42, damage: 18, stagger: DOWN_TIME, pause: 6, push: 0.16 }
+        .Storm => Strike { reach: 2.52, stride: 2.54, travel: 12, recovery: 39, damage: 62, stagger: 54, pause: 11, push: 0.073 }
+        .Hook => Strike { reach: 2.56, stride: 1.57, travel: 7, brake: 2.156, recovery: 21, damage: 14, stagger: 35, pause: 5, push: -0.242 }
+        .Siphon => Strike { reach: 2.48, stride: 2.17, travel: 8, brake: 1.659, recovery: 35, damage: 54, stagger: 26, pause: 9, push: 0.28 }
+        .Veil => Strike { reach: 2.37, stride: 2.23, travel: 8, recovery: 28, damage: 22, stagger: 30, pause: 4, push: 0.025 }
+        .Tails => if first {
+            Strike { reach: 2.42, stride: 2.76, travel: 8, recovery: 38, damage: 24, stagger: 36, pause: 5, push: 0.0 }
+        } else {
+            Strike { reach: 2.44, stride: 0.98, recovery: 33, damage: 46, stagger: DOWN_TIME, pause: 9, push: 0.273 }
+        }
+        _ => Strike { reach: 0.0, stride: 0.0, recovery: 0, damage: 0, stagger: 0, pause: 0, push: 0.0 }
+    }
+}
+
+@derive(Copy, Eq)
+enum Power {
+    Signature
+    Finisher
+}
+
+fn Blade.power(mut b: Blade, move_type: Power, cpu: bool) {
+    let school = fighter(b.style)
+    let full = move_type==.Finisher
+    let art = if full { school.finisher } else { school.skill }
+    if !full { b.recharge = art.recharge() }
+    if art==.Ward {
+        b.interrupt(0)
+        b.motion.from = b.motion.key.clone()
+        b.motion.reaction = 0
+        b.art = .Ward
+        b.beat = 0
+        b.guard = 26
+        b.recovery = 39
+        return
+    }
+    if art==.Wing { b.leave_ground(b.facing().z.scale(-1.0)) }
+    // Give the CPU a readable tell. The jump and its arcs always have
+    // the same duration so the cut still lands on the descending limb.
+    let delay = if cpu && art!=.Wing { if full { 34u64 } else { 29u64 } } else { art.tell() }
+    b.technique(art,delay)
+    b.rush = art==.Veil || art==.Tails || art==.BloodArt || art==.Lotus || art==.Whiteout
+    b.vault = art==.Storm
+}
+
+fn Blade.respond(mut b: Blade, target: game2d.math3d.Vec3) {
+    if b.echo==0 { return }
+    b.echo = b.echo-1
+    if b.echo>0 { return }
+    let beat = b.beat+1
+    let art = b.art
+    let delay = if art==.Burial { 8u64 } else if art==.Whiteout && beat==1 { 4u64 } else { 6u64 }
+    b.face(target)
+    b.deflect = 0
+    b.technique(art,delay)
+    b.beat = beat
+    if art==.Burial {
+        b.vault = true
+        b.air = 25
+        b.fall = 0.0
+    }
+}
+
+// One wave travels along the line of the cast. The other spreads as a
+// circle on the paving. Both expire before recovery ends. A timed dodge
+// can let the front pass, but a guard has to meet it on the arriving tick.
+@derive(Copy)
+struct Wave {
+    origin: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    axis: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    radius: f64 = 0.0
+}
+
+const WAVE_FRONT: f64 = 0.261
+const WAVE_BACK: f64 = 0.321
+const FIRE_WIDTH: f64 = 0.742
+
+fn Technique.wave_start(t: Technique) -> f64 { if t==.Bell { 0.48 } else { 1.094 } }
+fn Technique.wave_speed(t: Technique) -> f64 { if t==.Bell { 0.182 } else { 0.189 } }
+
+// A negative result means the target has stepped out of the fire lane.
+fn Wave.distance(w: Wave, pos: game2d.math3d.Vec3, low: bool) -> f64 {
+    let offset = pos.sub(w.origin)
+    if low { return std.f64.sqrt(offset.len_sq()) }
+    let along = offset.dot(w.axis)
+    if offset.sub(w.axis.scale(along)).len_sq()<FIRE_WIDTH*FIRE_WIDTH { along } else { -1.0 }
+}
+
+fn Blade.send_wave(mut b: Blade, released: bool, target: Blade) -> bool {
+    if !b.art.ranged() { return released }
+    let low = b.art==.Bell
+    if released {
+        b.wave = Wave { origin: b.pos, axis: v(-sin(b.yaw),0.0,-cos(b.yaw)), radius: b.art.wave_start() }
+    }
+    if b.wave.radius==0.0 { return false }
+    let old = b.wave.radius
+    b.wave.radius = old+b.art.wave_speed()
+    let radial = b.wave.distance(target.pos,low)
+    let inside = radial>=old-WAVE_BACK && radial<=b.wave.radius+WAVE_FRONT
+    let valid = inside && radial<=b.strike().reach && target.down==0 && target.dash==0 &&
+        target.height()<=if low { 0.128 } else { 0.81 }
+    if valid || b.wave.radius>b.strike().reach { b.wave.radius = 0.0 }
+    valid
+}
+
+// A connected Veil Step carries the attacker around the defender on
+// the side away from the camera. Keep the camera heading across the pass.
+const PASS_TIME: u64 = 13
+@derive(Copy)
+struct Pass {
+    age: u64 = 0
+    player: bool = true
+    start: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+fn Duel.cross_lane(mut g: Duel) {
+    let pass = g.passage
+    let a = if pass.player { g.hero.clone() } else { g.foe.clone() }
+    let b = if pass.player { g.foe.clone() } else { g.hero.clone() }
+    let u = ease(pass.age.to_f64()/PASS_TIME.to_f64())
+    let side = v(-pass.start.z,0.0,pass.start.x)
+    if side.dot(v(sin(g.orbit),0.0,cos(g.orbit)))>0.0 { side = side.scale(-1.0) }
+    let delta = pass.start.scale(cos(3.14159265*u)).add(side.scale(sin(3.14159265*u)))
+    a.pos = b.pos.add(delta)
+    a.face(b.pos)
+    b.face(a.pos)
+    if pass.player { g.hero = move a; g.foe = move b } else { g.foe = move a; g.hero = move b }
+    g.confine_pair()
+    if pass.age==PASS_TIME {
+        g.flipped = !g.flipped
+        g.passage = Pass {}
+    } else { g.passage.age = pass.age+1 }
+}
+
+fn Blade.slam(b: Blade) -> bool { b.stage==3 || (b.art==.Burial && b.beat>0) }
+
+fn Technique.hint(t: Technique) -> str {
+    match t {
+        .Lotus => "A QUICK CUT FLOWS INTO A REVERSE STROKE ON HIT"
+        .BloodArt => "RUSH FORWARD AND DRAW THROUGH THE WAIST"
+        .Ward => "CATCH A SWORD BLOW TO COUNTER AUTOMATICALLY"
+        .Sundown => "POWER THROUGH A LIGHT HIT AND KNOCK THEM FLAT"
+        .Wing => "VAULT OVER A SWEEP THEN CUT AND SPRING AWAY"
+        .Burial => "LAUNCH THEM THEN FOLLOW WITH A DIVING SLAM"
+        .FireWave => "SEND A LINE OF FIRE ACROSS THE COURTYARD"
+        .Eruption => "LAUNCH THEM ON A PILLAR OF FLAME"
+        .IceFang => "FREEZE THEM IN PLACE TO SET UP A SECOND HIT"
+        .Whiteout => "CARVE AN X THEN FINISH WITH A LEVEL CUT"
+        .Bell => "RING THE GROUND TO DROP A STANDING TARGET"
+        .Storm => "LEAP AND CALL DOWN LIGHTNING FOR A LONG STUN"
+        .Hook => "PULL THEM CLOSE ENOUGH TO GRAB WITH G"
+        .Siphon => "DRAIN UP TO 22 HEALTH INTO YOUR OWN BLADE"
+        .Veil => "CUT AND SLIP BEHIND THEM TO SWITCH SIDES"
+        .Tails => "CROSS BEHIND THEM THEN CUT THEM DOWN"
+        _ => ""
+    }
+}
+
+fn Technique.lesson_range(t: Technique) -> f64 {
+    match t {
+        .FireWave => 5.32
+        .Bell => 4.27
+        .Ward => 2.23
+        .Veil => 3.96
+        .Wing => 4.08
+        .Lotus => 2.89
+        _ => 3.53
+    }
+}

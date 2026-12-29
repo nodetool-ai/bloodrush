@@ -1,0 +1,172 @@
+namespace game2d.skyward
+
+// Cosmetic state is advanced on simulation ticks so stream and still captures
+// agree. None of the animation or cloth feeds back into the physics controller.
+struct MotionState {
+    phase: f64 = 0.0
+    run: f64 = 0.0
+    flight: f64 = 0.0
+    landing: f64 = 0.0
+    compression: f64 = 0.0
+    compression_rate: f64 = 0.0
+    last_vertical: f64 = 0.0
+    bank: f64 = 0.0
+    gaze_yaw: f64 = 0.0
+    gaze_pitch: f64 = 0.0
+    grounded: bool = true
+    takeoff: f64 = 0.0
+    anchors: Vec<game2d.math3d.Vec3> = []
+    feet: Vec<game2d.math3d.Vec3> = []
+    edge: Vec<game2d.math3d.Vec3> = []
+    last_edge: Vec<game2d.math3d.Vec3> = []
+    previous_yaw: f64 = 0.0
+    scarf: Vec<game2d.math3d.Vec3> = []
+    last: Vec<game2d.math3d.Vec3> = []
+}
+
+fn MotionState.update(mut m: MotionState, g: Game, reset: bool) {
+    if reset { m = MotionState {} }
+    let p = g.player
+    let speed = std.f64.clamp(std.f64.sqrt(p.velocity.x*p.velocity.x+p.velocity.z*p.velocity.z)/
+        std.f64.max(0.001,g.config.speed),0.0,1.0)
+    m.phase = m.phase+0.29*speed
+    m.run = m.run+(speed-m.run)*0.28
+    let air = if p.grounded { 0.0 } else { 1.0 }
+    m.flight = m.flight+(air-m.flight)*0.31
+    m.landing = if !m.grounded && p.grounded { 1.0 } else { m.landing*0.79 }
+    m.takeoff = if m.grounded && !p.grounded && p.velocity.y > 0.0 { 1.0 } else { m.takeoff*0.81 }
+    // A one-shot impulse drives an underdamped spring. Read the fall speed
+    // from the previous tick, before the controller cancelled it on contact.
+    if !m.grounded && p.grounded {
+        m.compression_rate = 0.058*std.f64.clamp(-m.last_vertical/10.0,0.22,1.25)
+    }
+    m.last_vertical = p.velocity.y
+    m.compression_rate = 0.73*m.compression_rate-0.155*m.compression
+    m.compression = std.f64.clamp(m.compression+m.compression_rate,-0.035,0.13)
+    m.grounded = p.grounded
+    m.plant(g)
+    let turn = if m.scarf.is_empty() { 0.0 } else { sin(p.yaw-m.previous_yaw) }
+    m.previous_yaw = p.yaw
+    let lean = std.f64.clamp(turn*1.65,-0.24,0.24)*speed*(1.0-0.52*m.flight)
+    m.bank = m.bank+(lean-m.bank)*0.27
+    m.look(g)
+    // Verlet integration in neck space. A pin at each root and a projection
+    // after each step constrain length, even when the player reverses course.
+    for j in 0..2 {
+        let tail = v(-0.219,0.993,0.331)
+        let width = v(0.10,0.0,0.0)
+        let count = if j == 0 { 9u64 } else { 6u64 }
+        for i in 0..count {
+            let k = j*9+i
+            let f = (i+1).to_f64()/count.to_f64()
+            let wave = 6.0*f-0.108*g.tick.to_f64()+j.to_f64()
+            let wind = v(-0.67+0.43*speed+0.35*sin(wave)-2.4*turn*f,
+                -0.5+0.69*speed-0.042*p.velocity.y-0.23*j.to_f64()+0.22*cos(wave),
+                0.62+0.61*speed)
+            let rest = wind.normalized().scale(0.152)
+            if k >= m.scarf.len() {
+                m.scarf.push(tail.add(rest))
+                m.last.push(tail.add(rest))
+            }
+            let old = m.scarf[k]
+            let predicted = old.add(old.sub(m.last[k]).scale(0.74)).add(wind.scale(0.012))
+            let delta = predicted.sub(tail).scale(0.86).add(rest.scale(0.14)).normalized()
+            // Reject inward motion at the backpack and keep the centerline
+            // above the ground. Project before enforcing the segment length.
+            if tail.z < 0.50 { delta.z = std.f64.max(0.44,delta.z) }
+            if tail.y < 0.28 { delta.y = std.f64.max(0.0,delta.y) }
+            delta = delta.normalized()
+            tail = tail.add(delta.scale(0.152))
+            // A second Verlet particle per row drives twist. Constrain the
+            // cross thread to its tapered width and remove shear relative
+            // to the centerline. The opposite edge mirrors this particle.
+            if k >= m.edge.len() {
+                m.edge.push(tail.add(width))
+                m.last_edge.push(tail.add(width))
+            }
+            let edge = m.edge[k]
+            let curl = delta.cross(width).scale(0.067*sin(wave)+turn*0.23)
+            let next = edge.add(edge.sub(m.last_edge[k]).scale(0.71)).add(wind.scale(0.012)).add(curl)
+            let span = next.sub(tail).scale(0.45).add(width.scale(0.55))
+            span = span.sub(delta.scale(delta.dot(span)))
+            if span.len_sq() < 1e-10 {
+                span = if std.f64.abs(delta.y) < 0.95 { v(0.0,1.0,0.0).cross(delta) } else { v(0.0,0.0,1.0).cross(delta) }
+            }
+            width = span.normalized().scale(0.105-0.037*f)
+            m.last_edge[k] = edge
+            m.edge[k] = tail.add(width)
+            m.scarf[k] = tail
+            m.last[k] = old
+        }
+    }
+}
+
+fn MotionState.stride(m: MotionState) -> f64 {
+    sin(m.phase)*m.run*(1.0-m.flight)+m.flight*0.63
+}
+
+// Track contact in world space through turns. Release the anchor during the
+// swing or when it drifts beyond the reach of the leg. Probe each sole against
+// the course independently so a foot over a ledge can drop below the other.
+priv fn MotionState.plant(mut m: MotionState, g: Game) {
+    let root = game2d.render3d.Pose.at(g.player.feet,g.player.yaw,0.0,0.0)
+    for i in 0u64..2u64 {
+        let side = 2.0*i.to_f64()-1.0
+        let swing = 0.125*std.f64.max(0.0,side*cos(m.phase))*m.run
+        let lift = swing*(1.0-m.flight)+m.flight*(0.095+side*0.056)+m.takeoff*0.058
+        let goal = v(side*0.154,0.118+lift,-0.234*side*m.stride())
+        let world = root.point(goal)
+        if i >= m.anchors.len() {
+            m.anchors.push(world)
+            m.feet.push(goal)
+        }
+        let stance = m.grounded && swing < 0.012 && m.flight < 0.1
+        if stance {
+            let drift = m.anchors[i].sub(world)
+            let planar = v(drift.x,0.0,drift.z)
+            if planar.len_sq() > 0.09 { world = world.add(planar.normalized().scale(0.09)) }
+            else { world = world.add(planar) }
+        }
+        if m.grounded {
+            let level = -0.07
+            for island in g.islands {
+                let top = island.center.y+island.half.y-root.pos.y
+                if top <= 0.16 && std.f64.abs(world.x-island.center.x) <= island.half.x &&
+                    std.f64.abs(world.z-island.center.z) <= island.half.z {
+                    level = std.f64.max(level,top)
+                }
+            }
+            world.y = root.pos.y+0.118+level+if stance { 0.0 } else { lift }
+        }
+        m.anchors[i] = world
+        let d = world.sub(root.pos)
+        m.feet[i] = v(root.x.dot(d),d.y,root.z.dot(d))
+    }
+}
+
+// Track the next uncollected crystal or the arch. Fade the gaze when the
+// goal passes behind the head to avoid snapping through the +/-pi seam.
+priv fn MotionState.look(mut m: MotionState, g: Game) {
+    let point = g.goal()
+    if g.score == g.crystals.len() { point.y = point.y+1.4 }
+    let delta = point.sub(g.player.feet)
+    let side = cos(g.player.yaw)*delta.x-sin(g.player.yaw)*delta.z
+    let forward = -sin(g.player.yaw)*delta.x-cos(g.player.yaw)*delta.z
+    let distance = std.f64.sqrt(side*side+forward*forward)
+    let focus = std.f64.clamp(forward/std.f64.max(distance,0.01)+0.4,0.0,1.0)*
+        std.f64.clamp(distance/1.5,0.0,1.0)
+    let yaw = std.f64.clamp(std.f64.atan2(-side,std.f64.max(0.01,forward)),-0.58,0.58)
+    let pitch = std.f64.clamp(std.f64.atan2(delta.y-1.23,std.f64.max(0.01,distance)),-0.31,0.27)
+    m.gaze_yaw = m.gaze_yaw+(yaw*focus-m.gaze_yaw)*0.18
+    m.gaze_pitch = m.gaze_pitch+(pitch*focus-m.gaze_pitch)*0.14
+}
+
+// Rotate around the pelvis so the upper body can bank without dragging
+// the boots off their planted contacts.
+fn MotionState.torso(m: MotionState, bounce: f64) -> game2d.render3d.Pose {
+    let pivot = v(0.0,0.47,0.0)
+    let frame = game2d.render3d.Pose.at(v(0.0,bounce,0.0),-0.095*m.stride(),
+        -0.095*m.run-0.92*m.compression+0.052*m.takeoff,0.019*m.stride()+m.bank)
+    frame.pos = frame.pos.add(pivot).sub(frame.direction(pivot))
+    frame
+}

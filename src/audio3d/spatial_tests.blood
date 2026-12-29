@@ -1,0 +1,137 @@
+namespace game2d.audio3d
+
+test "binaural impulse arrives first at near ear, rotates and has a filtered far ear" {
+    let m = SpatialMixer.new()
+    let clip = m.mono([1.0f32])
+    let e = Emitter { position: game2d.math3d.Vec3 { x: 1.0 }, send: 0.5 }
+    assert m.play_at(clip,e,100) > 0
+    let a = m.mix(Listener {})
+    assert a.dry.len() == 1600 && a.send.len() == 1600
+    for i in 0u64..201u64 { assert a.dry[i] == 0.0f32 }
+    assert a.dry[201] > 0.9f32 && a.send[201] == a.dry[201]*0.5f32
+    assert a.dry[260] == 0.0f32 && a.dry[262] > 0.0f32 && a.dry[262] < 0.2f32
+    assert a.dry[264] > 0.0f32
+    assert m.voice_count() == 0
+    let _ = m.play_at(clip,e,100)
+    let b = m.mix(Listener { forward: game2d.math3d.Vec3 { z: 1.0 } })
+    for i in 0u64..800u64 {
+        assert a.dry[2*i] == b.dry[2*i+1]
+        assert a.dry[2*i+1] == b.dry[2*i]
+    }
+    m.binaural = false
+    let _ = m.play(clip,e)
+    let c = m.mix(Listener {})
+    for i in 0u64..800u64 { assert c.dry[2*i] == 0.0f32 }
+}
+
+test "radial Doppler shifts arrival, with no shift for matched velocity" {
+    let m = SpatialMixer.new()
+    let data = Vec.filled<f32>(600,0.0f32)
+    data[400] = 1.0f32
+    let clip = m.mono(move data)
+    let e = Emitter { position: game2d.math3d.Vec3 { z: -1.0 }, velocity: game2d.math3d.Vec3 { z: 68.6 } }
+    let _ = m.play(clip,e)
+    let a = m.mix(Listener {})
+    assert a.dry[640] > 0.6f32 && a.dry[800] < 0.01f32
+    let _ = m.play(clip,e)
+    let b = m.mix(Listener { velocity: e.velocity })
+    assert b.dry[640] == 0.0f32 && b.dry[800] > 0.6f32
+}
+
+test "stereo layers resample, loop, ramp bus automation and release without stale handles" {
+    let m = SpatialMixer.new()
+    let clip = m.add(game2d.audio.PcmClip { sample_rate: 24000u32, stereo: [0.0f32,1.0f32,1.0f32,0.0f32] })
+    let e = Emitter { looping: true, spatial: false, bus: 3 }
+    let h = m.play(clip,e)
+    let a = m.mix(Listener {})
+    assert a.dry[0] == 0.0f32 && a.dry[1] == 1.0f32 && a.dry[2] == 0.5f32 && a.dry[3] == 0.5f32
+    assert a.dry[4] == 1.0f32 && a.dry[1599] == 0.5f32
+    assert m.set_bus(3,0.0)
+    let b = m.mix(Listener {})
+    assert b.dry[1] > 0.99f32 && b.dry[1599] == 0.0f32
+    assert m.set_bus(3,1.0)
+    assert m.update(h,e)
+    let _ = m.mix(Listener {})
+    assert m.stop(h) && !m.stop(h)
+    let c = m.mix(Listener {})
+    assert c == b && m.voice_count() == 0 && !m.update(h,e)
+}
+
+test "spatial mix attenuates and filters occlusion while preserving exact delay state across clones" {
+    let m = SpatialMixer.new()
+    let clip = m.mono([1.0f32,-1.0f32])
+    let e = Emitter { looping: true, position: game2d.math3d.Vec3 { z: -2.0 } }
+    let h = m.play(clip,e)
+    let l = Listener {}
+    let a = m.mix(l)
+    assert a.dry[0] > 0.3f32 && a.dry[0] < 0.36f32
+    let blocked = Acoustics { solids: [game2d.physics3d.Aabb {
+        center: game2d.math3d.Vec3 { z: -1.0 }, half: game2d.math3d.Vec3 { x: 1.0, y: 1.0, z: 0.8 }
+    }] }
+    let b = m.mix_scene(l,blocked)
+    assert std.f32.abs(b.dry[1599]) < 0.025f32
+    e.position.x = -1.8
+    assert m.update(h,e)
+    let _ = m.mix(l)
+    let copy = m.clone()
+    assert m.mix(l) == copy.mix(l)
+    e.position.z = -100.0
+    assert m.update(h,e)
+    let _ = m.mix(l)
+    let far = m.mix(l)
+    for x in far.dry { assert x == 0.0f32 }
+    m.clear()
+    assert !m.stop(h) && m.play(clip,e) != 0
+}
+
+test "first reflection survives across the 800 sample tick boundary" {
+    let room = Acoustics { solids: [game2d.physics3d.Aabb {
+        center: game2d.math3d.Vec3 { y: -4.5 }, half: game2d.math3d.Vec3 { x: 10.0, y: 0.5, z: 10.0 }
+    }] }
+    let l = Listener {}
+    let e = Emitter { position: game2d.math3d.Vec3 { z: -1.0 } }
+    let path = room.trace(l.position,e.position)
+    let at = (path.delay*48000.0).to_u64()
+    assert at > 800 && at < 1500 && path.reflection > 0.0
+    let m = SpatialMixer.new()
+    let clip = m.mono([1.0f32])
+    let _ = m.play(clip,e)
+    let a = m.mix_scene(l,room)
+    assert a.dry[0] > 0.6f32 && m.voice_count() == 1
+    let b = m.mix_scene(l,room)
+    assert b.dry[2*(at-801)] == 0.0f32 && b.dry[2*(at-799)] > 0.0f32
+    assert m.voice_count() == 0
+}
+
+test "spatial voices reject invalid controls and steal the oldest tied priority" {
+    let m = SpatialMixer.new()
+    assert m.add(game2d.audio.PcmClip { stereo: [1.0f32] }) == 0
+    let clip = m.mono([0.3f32])
+    assert m.play(0,Emitter {}) == 0
+    assert m.play_at(clip,Emitter {},800) == 0
+    assert m.play(clip,Emitter { bus: 16 }) == 0 && !m.set_bus(16,0.0)
+    assert m.play(clip,Emitter { pitch: -1.0 }) == 0
+    assert m.play(clip,Emitter { position: game2d.math3d.Vec3 { x: 1.0e180 } }) == 0
+    for i in 0u64..SPATIAL_VOICES { assert m.play(clip,Emitter {}) == i+1 }
+    assert m.play(clip,Emitter { priority: 0 }) == 0
+    assert m.play(clip,Emitter { priority: 2 }) > 0
+    assert !m.stop(1) && m.stop(2)
+    assert m.voice_count() == SPATIAL_VOICES
+}
+
+test "elevation shapes the pinna response and cardioid sources reject rear sound" {
+    let m = SpatialMixer.new()
+    let clip = m.mono([1.0f32])
+    let e = Emitter { position: game2d.math3d.Vec3 { y: 1.0 } }
+    let _ = m.play(clip,e)
+    let up = m.mix(Listener {})
+    e.position.y = -1.0
+    let _ = m.play(clip,e)
+    let down = m.mix(Listener {})
+    assert up.dry[4] > down.dry[4] && down.dry[8] > up.dry[8]
+    e.direction = e.position
+    e.back_gain = 0.0
+    let _ = m.play(clip,e)
+    let rear = m.mix(Listener {})
+    for x in rear.dry { assert x == 0.0f32 }
+}

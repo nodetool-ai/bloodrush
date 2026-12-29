@@ -1,0 +1,48 @@
+namespace game2d.audio3d
+
+/// Start aligned stems together. Keep running even at zero gain so a
+/// transition never loses the shared downbeat. Supply equal-duration loops.
+pub struct Layers {
+    pub clips: Vec<u64> = []
+    pub first_bus: u64 = 8
+    pub intensity: f64 = 0.0
+    pub level: f64 = 0.0
+    priv handles: Vec<u64> = []
+}
+
+pub fn Layers.stop(mut l: Layers, mut mixer: SpatialMixer) {
+    for h in l.handles { let _ = mixer.stop(h) }
+    l.handles = []
+    l.level = 0.0
+    l.intensity = 0.0
+}
+
+pub fn Layers.start(mut l: Layers, mut mixer: SpatialMixer) -> bool {
+    l.stop(mut mixer)
+    if l.first_bus >= 16 || l.clips.len() > 16-l.first_bus { return false }
+    for i in 0u64..l.clips.len() {
+        let _ = mixer.set_bus(l.first_bus+i,0.0)
+        let h = mixer.play(l.clips[i],Emitter {
+            spatial: false, looping: true, priority: 100, bus: l.first_bus+i, send: 0.0
+        })
+        if h == 0 { l.stop(mut mixer); return false }
+        l.handles.push(h)
+    }
+    true
+}
+
+/// Equal-power crossfade between neighboring stems with faster ducking
+/// than recovery. Call once per 60 Hz simulation tick before mixing.
+pub fn Layers.update(mut l: Layers, mut mixer: SpatialMixer, intensity: f64, level: f64) {
+    if l.handles.is_empty() || !std.f64.is_finite(intensity) || !std.f64.is_finite(level) { return }
+    l.intensity = l.intensity+0.065*(std.f64.clamp(intensity,0.0,1.0)-l.intensity)
+    let target = std.f64.clamp(level,0.0,1.0)
+    l.level = l.level+(target-l.level)*(if target < l.level { 0.32 } else { 0.055 })
+    let index = l.intensity*(l.handles.len()-1).to_f64()
+    for i in 0u64..l.handles.len() {
+        let weight = std.f64.max(0.0,1.0-std.f64.abs(index-i.to_f64()))
+        let _ = mixer.set_bus(l.first_bus+i,l.level*std.f64.sqrt(weight))
+    }
+}
+
+pub fn Layers.new() -> Layers { Layers {} }

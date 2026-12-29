@@ -1,0 +1,508 @@
+namespace game2d.render3d
+
+// A deliberately small glTF 2.0 profile. The caller supplies the one binary
+// buffer, so asset decoding performs no file access and never follows URIs.
+@derive(Eq, Show)
+pub struct GltfError { pub message: str }
+priv fn bad_gltf(message: str) -> GltfError { GltfError { message: message.clone() } }
+
+@derive(std.Json)
+priv struct FileAsset { version: str }
+@derive(Copy, std.Json)
+priv struct FileBuffer { byteLength: u64 }
+@derive(Copy, std.Json)
+priv struct FileView {
+    buffer: u64
+    byteOffset: u64 = 0
+    byteLength: u64
+    byteStride: u64 = 0
+}
+@derive(std.Json)
+priv struct FileAccessor {
+    bufferView: u64
+    byteOffset: u64 = 0
+    count: u64
+    componentType: u64
+    r#type: str
+    normalized: bool = false
+    sparse: Option<std.json.Value> = .None
+}
+@derive(std.Json)
+priv struct FileNode {
+    mesh: Option<u64> = .None
+    skin: Option<u64> = .None
+    children: Vec<u64> = []
+    translation: Vec<f64> = [0.0,0.0,0.0]
+    rotation: Vec<f64> = [0.0,0.0,0.0,1.0]
+    scale: Vec<f64> = [1.0,1.0,1.0]
+    matrix: Vec<f64> = []
+}
+@derive(std.Json)
+priv struct FileSkin {
+    joints: Vec<u64>
+    inverseBindMatrices: Option<u64> = .None
+}
+@derive(std.Json)
+priv struct FilePrimitive {
+    attributes: Map<str,u64>
+    indices: Option<u64> = .None
+    mode: u64 = 4
+}
+@derive(std.Json)
+priv struct FileMesh { primitives: Vec<FilePrimitive> }
+@derive(std.Json)
+priv struct FileSampler { input: u64, output: u64, interpolation: str = "LINEAR" }
+@derive(std.Json)
+priv struct FileTarget { node: u64, path: str }
+@derive(std.Json)
+priv struct FileChannel { sampler: u64, target: FileTarget }
+@derive(std.Json)
+priv struct FileAnimation { samplers: Vec<FileSampler>, channels: Vec<FileChannel> }
+@derive(std.Json)
+priv struct GltfFile {
+    asset: FileAsset
+    buffers: Vec<FileBuffer>
+    bufferViews: Vec<FileView>
+    accessors: Vec<FileAccessor>
+    meshes: Vec<FileMesh>
+    nodes: Vec<FileNode>
+    skins: Vec<FileSkin> = []
+    animations: Vec<FileAnimation> = []
+    extensionsRequired: Vec<str> = []
+}
+
+@derive(Copy)
+priv struct Reader { offset: u64, count: u64, stride: u64, bytes: u64 }
+
+// Resolve once, with bounded products and a checked end for the last element.
+priv fn GltfFile.reader(doc: GltfFile, index: u64, shape: str, floating: bool) -> Reader fails { GltfError } {
+    if index >= doc.accessors.len() { fail bad_gltf("Missing accessor") }
+    let a = doc.accessors[index].clone()
+    if a.bufferView >= doc.bufferViews.len() || a.r#type != shape || a.count == 0 || a.count > 300000 ||
+        a.sparse.is_some() || a.normalized { fail bad_gltf("Unsupported or malformed accessor") }
+    let view_data = doc.bufferViews[a.bufferView]
+    let bytes = match a.componentType {
+        5121 => 1u64
+        5123 => 2u64
+        5125 => 4u64
+        5126 => 4u64
+        _ => fail bad_gltf("Unsupported accessor component")
+    }
+    let width = bytes*(match shape { "VEC2" => 2u64, "VEC3" => 3u64, "VEC4" => 4u64, "MAT4" => 16u64, _ => 1u64 })
+    let step = if view_data.byteStride == 0 { width } else { view_data.byteStride }
+    let limit = doc.buffers[0].byteLength
+    if view_data.buffer != 0 || view_data.byteOffset > limit || view_data.byteLength > limit-view_data.byteOffset ||
+       step < width || step > 252 || step%bytes != 0 || a.byteOffset > view_data.byteLength ||
+       (a.count-1)*step+width > view_data.byteLength-a.byteOffset || floating != (a.componentType == 5126) {
+        fail bad_gltf("Accessor outside buffer or wrong component type")
+    }
+    Reader { offset: view_data.byteOffset+a.byteOffset, count: a.count, stride: step, bytes }
+}
+
+priv fn Reader.word(r: Reader, data: [u8], i: u64, field: u64) -> u64 {
+    let at = r.offset+i*r.stride+field*r.bytes
+    let bits = data[at].to_u64()
+    for j in 1u64..r.bytes { bits = bits | (data[at+j].to_u64() << (8*j)) }
+    bits
+}
+
+priv fn Reader.number(r: Reader, data: [u8], i: u64, field: u64) -> f64 fails { GltfError } {
+    let value = std.f32.from_bits(r.word(data,i,field).to_u32()).to_f64()
+    if !std.f64.is_finite(value) || std.f64.abs(value) > 1e6 { fail bad_gltf("Invalid float") }
+    value
+}
+priv fn Reader.xyz(r: Reader, data: [u8], i: u64, k: u64) -> game2d.math3d.Vec3 fails { GltfError } {
+    point(r.number(data,i,k)?,r.number(data,i,k+1)?,r.number(data,i,k+2)?)
+}
+
+@derive(Copy)
+priv struct Quat { xyz: game2d.math3d.Vec3, w: f64 }
+
+priv fn Quat.unit(q: Quat) -> Quat fails { GltfError } {
+    let norm = std.f64.sqrt(q.xyz.len_sq()+q.w*q.w)
+    if !std.f64.is_finite(norm) || norm < 1e-8 { fail bad_gltf("Invalid quaternion") }
+    Quat { xyz: q.xyz.scale(1.0/norm), w: q.w/norm }
+}
+priv fn Quat.rotate(q: Quat, v: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let delta = q.xyz.cross(v).scale(2.0)
+    v.add(delta.scale(q.w)).add(q.xyz.cross(delta))
+}
+
+priv fn Quat.slerp(q: Quat, b: Quat, weight: f64) -> Quat {
+    let dot = q.xyz.dot(b.xyz)+q.w*b.w
+    let sign = if dot < 0.0 { -1.0 } else { 1.0 }
+    let x = 1.0-weight
+    let y = weight
+    if std.f64.abs(dot) < 0.9995 {
+        let angle = std.f64.acos(std.f64.abs(dot))
+        x = std.f64.sin(x*angle)/std.f64.sin(angle)
+        y = std.f64.sin(y*angle)/std.f64.sin(angle)
+    }
+    let xyz = q.xyz.scale(x).add(b.xyz.scale(sign*y))
+    let w = q.w*x+b.w*sign*y
+    let n = 1.0/std.f64.sqrt(xyz.len_sq()+w*w)
+    Quat { xyz: xyz.scale(n), w: w*n }
+}
+
+priv struct Joint {
+    pos: game2d.math3d.Vec3
+    scale: game2d.math3d.Vec3
+    rotation: Quat
+    parent: Option<u64> = .None
+}
+priv fn Joint.pose(j: Joint) -> Pose {
+    Pose { pos: j.pos, x: j.rotation.rotate(point(j.scale.x,0.0,0.0)),
+           y: j.rotation.rotate(point(0.0,j.scale.y,0.0)), z: j.rotation.rotate(point(0.0,0.0,j.scale.z)) }
+}
+@derive(Copy)
+priv struct Key { time: f64, xyz: game2d.math3d.Vec3, w: f64 }
+priv struct Track { node: u64, path: str, keys: Vec<Key> = [] }
+priv fn Track.sample(t: Track, time: f64, mut joint: Joint) {
+    let lo = 0u64
+    let hi = t.keys.len()-1
+    while lo+1 < hi {
+        let mid = (lo+hi)/2
+        if t.keys[mid].time <= time { lo = mid } else { hi = mid }
+    }
+    let a = t.keys[lo]
+    let b = t.keys[hi]
+    let f = if lo == hi { 0.0 } else { std.f64.clamp((time-a.time)/(b.time-a.time),0.0,1.0) }
+    if t.path == "rotation" {
+        let q = Quat { xyz: a.xyz, w: a.w }
+        joint.rotation = q.slerp(Quat { xyz: b.xyz, w: b.w },f)
+    } else {
+        let value = a.xyz.scale(1.0-f).add(b.xyz.scale(f))
+        if t.path == "scale" { joint.scale = value } else { joint.pos = value }
+    }
+}
+
+@derive(Copy)
+priv struct Influence { index: u64, weight: f64 }
+
+priv struct Clip { tracks: Vec<Track> = [], duration: f64 = 0.0 }
+
+/// Select a clip and a time in seconds. Missing clips select the bind pose.
+@derive(Copy, Eq, Show)
+pub struct Playback { pub clip: u64 = 0, pub seconds: f64 = 0.0 }
+
+/// A single glTF triangle primitive with optional skin and LINEAR clips.
+/// Node TRS is local. Skinning computes world positions before face normals.
+pub struct Gltf {
+    priv joints: Vec<Joint> = []
+    priv order: Vec<u64> = []
+    priv clips: Vec<Clip> = []
+    priv uv: Vec<f32> = []
+    priv positions: Vec<game2d.math3d.Vec3> = []
+    priv indices: Vec<u64> = []
+    priv palette: Vec<u64> = []
+    priv inverse: Vec<Pose> = []
+    priv influences: Vec<Influence> = []
+    priv mesh_node: u64 = 0
+}
+
+priv fn components(xyz: [f64]) -> game2d.math3d.Vec3 fails { GltfError } {
+    for n in xyz {
+        if !std.f64.is_finite(n) || std.f64.abs(n) > 1e6 { fail bad_gltf("Invalid TRS component") }
+    }
+    point(xyz[0],xyz[1],xyz[2])
+}
+
+priv fn Gltf.hierarchy(mut m: Gltf, doc: GltfFile, data: [u8]) fails { GltfError } {
+    let count = doc.nodes.len()
+    if count == 0 || count > 512 || doc.skins.len() > 1 { fail bad_gltf("Expected 1-512 nodes and at most one skin") }
+    let found = false
+    for i in 0u64..count {
+        let n = doc.nodes[i].clone()
+        if n.matrix.len() > 0 || n.translation.len() != 3 || n.rotation.len() != 4 || n.scale.len() != 3 {
+            fail bad_gltf("Expected node translation, rotation and scale")
+        }
+        let q = Quat { xyz: components(n.rotation)?, w: n.rotation[3] }
+        m.joints.push(Joint { pos: components(n.translation)?, rotation: q.unit()?, scale: components(n.scale)? })
+        if n.mesh is .Some(idx) {
+            if found || idx != 0 || n.skin != (if doc.skins.len() == 1 { .Some(0u64) } else { .None }) {
+                fail bad_gltf("Expected one mesh node referencing the available skin")
+            }
+            m.mesh_node = i
+            found = true
+        } else if n.skin.is_some() { fail bad_gltf("Skin without mesh") }
+    }
+    if !found { fail bad_gltf("Missing mesh node") }
+    for i in 0u64..count {
+        for child in doc.nodes[i].children {
+            if child >= count || m.joints[child].parent.is_some() { fail bad_gltf("Invalid or shared child") }
+            m.joints[child].parent = .Some(i)
+        }
+    }
+    for i in 0u64..count {
+        if !m.joints[i].parent.is_some() { m.order.push(i) }
+    }
+    let cursor = 0u64
+    while cursor < m.order.len() {
+        let node = m.order[cursor]
+        for child in doc.nodes[node].children { m.order.push(child) }
+        cursor = cursor+1
+    }
+    if m.order.len() != count { fail bad_gltf("Node cycle") }
+    if doc.skins.len() == 0 { return }
+    let skin = doc.skins[0].clone()
+    if skin.joints.len() == 0 || skin.joints.len() > count { fail bad_gltf("Invalid joint count") }
+    for j in skin.joints {
+        if j >= count || m.palette.contains(j) { fail bad_gltf("Invalid or duplicate joint") }
+        m.palette.push(j)
+    }
+    if skin.inverseBindMatrices is .Some(index) {
+        let bind = doc.reader(index,"MAT4",true)?
+        if bind.count != m.palette.len() { fail bad_gltf("Expected one matrix per joint") }
+        for i in 0u64..bind.count {
+            if bind.number(data,i,3)? != 0.0 || bind.number(data,i,7)? != 0.0 ||
+                bind.number(data,i,11)? != 0.0 || bind.number(data,i,15)? != 1.0 {
+                fail bad_gltf("Expected affine inverse bind matrix")
+            }
+            m.inverse.push(Pose { x: bind.xyz(data,i,0)?, y: bind.xyz(data,i,4)?,
+                z: bind.xyz(data,i,8)?, pos: bind.xyz(data,i,12)? })
+        }
+    } else {
+        for _ in m.palette { m.inverse.push(Pose {}) }
+    }
+}
+
+priv fn Gltf.geometry(mut m: Gltf, doc: GltfFile, data: [u8]) fails { GltfError } {
+    if doc.meshes.len() != 1 || doc.meshes[0].primitives.len() != 1 { fail bad_gltf("Expected one primitive") }
+    let prim = doc.meshes[0].primitives[0].clone()
+    if prim.mode != 4 { fail bad_gltf("Expected TRIANGLES") }
+    let .Some(pos) = prim.attributes.get_cloned("POSITION") else { fail bad_gltf("No position data") }
+    let positions = doc.reader(pos,"VEC3",true)?
+    for i in 0u64..positions.count { m.positions.push(positions.xyz(data,i,0)?) }
+    if prim.attributes.get_cloned("TEXCOORD_0") is .Some(id) {
+        let coords = doc.reader(id,"VEC2",true)?
+        if coords.count != positions.count { fail bad_gltf("Wrong UV count") }
+        for i in 0u64..coords.count {
+            m.uv.push(coords.number(data,i,0)?.to_f32())
+            m.uv.push(coords.number(data,i,1)?.to_f32())
+        }
+    }
+    if prim.indices is .Some(index) {
+        let indices = doc.reader(index,"SCALAR",false)?
+        for i in 0u64..indices.count {
+            let id = indices.word(data,i,0)
+            if id >= positions.count { fail bad_gltf("Triangle index out of bounds") }
+            m.indices.push(id)
+        }
+    } else {
+        for i in 0u64..positions.count { m.indices.push(i) }
+    }
+    if m.indices.len()%3 != 0 { fail bad_gltf("Incomplete triangle") }
+    if m.palette.len() == 0 { return }
+    let .Some(j) = prim.attributes.get_cloned("JOINTS_0") else { fail bad_gltf("Missing skin joints") }
+    let .Some(w) = prim.attributes.get_cloned("WEIGHTS_0") else { fail bad_gltf("Missing skin weights") }
+    let joints = doc.reader(j,"VEC4",false)?
+    let weights = doc.reader(w,"VEC4",true)?
+    if joints.count != positions.count || weights.count != positions.count || joints.bytes == 4 ||
+        prim.attributes.contains("JOINTS_1") { fail bad_gltf("Expected four influences per position") }
+    for i in 0u64..positions.count {
+        let total: f64 = 0.0
+        for k in 0u64..4u64 {
+            let index = joints.word(data,i,k)
+            let weight = weights.number(data,i,k)?
+            if index >= m.palette.len() || weight < 0.0 || weight > 1.0 { fail bad_gltf("Invalid influence") }
+            m.influences.push(Influence { index, weight })
+            total = total+weight
+        }
+        if std.f64.abs(total-1.0) > 0.001 { fail bad_gltf("Weights must sum to one") }
+        for k in 0u64..4u64 { m.influences[4*i+k].weight = m.influences[4*i+k].weight/total }
+    }
+}
+
+priv fn Gltf.clip(mut m: Gltf, doc: GltfFile, data: [u8], clip: FileAnimation, mut remaining: u64) fails { GltfError } {
+    let output = Clip {}
+    for channel in clip.channels {
+        let node = channel.target.node
+        let path = channel.target.path.clone()
+        if node >= m.joints.len() || channel.sampler >= clip.samplers.len() ||
+           (path != "rotation" && path != "translation" && path != "scale") {
+            fail bad_gltf("Invalid TRS channel")
+        }
+        for t in output.tracks {
+            if t.path == path && t.node == node { fail bad_gltf("Duplicate channel") }
+        }
+        let sampler = clip.samplers[channel.sampler].clone()
+        if sampler.interpolation != "LINEAR" { fail bad_gltf("Expected LINEAR interpolation") }
+        let times = doc.reader(sampler.input,"SCALAR",true)?
+        let values = doc.reader(sampler.output,if path == "rotation" { "VEC4" } else { "VEC3" },true)?
+        if values.count != times.count || times.count > remaining { fail bad_gltf("Invalid animation count") }
+        remaining = remaining-times.count
+        let track = Track { node, path: path.clone() }
+        for i in 0u64..times.count {
+            let time = times.number(data,i,0)?
+            if time < 0.0 || (i > 0 && time <= track.keys[i-1].time) { fail bad_gltf("Unsorted key times") }
+            let xyz = values.xyz(data,i,0)?
+            let w: f64 = 0.0
+            if path == "rotation" {
+                let key = Quat { xyz, w: values.number(data,i,3)? }
+                let unit = key.unit()?
+                xyz = unit.xyz
+                w = unit.w
+            }
+            track.keys.push(Key { time, xyz, w })
+            output.duration = std.f64.max(output.duration,time)
+        }
+        output.tracks.push(move track)
+    }
+    m.clips.push(move output)
+}
+
+/// Decode 2.0 JSON and its separately supplied .bin contents. No file I/O.
+/// Accepts a single triangle primitive, node TRS, optional JOINTS_0 / float
+/// WEIGHTS_0, inverse bind matrices and linear TRS animations.
+pub fn Gltf.load(source: str, data: [u8]) -> Gltf fails { GltfError } {
+    if source.len() > 4194304 || data.len() > 33554432 { fail bad_gltf("glTF exceeds import budget") }
+    let doc = try { std.json.decode<GltfFile>(source)? } catch { e => fail bad_gltf(e.format()) }
+    if doc.asset.version != "2.0" || doc.buffers.len() != 1 || doc.buffers[0].byteLength > data.len() ||
+        doc.extensionsRequired.len() != 0 { fail bad_gltf("Expected uncompressed glTF 2.0 with one buffer") }
+    let model = Gltf {}
+    model.hierarchy(doc,data)?
+    model.geometry(doc,data)?
+    let remaining = 300000u64
+    for clip in doc.animations { model.clip(doc,data,clip,mut remaining)? }
+    model
+}
+
+pub fn Gltf.clip_count(m: Gltf) -> u64 { m.clips.len() }
+pub fn Gltf.clip_duration(m: Gltf, index: u64) -> f64 {
+    if index < m.clips.len() { m.clips[index].duration } else { 0.0 }
+}
+pub fn Gltf.duration(m: Gltf) -> f64 { m.clip_duration(0) }
+
+priv fn Gltf.local_pose(m: Gltf, play: Playback) -> Vec<Joint> {
+    let local = m.joints.clone()
+    if play.clip < m.clips.len() && std.f64.is_finite(play.seconds) {
+        for t in m.clips[play.clip].tracks { t.sample(play.seconds,mut local[t.node]) }
+    }
+    local
+}
+
+/// Return world-space node poses in glTF node order. Time clamps to the clip.
+pub fn Gltf.poses(m: Gltf, seconds: f64) -> Vec<Pose> {
+    m.world_pose(m.local_pose(Playback { seconds }))
+}
+
+/// Model-space displacement between two samples, suitable as desired movement
+/// for swept collision. Split a looping interval at the clip boundary.
+pub fn Gltf.root_delta(m: Gltf, node: u64, a: Playback, b: Playback) -> Option<game2d.math3d.Vec3> {
+    if node >= m.joints.len() { return .None }
+    let from_pose = m.world_pose(m.local_pose(a))
+    let to_pose = m.world_pose(m.local_pose(b))
+    .Some(to_pose[node].pos.sub(from_pose[node].pos))
+}
+
+/// Blend local joint transforms before hierarchy traversal so rotations
+/// retain their pivots and parents cannot shorten child bones.
+pub fn Gltf.mix(m: Gltf, mut bank: MeshBank, a: Playback, b: Playback, weight: f64) -> Mesh {
+    m.emit_skin(mut bank,m.blended_pose(a,b,weight))
+}
+
+priv fn Gltf.blended_pose(m: Gltf, a: Playback, b: Playback, weight: f64) -> Vec<Pose> {
+    if weight <= 0.0 { return m.world_pose(m.local_pose(a)) }
+    if weight >= 1.0 && std.f64.is_finite(weight) { return m.world_pose(m.local_pose(b)) }
+    let f = if std.f64.is_finite(weight) { std.f64.clamp(weight,0.0,1.0) } else { 0.0 }
+    let local = m.local_pose(a)
+    let target = m.local_pose(b)
+    for i in 0u64..local.len() {
+        let pos = local[i].pos.scale(1.0-f).add(target[i].pos.scale(f))
+        let scale = local[i].scale.scale(1.0-f).add(target[i].scale.scale(f))
+        let rotation = local[i].rotation.slerp(target[i].rotation,f)
+        local[i].pos = pos
+        local[i].scale = scale
+        local[i].rotation = rotation
+    }
+    m.world_pose(local)
+}
+
+priv fn Gltf.world_pose(m: Gltf, local: Vec<Joint>) -> Vec<Pose> {
+    let world: Vec<Pose> = []
+    for _ in local { world.push(Pose {}) }
+    for i in m.order {
+        let pose = local[i].pose()
+        if local[i].parent is .Some(parent) { pose = world[parent].child(pose) }
+        world[i] = move pose
+    }
+    world
+}
+
+/// Append a CPU-skinned, flat-shaded frame to a bank. Reset the dynamic
+/// bank each frame or sample into a copy of the static mesh bank.
+pub fn Gltf.sample(m: Gltf, mut bank: MeshBank, seconds: f64) -> Mesh {
+    m.emit_skin(mut bank,m.poses(seconds))
+}
+
+priv fn Gltf.emit_skin(m: Gltf, mut bank: MeshBank, world: Vec<Pose>) -> Mesh {
+    let skin: Vec<Pose> = []
+    for i in 0u64..m.palette.len() { skin.push(world[m.palette[i]].child(m.inverse[i])) }
+    let positions = Vec.with_capacity<game2d.math3d.Vec3>(m.positions.len())
+    for i in 0u64..m.positions.len() {
+        let p = m.positions[i]
+        if skin.len() == 0 {
+            positions.push(world[m.mesh_node].point(p))
+        } else {
+            let q = game2d.math3d.Vec3.zero()
+            for k in 0u64..4u64 {
+                let influence = m.influences[i*4+k]
+                if influence.weight > 0.0 {
+                    q = q.add(skin[influence.index].point(p).scale(influence.weight))
+                }
+            }
+            positions.push(q)
+        }
+    }
+    let first = bank.start()
+    for i in 0u64..(m.indices.len()/3) {
+        let start = bank.vertices.len()
+        bank.triangle(positions[m.indices[i*3]],positions[m.indices[i*3+1]],positions[m.indices[i*3+2]])
+        if m.uv.len() > 0 && bank.vertices.len() != start {
+            for j in 0u64..3u64 {
+                let uv_index = m.indices[i*3+j]*2
+                bank.vertices[start+j*8+3] = m.uv[uv_index]
+                bank.vertices[start+j*8+7] = m.uv[uv_index+1]
+            }
+        }
+    }
+    bank.finish(first)
+}
+
+/// Static triangle stream for compute skinning. Each record contains position,
+/// UV, four palette indices and four weights. Build once when loading the mesh.
+pub fn Gltf.skin_source(m: Gltf) -> Vec<f32> {
+    let source = Vec.with_capacity<f32>(13*m.indices.len())
+    for i in m.indices {
+        let p = m.positions[i]
+        source.push(p.x.to_f32())
+        source.push(p.y.to_f32())
+        source.push(p.z.to_f32())
+        source.push(if m.uv.is_empty() { 1.0f32 } else { m.uv[i*2] })
+        source.push(if m.uv.is_empty() { 0.0f32 } else { m.uv[i*2+1] })
+        if m.palette.is_empty() {
+            for _ in 0..4 { source.push(0.0f32) }
+            source.push(1.0f32)
+            for _ in 0..3 { source.push(0.0f32) }
+        } else {
+            for k in 0u64..4u64 { source.push(m.influences[4*i+k].index.to_f64().to_f32()) }
+            for k in 0u64..4u64 { source.push(m.influences[4*i+k].weight.to_f32()) }
+        }
+    }
+    source
+}
+
+/// Three affine rows per joint, including inverse bind. Unskinned primitives
+/// use a single rigid transform and weight one at index zero.
+pub fn Gltf.skin_palette(m: Gltf, a: Playback, b: Playback, weight: f64) -> Vec<f32> {
+    let world = m.blended_pose(a,b,weight)
+    let rows = Vec.with_capacity<f32>((1+m.palette.len())*12)
+    let count = if m.palette.is_empty() { 1u64 } else { m.palette.len() }
+    for i in 0u64..count {
+        let p = if m.palette.is_empty() { world[m.mesh_node].clone() } else { world[m.palette[i]].child(m.inverse[i]) }
+        row(mut rows,p.x.x,p.y.x,p.z.x,p.pos.x)
+        row(mut rows,p.x.y,p.y.y,p.z.y,p.pos.y)
+        row(mut rows,p.x.z,p.y.z,p.z.z,p.pos.z)
+    }
+    rows
+}

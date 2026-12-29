@@ -1,0 +1,402 @@
+namespace game2d.physics3d
+
+/// Unit quaternion. Angular velocity is expressed in world radians per second.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Rotation {
+    pub xyz: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub w: f64 = 1.0
+}
+
+pub fn Rotation.rotate(q: Rotation, p: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let t = q.xyz.cross(p).scale(2.0)
+    p.add(t.scale(q.w)).add(q.xyz.cross(t))
+}
+
+priv fn Rotation.advance(mut q: Rotation, spin: game2d.math3d.Vec3, dt: f64) {
+    let speed = std.f64.sqrt(spin.len_sq())
+    if speed == 0.0 { return }
+    let half = speed*dt*0.5
+    let s = spin.scale(std.f64.sin(half)/speed)
+    let c = std.f64.cos(half)
+    let vec = q.xyz.scale(c).add(s.scale(q.w)).add(s.cross(q.xyz))
+    let scalar = c*q.w-s.dot(q.xyz)
+    let scale = 1.0/std.f64.sqrt(vec.len_sq()+scalar*scalar)
+    q.xyz = vec.scale(scale)
+    q.w = scalar*scale
+}
+
+/// Positive half extents select an oriented box. Otherwise supply a positive
+/// sphere radius. Zero inverse mass means externally
+/// positioned. Such bodies still impart their prescribed contact velocity.
+@derive(Eq, Show, std.Json)
+pub struct RigidBody {
+    pub center: game2d.math3d.Vec3
+    pub radius: f64 = 0.0
+    pub half: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub inverse_mass: f64 = 1.0
+    pub velocity: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub spin: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub rotation: Rotation = Rotation {}
+    pub bounce: f64 = 0.25
+    pub friction: f64 = 0.6
+}
+
+pub fn RigidBody.impulse(mut b: RigidBody, j: game2d.math3d.Vec3, point: game2d.math3d.Vec3) {
+    if b.inverse_mass <= 0.0 || (!b.is_box() && b.radius <= 0.0) { return }
+    b.velocity = b.velocity.add(j.scale(b.inverse_mass))
+    let torque = point.sub(b.center).cross(j)
+    b.spin = b.spin.add(b.angular(torque))
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Triangle {
+    pub a: game2d.math3d.Vec3
+    pub b: game2d.math3d.Vec3
+    pub c: game2d.math3d.Vec3
+}
+
+priv fn segment_point(a: game2d.math3d.Vec3, b: game2d.math3d.Vec3, p: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let d = b.sub(a)
+    if d.len_sq() == 0.0 { return a }
+    a.add(d.scale(std.f64.clamp(p.sub(a).dot(d)/d.len_sq(),0.0,1.0)))
+}
+
+/// Closest surface point, including collapsed triangles (segments or points).
+pub fn Triangle.closest(t: Triangle, p: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let ab = t.b.sub(t.a)
+    let ac = t.c.sub(t.a)
+    let n = ab.cross(ac)
+    let area = n.len_sq()
+    let ap = p.sub(t.a)
+    let u = ap.cross(ac).dot(n)
+    let v = ab.cross(ap).dot(n)
+    if area > 0.0 && u >= 0.0 && v >= 0.0 && u+v <= area {
+        return p.sub(n.scale(n.dot(ap)/area))
+    }
+    let best = segment_point(t.a,t.b,p)
+    let bc = segment_point(t.b,t.c,p)
+    let ca = segment_point(t.c,t.a,p)
+    if bc.sub(p).len_sq() < best.sub(p).len_sq() { best = bc }
+    if ca.sub(p).len_sq() < best.sub(p).len_sq() { best = ca }
+    best
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct DistanceJoint {
+    pub a: u64
+    pub b: u64
+    pub length: f64
+}
+
+/// First hit per pair in the last tick, with accumulated normal impulse.
+/// Normal points toward body a. For mesh hits b indexes triangles.
+@derive(Eq, Show, std.Json)
+pub struct RigidContact {
+    pub a: u64
+    pub b: u64
+    pub mesh: bool
+    pub point: game2d.math3d.Vec3
+    pub normal: game2d.math3d.Vec3
+    pub impulse: f64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RigidWorld {
+    pub gravity: game2d.math3d.Vec3 = game2d.math3d.Vec3 { y: -9.81 }
+    pub bodies: Vec<RigidBody> = []
+    pub triangles: Vec<Triangle> = []
+    pub joints: Vec<DistanceJoint> = []
+    pub contacts: Vec<RigidContact> = []
+}
+
+priv fn direction(d: game2d.math3d.Vec3, fallback: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    if d.len_sq() > EPSILON*EPSILON { return d.normalized() }
+    if fallback.len_sq() > 0.0 { return fallback.normalized() }
+    game2d.math3d.Vec3 { x: 1.0 }
+}
+
+priv fn RigidWorld.constrain(mut w: RigidWorld, j: DistanceJoint) {
+    if j.a >= w.bodies.len() || j.b >= w.bodies.len() || j.a == j.b || !(j.length >= 0.0 && j.length < std.f64.INFINITY) { return }
+    let a = w.bodies[j.a].clone()
+    let b = w.bodies[j.b].clone()
+    let mass = a.inverse_mass+b.inverse_mass
+    if mass <= 0.0 { return }
+    let d = a.center.sub(b.center)
+    let dv = a.velocity.sub(b.velocity)
+    let n = direction(d,dv)
+    let correction = n.scale((j.length-std.f64.sqrt(d.len_sq()))/mass)
+    let push = n.scale(-n.dot(dv)/mass)
+    a.center = a.center.add(correction.scale(a.inverse_mass))
+    b.center = b.center.sub(correction.scale(b.inverse_mass))
+    a.velocity = a.velocity.add(push.scale(a.inverse_mass))
+    b.velocity = b.velocity.sub(push.scale(b.inverse_mass))
+    w.bodies[j.a] = move a
+    w.bodies[j.b] = move b
+}
+
+priv fn Rotation.local(q: Rotation, p: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let inverse = Rotation { xyz: q.xyz.scale(-1.0), w: q.w }
+    inverse.rotate(p)
+}
+
+priv fn RigidBody.is_box(b: RigidBody) -> bool {
+    b.half.x > 0.0 && b.half.y > 0.0 && b.half.z > 0.0
+}
+
+priv fn RigidBody.bound(b: RigidBody) -> f64 {
+    if b.is_box() { std.f64.sqrt(b.half.len_sq()) } else { b.radius }
+}
+
+// Apply the inverse inertia tensor in principal axes, then return to world space.
+priv fn RigidBody.angular(b: RigidBody, torque: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    if b.inverse_mass <= 0.0 { return game2d.math3d.Vec3 {} }
+    if !b.is_box() {
+        if b.radius <= 0.0 { return game2d.math3d.Vec3 {} }
+        return torque.scale(2.5*b.inverse_mass/(b.radius*b.radius))
+    }
+    let h = b.half
+    let t = b.rotation.local(torque).scale(3.0*b.inverse_mass)
+    b.rotation.rotate(game2d.math3d.Vec3.new(t.x/(h.y*h.y+h.z*h.z), t.y/(h.x*h.x+h.z*h.z), t.z/(h.x*h.x+h.y*h.y)))
+}
+
+priv fn RigidBody.effective(b: RigidBody, point: game2d.math3d.Vec3, axis: game2d.math3d.Vec3) -> f64 {
+    let arm = point.sub(b.center).cross(axis)
+    b.inverse_mass + arm.dot(b.angular(arm))
+}
+
+priv fn RigidBody.surface_speed(b: RigidBody, point: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    b.velocity.add(b.spin.cross(point.sub(b.center)))
+}
+
+priv fn RigidBody.nearest(b: RigidBody, p: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let h = b.half
+    let d = b.rotation.local(p.sub(b.center))
+    let q = game2d.math3d.Vec3.new(std.f64.clamp(d.x,-h.x,h.x),std.f64.clamp(d.y,-h.y,h.y),std.f64.clamp(d.z,-h.z,h.z))
+    b.center.add(b.rotation.rotate(q))
+}
+
+priv fn RigidBody.span(b: RigidBody, n: game2d.math3d.Vec3) -> f64 {
+    let d = b.rotation.local(n)
+    b.half.x*std.f64.abs(d.x)+b.half.y*std.f64.abs(d.y)+b.half.z*std.f64.abs(d.z)
+}
+
+priv fn extent(d: f64, h: f64) -> f64 {
+    if std.f64.abs(d) < EPSILON { return 0.0 }
+    if d < 0.0 { -h } else { h }
+}
+
+// Center of the supporting face, edge or vertex in the given direction.
+priv fn RigidBody.support(b: RigidBody, n: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let d = b.rotation.local(n)
+    let p = game2d.math3d.Vec3.new(extent(d.x,b.half.x),extent(d.y,b.half.y),extent(d.z,b.half.z))
+    b.center.add(b.rotation.rotate(p))
+}
+
+@derive(Copy)
+priv struct Overlap {
+    normal: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    point: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    depth: f64 = std.f64.INFINITY
+}
+
+priv fn Overlap.project(mut hit: Overlap, n: game2d.math3d.Vec3, forward: f64, backward: f64) {
+    if forward < hit.depth {
+        hit.depth = forward
+        hit.normal = n
+    }
+    if backward < hit.depth {
+        hit.depth = backward
+        hit.normal = n.scale(-1.0)
+    }
+}
+
+priv fn Overlap.box_axis(mut hit: Overlap, a: RigidBody, b: RigidBody, axis: game2d.math3d.Vec3) {
+    if axis.len_sq() < EPSILON*EPSILON { return }
+    let n = axis.normalized()
+    let span = a.span(n)+b.span(n)
+    let d = a.center.sub(b.center).dot(n)
+    hit.project(n,span-d,span+d)
+}
+
+priv fn Overlap.triangle_axis(mut hit: Overlap, a: RigidBody, t: Triangle, axis: game2d.math3d.Vec3) {
+    if axis.len_sq() < EPSILON*EPSILON { return }
+    let n = axis.normalized()
+    let span = a.span(n)
+    let x = t.a.sub(a.center).dot(n)
+    let y = t.b.sub(a.center).dot(n)
+    let z = t.c.sub(a.center).dot(n)
+    hit.project(n,span+std.f64.max(x,std.f64.max(y,z)),span-std.f64.min(x,std.f64.min(y,z)))
+}
+
+priv fn unit_axis(i: i64) -> game2d.math3d.Vec3 {
+    if i == 0 { return game2d.math3d.Vec3 { x: 1.0 } }
+    if i == 1 { return game2d.math3d.Vec3 { y: 1.0 } }
+    game2d.math3d.Vec3 { z: 1.0 }
+}
+
+// Separating axis test: face normals and every cross-product of edge pairs.
+// Resolve one representative point on the overlapping support features.
+priv fn box_pair(a: RigidBody, b: RigidBody) -> Overlap {
+    let hit = Overlap {}
+    for i in 0i64..3 {
+        let x = a.rotation.rotate(unit_axis(i))
+        hit.box_axis(a,b,x)
+        hit.box_axis(a,b,b.rotation.rotate(unit_axis(i)))
+        for j in 0i64..3 { hit.box_axis(a,b,x.cross(b.rotation.rotate(unit_axis(j)))) }
+        if hit.depth < 0.0 { return hit }
+    }
+    let p = a.support(hit.normal.scale(-1.0))
+    let q = b.support(hit.normal)
+    hit.point = a.nearest(q).add(b.nearest(p)).scale(0.5)
+    hit
+}
+
+priv fn box_triangle(a: RigidBody, t: Triangle) -> Overlap {
+    let hit = Overlap {}
+    let ab = t.b.sub(t.a)
+    let ac = t.c.sub(t.a)
+    hit.triangle_axis(a,t,ab.cross(ac))
+    for i in 0i64..3 {
+        let x = a.rotation.rotate(unit_axis(i))
+        hit.triangle_axis(a,t,x)
+        hit.triangle_axis(a,t,x.cross(ab))
+        hit.triangle_axis(a,t,x.cross(ac))
+        hit.triangle_axis(a,t,x.cross(t.c.sub(t.b)))
+        if hit.depth < 0.0 { return hit }
+    }
+    hit.point = t.closest(a.support(hit.normal.scale(-1.0)))
+    hit
+}
+
+priv fn ball_box(ball: RigidBody, box: RigidBody) -> Overlap {
+    let point = box.nearest(ball.center)
+    let d = ball.center.sub(point)
+    if d.len_sq() > EPSILON*EPSILON {
+        return Overlap { normal: d.normalized(), point, depth: ball.radius-std.f64.sqrt(d.len_sq()) }
+    }
+    // A contained center exits through the nearest face.
+    let hit = Overlap {}
+    for i in 0i64..3 {
+        let n = box.rotation.rotate(unit_axis(i))
+        let span = box.span(n)+ball.radius
+        let distance = ball.center.sub(box.center).dot(n)
+        hit.project(n,span-distance,span+distance)
+    }
+    hit.point = ball.center.add(hit.normal.scale(hit.depth-ball.radius))
+    hit
+}
+
+priv fn RigidWorld.overlap(w: RigidWorld, a: RigidBody, b: RigidBody, mesh: bool, k: u64) -> Overlap {
+    if a.is_box() {
+        if mesh { return box_triangle(a,w.triangles[k]) }
+        if b.is_box() { return box_pair(a,b) }
+        let hit = ball_box(b,a)
+        hit.normal = hit.normal.scale(-1.0)
+        return hit
+    }
+    if b.is_box() { return ball_box(a,b) }
+    let d = a.center.sub(b.center)
+    let dv = a.velocity.sub(b.velocity)
+    let fallback = dv.scale(-1.0)
+    if mesh && d.len_sq() <= EPSILON*EPSILON {
+        let t = w.triangles[k].clone()
+        let n = t.b.sub(t.a).cross(t.c.sub(t.a))
+        if n.len_sq() > 0.0 { fallback = if n.dot(dv) > 0.0 { n.scale(-1.0) } else { n } }
+    }
+    let n = direction(d,fallback)
+    let depth = a.radius+b.radius-std.f64.sqrt(d.len_sq())
+    Overlap { normal: n, depth, point: a.center.sub(n.scale(a.radius)) }
+}
+
+priv fn RigidWorld.resolve(mut w: RigidWorld, i: u64, k: u64, mesh: bool) {
+    let a = w.bodies[i].clone()
+    let b = if mesh {
+        RigidBody { center: w.triangles[k].closest(a.center), radius: 0.0, inverse_mass: 0.0, bounce: a.bounce, friction: a.friction }
+    } else { w.bodies[k].clone() }
+    let mass = a.inverse_mass+b.inverse_mass
+    let d = a.center.sub(b.center)
+    let gap = a.bound()+b.bound()
+    if mass <= 0.0 || d.len_sq() > gap*gap { return }
+    let hit = w.overlap(a,b,mesh,k)
+    if hit.depth < 0.0 { return }
+    let n = hit.normal
+    let correction = n.scale(hit.depth/mass)
+    a.center = a.center.add(correction.scale(a.inverse_mass))
+    b.center = b.center.sub(correction.scale(b.inverse_mass))
+    let point = if !a.is_box() { a.center.sub(n.scale(a.radius)) }
+        else if !mesh && !b.is_box() { b.center.add(n.scale(b.radius)) }
+        else { hit.point }
+    let speed = a.surface_speed(point).sub(b.surface_speed(point)).dot(n)
+    let bounce = if speed < -0.5 { std.f64.clamp(std.f64.min(a.bounce,b.bounce),0.0,1.0) } else { 0.0 }
+    let normal_mass = a.effective(point,n)+b.effective(point,n)
+    let force = std.f64.max(0.0,-speed*(1.0+bounce)/normal_mass)
+    if force > 0.0 {
+        a.impulse(n.scale(force),point)
+        b.impulse(n.scale(-force),point)
+        let relative = a.surface_speed(point).sub(b.surface_speed(point))
+        let tangent = relative.sub(n.scale(relative.dot(n)))
+        let axis = tangent.normalized()
+        let limit = force*std.f64.max(0.0,std.f64.min(a.friction,b.friction))
+        let tangent_mass = a.effective(point,axis)+b.effective(point,axis)
+        let friction = std.f64.min(limit,std.f64.sqrt(tangent.len_sq())/tangent_mass)
+        a.impulse(axis.scale(-friction),point)
+        b.impulse(axis.scale(friction),point)
+    }
+    w.bodies[i] = move a
+    if !mesh { w.bodies[k] = move b }
+    for h in 0u64..w.contacts.len() {
+        if w.contacts[h].a == i && w.contacts[h].b == k && w.contacts[h].mesh == mesh {
+            w.contacts[h].impulse = w.contacts[h].impulse + force
+            return
+        }
+    }
+    w.contacts.push(RigidContact { a: i, b: k, mesh, point, normal: n, impulse: force })
+}
+
+// Resolve the face under the center before peripheral edges. Otherwise the
+// first triangle at a coplanar seam can kick a level crate into a roll.
+priv fn RigidWorld.mesh_contacts(mut w: RigidWorld, i: u64) {
+    let count = w.triangles.len()
+    let first = count
+    if count > 1 && w.bodies[i].is_box() {
+        let p = w.bodies[i].center
+        let distance = std.f64.INFINITY
+        for k in 0u64..count {
+            let d = w.triangles[k].closest(p).sub(p).len_sq()
+            if d < distance { first = k; distance = d }
+        }
+        if first < count { w.resolve(i,first,true) }
+    }
+    for k in 0u64..count {
+        if k != first { w.resolve(i,k,true) }
+    }
+}
+
+/// One fixed 60 Hz tick. Four discrete substeps, four constraint passes in
+/// stable insertion order. Use for small scenes with travel well below one
+/// radius or half extent per substep. Keep body indices stable while joints reference them.
+pub fn RigidWorld.step(mut w: RigidWorld) {
+    let dt = 1.0/240.0
+    w.contacts = []
+    for _ in 0..4 {
+        for i in 0u64..w.bodies.len() {
+            if w.bodies[i].inverse_mass <= 0.0 { continue }
+            let a = w.bodies[i].clone()
+            a.velocity = a.velocity.add(w.gravity.scale(dt))
+            a.center = a.center.add(a.velocity.scale(dt))
+            a.rotation.advance(a.spin,dt)
+            w.bodies[i] = move a
+        }
+        for _ in 0..4 {
+            for j in 0u64..w.joints.len() {
+                let joint = w.joints[j]
+                w.constrain(joint)
+            }
+            for i in 0u64..w.bodies.len() {
+                for k in (i+1)..w.bodies.len() { w.resolve(i,k,false) }
+                if w.bodies[i].inverse_mass <= 0.0 { continue }
+                w.mesh_contacts(i)
+            }
+        }
+    }
+}

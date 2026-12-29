@@ -1,0 +1,199 @@
+namespace game2d.bloodfall
+
+// The two half-bevels are forged on a shallow parabola. Contact, droplets
+// and the sword all use that same centerline, including between key poses.
+fn Edge.point(e: Edge, t: f64) -> game2d.math3d.Vec3 {
+    mix3(e.guard,e.tip,t).add(e.bend.scale(0.09*t*(t-1.0)))
+}
+
+fn Edge.along(e: Edge, p: game2d.math3d.Vec3) -> f64 {
+    let line = e.tip.sub(e.guard)
+    let t = std.f64.clamp(p.sub(e.guard).dot(line)/line.len_sq(),0.0,1.0)
+    for _ in 0..2 {
+        let tangent = line.add(e.bend.scale(0.09*(2.0*t-1.0)))
+        t = std.f64.clamp(t+p.sub(e.point(t)).dot(tangent)/tangent.len_sq(),0.0,1.0)
+    }
+    t
+}
+
+fn Edge.closest(e: Edge, point: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    e.point(e.along(point))
+}
+
+// A blocked cut stops with flexed elbows. The attacking wrist doesn't
+// travel as far as it does on a clean hit.
+fn Blade.checked_cut(b: Blade) -> Key {
+    let from = b.cut_keys().contact
+    let across = if b.heavy { 0.036 } else if b.reverse { 0.103 } else { -0.126 }
+    from.shift = v(0.028,-0.133,0.044)
+    from.pelvis = 0.184
+    from.torso = v(0.251,0.212,0.034)
+    from.hands = v(across,-0.065,-0.434)
+    if b.art==.Thrust || b.art==.IceFang { from.reach = v(-0.219,-0.193,-0.415) }
+    from.steel = v(0.013,if b.heavy { 0.536 } else { 0.302 },from.steel.z)
+    if b.art==.Crescent || b.art==.Wing {
+        from.hands = v(0.067,-0.337,-0.352)
+        from.steel.y = -0.371
+    }
+    from
+}
+
+// Aim by rotating the whole hilt in the hands. Each iteration re-solves
+// shoulder reach before measuring the error at the curved cutting edge.
+fn Blade.aim_edge(mut b: Blade, target: game2d.math3d.Vec3, tick: u64) -> game2d.math3d.Vec3 {
+    let time = tick.to_f64()/60.0
+    let start = b.motion.key.steel
+    for _ in 0..4 {
+        let f = b.form(time,0)
+        let line = target.sub(f.grip)
+        let t = std.f64.clamp((std.f64.sqrt(line.len_sq())-0.21)/1.24,0.0,1.0)
+        let offset = line.sub(f.bend.scale(0.09*t*t))
+        let x = offset.dot(f.hips.x)
+        let z = -offset.dot(f.hips.z)
+        let yaw = std.f64.atan2(x,z)
+        let pitch = std.f64.atan2(offset.y,std.f64.sqrt(x*x+z*z))
+        // A crossing jump can put the target abreast of the hilt by the
+        // time the edge lands. Let the lead-in follow the lateral arc.
+        let bound = if b.deflect>0 { 1.19 } else { 1.573 }
+        b.motion.key.steel.x = start.x+std.f64.clamp(wrap_angle(yaw-start.x),-bound,bound)
+        b.motion.key.steel.y = start.y+std.f64.clamp(pitch-start.y,-1.152,1.083)
+    }
+    b.motion.key.steel.sub(start)
+}
+
+fn Blade.update_edge(mut b: Blade, tick: u64) {
+    let final = b.form(tick.to_f64()/60.0,0)
+    let edge = final.edge(tick)
+    b.motion.last_grip = final.grip
+    b.motion.palm = final.hand(-1.0)
+    b.motion.tip = edge.tip
+    let n = b.trail.len()
+    if n>0 && b.trail[n-1].tick==tick { b.trail[n-1] = edge }
+}
+
+fn Blade.converge(mut b: Blade, target: game2d.math3d.Vec3, tick: u64) {
+    let adjustment = b.aim_edge(target,tick)
+    b.motion.correction = adjustment
+    b.update_edge(tick)
+}
+
+// A reap catches the planted leg. Follow that shin through the tumble,
+// even when it turns almost upside down relative to the chest.
+fn Blade.shin(b: Blade, body: Form, rear: bool) -> game2d.render3d.Pose {
+    let leg = if rear { b.feet[0] } else { b.feet[1] }
+    let knee = body.knee(if rear { -1.0 } else { 1.0 },leg)
+    let y = knee.sub(leg.ankle).normalized()
+    let z = body.hips.x.cross(y).normalized()
+    game2d.render3d.Pose { pos: mix3(leg.ankle,knee,0.87), x: y.cross(z), y, z }
+}
+
+fn Blade.rear_planted(b: Blade) -> bool {
+    b.feet[1].ankle.y>b.feet[0].ankle.y+0.283
+}
+
+fn Blade.hit_frame(b: Blade, hit: Burst, tick: u64, end: u64) -> game2d.render3d.Pose {
+    let f = b.form(tick.to_f64()/60.0,end)
+    if hit.art==.Sweep { b.shin(f,hit.rear) } else { f.chest.clone() }
+}
+
+fn Blade.wound(b: Blade, other: Blade, body: Form) -> game2d.math3d.Vec3 {
+    if b.art==.Sweep { return other.shin(body,other.rear_planted()).point(v(0.0,0.0,-0.068)) }
+    let h = if b.stage==2 || b.art==.Moon { 0.257 } else if b.art==.BloodArt { 0.32 } else if b.heavy || b.art.aerial() { 0.482 } else { 0.393 }
+    // Intercept a jumping opponent at the waist, or catch the shoulder
+    // of a crouched one, without redirecting the blade toward their head.
+    let level = body.chest.pos.y-b.pos.y-b.height()
+    let low = ease((level-1.024)/0.57)
+    let high = ease((0.728-level)/0.334)
+    body.chest.point(v(0.0,h+(0.216-h)*low+(0.562-h)*high,-0.144))
+}
+
+fn Blade.crossing(b: Blade, defender: Blade, body: Form) -> game2d.math3d.Vec3 {
+    let height = if b.heavy { 1.666 } else if b.reverse { 1.579 } else { 1.486 }
+    mix3(defender.pos,b.pos,0.372).add(body.hips.x.scale(-0.15)).add(v(0.0,height,0.0))
+}
+
+// Solve a preview of the contact pose during the downswing. Ease only
+// the wrist error into the moving pose, leaving the feet, aim and reach
+// of the committed attack intact. A dodging opponent can still escape.
+fn Blade.lead_cut(mut b: Blade, other: Blade, tick: u64) {
+    if b.swing<=12 || b.motion.reaction>0 || other.dash>0 || other.health==0 || b.art.blunt() || other.down>0 { return }
+    if b.art==.Sweep && other.height()>0.128 { return }
+    let reach = b.strike().reach
+    let near = ease((reach+0.29-b.motion.range)/0.42)
+    if near<=0.0 { return }
+    let body = other.form(tick.to_f64()/60.0,0)
+    let target = if b.motion.checked { b.crossing(other,body) } else { b.wound(other,body) }
+    // Keep a high slash on its original line as the defender ducks.
+    // Predict whether the head will be below the cut on the hitting tick.
+    let remaining = b.swing-12
+    if b.high_line() && other.slip>=16+remaining && other.slip<=25+remaining {
+        target = other.pos.add(v(0.0,1.517,0.0))
+    }
+    let current = b.motion.key.clone()
+    b.motion.key = b.swing_keys().contact
+    let correction = b.aim_edge(target,tick)
+    let u = (16.0-b.swing.to_f64())*0.25
+    b.motion.key = move current
+    b.motion.key.steel = b.motion.key.steel.add(correction.scale(near*ease(u)))
+    if b.motion.checked && b.art==.Slash && !b.heavy {
+        b.motion.key.steel.y = b.motion.key.steel.y+0.159*near*sin(3.14159*u)
+    }
+    b.update_edge(tick)
+}
+
+fn meet_blades(mut attacker: Blade, mut defender: Blade, sparks: bool, tick: u64) {
+    if attacker.art.blunt() { return }
+    let body = defender.form(tick.to_f64()/60.0,0)
+    if sparks {
+        let meet = attacker.crossing(defender,body)
+        attacker.converge(meet,tick)
+        defender.converge(meet,tick)
+        attacker.motion.from = attacker.motion.key.clone()
+        defender.motion.brace = defender.motion.key.clone()
+    } else {
+        let wound = attacker.wound(defender,body)
+        attacker.converge(wound,tick)
+    }
+}
+
+// In a crowded guard the point has to travel around the other fighter
+// while changing sides. Roll it over the helmet on the return stroke.
+// Leave the committed edge and a measured parry entirely to lead_cut.
+fn Blade.clear_guard(mut b: Blade, other: Blade, tick: u64) {
+    if other.health==0 || b.motion.range>2.91 || b.motion.wheel>0 { return }
+    if b.down>12 && b.down<DOWN_TIME-9 { return }
+    let retract = (b.motion.passed && b.swing<9) || (b.art==.Slash && b.swing<=5)
+    if b.guard+b.deflect>0 || (b.swing>0 && !retract) || (b.motion.reaction==1 && b.motion.deflected) { return }
+    if (b.art==.Throw && b.recovery>0) || b.motion.bound || other.height()>0.79 { return }
+    if b.windup>0 && b.windup<=2 && !b.art.blunt() { return }
+    let h = b.motion.key.steel
+    if h.y>1.47 || h.y< -0.622 || std.f64.abs(h.x)>1.632 { return }
+    let time = tick.to_f64()/60.0
+    let body = b.form(time,0)
+    let target = other.form(time,0)
+    let head = target.chest.child(target.look).point(v(0.0,1.022,-0.032))
+    let center = target.chest.point(v(0.0,0.466,0.0))
+    let path = body.hips.direction(v(sin(h.x),0.0,-cos(h.x)))
+    let side = body.hips.direction(v(cos(h.x),0.0,sin(h.x)))
+    let safe = h.y
+    for p in [head,center] {
+        let d = p.sub(body.grip)
+        let forward = d.dot(path)
+        let lateral = std.f64.abs(d.dot(side))
+        let dist = std.f64.sqrt(d.len_sq())
+        let risk = ease((2.02-dist)/0.42)*ease((0.75-lateral)/0.511)*ease((forward+0.12)/0.32)
+        if risk<=0.0 { continue }
+        let top = std.f64.min(1.47,std.f64.atan2(d.y,forward)+0.263/std.f64.max(0.25,dist))
+        safe = std.f64.max(safe,h.y+(top-h.y)*risk)
+    }
+    let leaving = if b.windup>0 && !b.art.blunt() { ease((b.windup.to_f64()-2.0)/5.0) } else { 1.0 }
+    let ground = ease((0.79-other.height())/0.738)
+    let line = b.motion.tip.sub(b.motion.last_grip)
+    let last = if line.len_sq()<0.1 { safe } else { std.f64.atan2(line.y,std.f64.sqrt(line.x*line.x+line.z*line.z)) }
+    let lift = (safe-h.y)*leaving*ground
+    let deflect_rec = !b.motion.legacy && b.motion.deflected && b.motion.reaction>0
+    let rate = if deflect_rec { 0.11 } else if b.motion.following && b.windup==0 && b.swing<6 { 0.167 } else { 0.518 }
+    let next_y = h.y+std.f64.min(lift,std.f64.max(0.0,last+rate-h.y))
+    if deflect_rec && next_y<last-0.11 { next_y = last-0.11 }
+    b.motion.key.steel.y = next_y
+}

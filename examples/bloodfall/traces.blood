@@ -1,0 +1,108 @@
+namespace game2d.bloodfall
+
+// Short secondary sprays originate at a boot, at a fall, or along the
+// moving sword edge. Store a launch pose, never a reference to the body.
+struct Spill {
+    born: u64
+    seed: u32
+    origin: game2d.math3d.Vec3
+    velocity: game2d.math3d.Vec3
+    force: f64
+    yaw: f64 = 0.0
+    edge: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    boot: bool = false
+}
+
+fn Burst.puddle(b: Burst) -> game2d.math3d.Vec3 {
+    let c = if b.slam && b.age>=SLAM_CRASH { b.landing } else { b.origin }
+    v(c.x,0.0,c.z)
+}
+
+fn Blade.trace(mut b: Blade, mut spills: Vec<Spill>, cuts: Vec<Burst>, tick: u64, end: u64) {
+    let seed = (tick%65535).to_u32()*13u32+b.style.to_u32()*37u32
+    for foot in mut b.feet {
+        if foot.landing!=tick { continue }
+        let at = foot.ankle
+        let wet: f64 = 0.0
+        for e in cuts {
+            if e.sparks || e.art.blunt() || e.age<7 { continue }
+            let reach = if e.fatal { 1.24 } else { 0.91 }
+            let dist = std.f64.sqrt(at.sub(e.puddle()).len_sq())
+            let flood = ease((e.age.to_f64()-7.0)/26.0)
+            wet = std.f64.max(wet,ease((reach*flood-dist)/0.38))
+        }
+        foot.wet = std.f64.max(wet,foot.wet*0.562)
+        if foot.wet<0.11 { continue }
+        spills.push(Spill { born: tick, seed, origin: v(at.x,0.019,at.z), velocity: b.velocity.scale(7.5),
+            force: foot.wet, yaw: foot.yaw, boot: true })
+    }
+    let breakfall = b.down==DOWN_TIME-FALL_HIT && b.wounds>0
+    let body = end==b.body_contact()
+    let boots = b.motion.land==16 && end>0 && !b.motion.slammed
+    if (b.health==0 && b.wounds>0 && (body || boots)) || breakfall {
+        let f = b.form(tick.to_f64()/60.0,end)
+        let at = if body || breakfall { f.chest.point(v(0.0,0.514,0.0)) } else { b.pos }
+        spills.push(Spill { born: tick, seed, origin: v(at.x,0.046,at.z), velocity: f.hips.z.scale(1.59),
+            force: if breakfall { 0.64 } else { 1.0 } })
+    }
+    if b.health>0 && b.cuts>0 && end>=FLICK_START && end<FLICK_START+FLICK_TICKS {
+        let now = b.form(tick.to_f64()/60.0,end).edge(tick)
+        let tangent = now.tip.sub(b.motion.last_tip)
+        let speed = std.f64.sqrt(tangent.len_sq())
+        if speed>0.026 {
+            spills.push(Spill { born: tick, seed, origin: now.tip, velocity: tangent.scale(10.61),
+                force: std.f64.min(1.0,speed*2.7), edge: now.guard.sub(now.tip) })
+        }
+    }
+}
+
+fn Painter.spill(mut p: Painter, s: Spill, tick: u64) {
+    let age = (tick-s.born).to_f64()/60.0
+    let flick = s.edge.len_sq()>0.0
+    let fade = ease((7.0-age)*0.68)
+    let w = s.force
+    p.material = 5u32
+    if s.boot {
+        // Heel and split toe print, offset by the foot's actual yaw.
+        let boot = game2d.render3d.Pose.at(s.origin,s.yaw,0.0,0.0)
+        let size = (0.65+0.35*w)*fade
+        p.turn(p.s.spot,boot.point(v(0.0,0.0,0.044)),v(0.136,0.003,0.147).scale(size),OXBLOOD,s.yaw,0.0,0.0)
+        p.turn(p.s.spot,boot.point(v(0.0,0.0,-0.109)),v(0.18,0.003,0.201).scale(size),CRIMSON,s.yaw,0.0,0.0)
+    } else if !flick {
+        let k = ease(age*3.94)*fade*w
+        p.turn(p.s.spot,s.origin.sub(v(0.0,0.031,0.0)),v(2.23,0.004,1.31).scale(k),OXBLOOD,0.52,0.0,0.0)
+    }
+    let count = if s.boot { 17u64 } else if flick { 27u64 } else { 163u64 }
+    if p.review { count = count*2 }
+    let r = Scatter { state: s.seed }
+    for i in 0u64..count {
+        let q = r.pick(0.0,TAU)
+        let dir = v(cos(q),0.0,sin(q))
+        let power = if s.boot { 0.62*w } else if flick { 0.741 } else { 1.06*w }
+        let start = s.origin.add(s.edge.scale(r.pick(0.0,0.52))).add(dir.scale(if flick { 0.007 } else { 0.098 }))
+        let vel = dir.scale(r.pick(0.58,if flick { 1.95 } else { 5.26 }))
+        vel.y = r.pick(0.44,3.98)
+        vel = vel.scale(power).add(s.velocity.scale(r.pick(0.46,1.11)))
+        let width = r.pick(0.016,0.062)*power*(if p.review { 1.35 } else { 1.0 })
+        let color = if i%3==0 { OXBLOOD } else if i%3==1 { CRIMSON } else { VERMILION }
+        let time = age+0.012-r.pick(0.0,if flick { 0.008 } else { 0.042 })
+        if time<=0.0 { continue }
+        let land = touchdown(start.y,vel.y)
+        if time<land {
+            let at = ballistics(start,vel,time)
+            let from = ballistics(start,vel,std.f64.max(0.0,time-0.005-0.51*width))
+            p.layer = 3.0
+            p.material = 0u32
+            p.link(p.s.drop,at,from,width,width,color)
+            p.draw(p.s.stud,at,uniform(width*0.86),color)
+        } else if i%3==0 && width>0.018 {
+            p.layer = 0.0
+            p.material = 5u32
+            let pos = ballistics(start,vel,land)
+            let spread = fade*width*(1.0+2.7*ease(21.3*(time-land)))
+            p.turn(p.s.spot,v(pos.x,0.013,pos.z),v(spread*1.35,0.003,spread*0.89),color,-q,0.0,0.0)
+        }
+    }
+    p.layer = 0.0
+    p.material = 0u32
+}

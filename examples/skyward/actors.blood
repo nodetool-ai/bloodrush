@@ -1,0 +1,182 @@
+namespace game2d.skyward
+
+// A small courier in a fox hood. Each joint rotates in the character's local frame.
+fn Painter.courier(mut p: Painter, g: Game, t: f64, motion: MotionState) {
+    let hood = 0xffedd0u32
+    let lining = 0xea8b52u32
+    let boots = 0x39263au32
+    let coat = 0x194462u32
+    let red = 0xe82328u32
+    let air = motion.flight
+    let stride = motion.stride()
+    let bounce = 0.047*std.f64.abs(stride)-motion.compression
+    let torso = motion.torso(bounce)
+    p.root = game2d.render3d.Pose.at(g.player.feet,g.player.yaw,0.0,0.0)
+    // Blend idle/run with an extended flight pose. Place the feet relative
+    // to the current island, independently of torso bounce and landing squash.
+    for i in 0u64..2u64 {
+        let side = 2.0*i.to_f64()-1.0
+        let hip = torso.point(v(side*0.135,0.47,0.0))
+        let goal = if motion.feet.is_empty() { v(side*0.154,0.118,0.0) } else { motion.feet[i] }
+        let leg = game2d.render3d.reach(hip,goal,v(0.0,0.0,-1.0),0.249,0.235)
+        let foot = leg.tip
+        let knee = leg.hinge
+        p.link(p.s.pillar,hip,knee,0.183,0.18,boots)
+        p.link(p.s.pillar,knee,foot,0.18,0.17,boots)
+        p.draw(p.s.rock,knee,uniform(0.185),boots)
+        p.draw(p.s.rock,foot.add(v(0.0,0.0,-0.047)),v(0.237,0.247,0.345),boots)
+        p.draw(p.s.pillar,foot.add(knee.sub(foot).scale(0.43)),v(0.21,0.06,0.21),lining)
+        let sleeve = torso.point(v(side*0.25,0.84,0.0))
+        let aim = torso.point(v(side*(0.396+0.195*air+0.068*motion.landing),
+            0.54+0.07*std.f64.abs(stride)+air*(0.34+g.player.velocity.y*0.011)-side*motion.bank*0.22,
+            0.24*side*stride-0.9*motion.compression))
+        let arm = game2d.render3d.reach(sleeve,aim,v(side*0.48,0.0,1.0),0.218,0.20)
+        let elbow = arm.hinge
+        let hand = arm.tip
+        p.link(p.s.pillar,sleeve,elbow,0.205,0.20,coat)
+        p.draw(p.s.rock,elbow,uniform(0.208),coat)
+        p.link(p.s.pillar,elbow,hand,0.183,0.18,coat)
+        p.draw(p.s.rock,hand,uniform(0.186),boots)
+        p.draw(p.s.rock,hand.add(elbow.sub(hand).scale(0.42)),uniform(0.201),GOLD)
+    }
+    p.root = p.root.child(torso)
+    p.material = 8u32
+    p.draw(p.s.cone,v(0.0,0.89,0.0),v(0.85,1.11,0.66),coat)
+    p.draw(p.s.sphere,v(0.0,0.74,0.0),v(0.65,0.64,0.54),coat)
+    p.material = 3u32
+    p.draw(p.s.pillar,v(0.0,0.36,0.0),v(0.83,0.045,0.654),GOLD)
+    p.material = 4u32
+    p.draw(p.s.box,v(0.0,0.65,0.29),v(0.391,0.39,0.173),0x91482eu32)
+    p.draw(p.s.box,v(0.0,0.729,0.336),v(0.425,0.212,0.132),0xbc6538u32)
+    p.material = 3u32
+    p.turn(p.s.box,v(0.0,0.65,0.412),uniform(0.089),GOLD,0.0,0.0,0.785)
+    p.material = 0u32
+    let head = 1.234+0.016*sin(t*3.4)
+    // Rotate the hood, face, ears and eyes together around the neck. The
+    // head counters some of the torso roll and absorbs the landing nod.
+    let body = p.root.clone()
+    let neck = v(0.0,1.03,0.0)
+    let gaze = game2d.render3d.Pose.at(neck,motion.gaze_yaw+0.072*stride,
+        motion.gaze_pitch+0.075*motion.run-0.24*motion.compression,-0.61*motion.bank)
+    gaze.pos = neck.sub(gaze.direction(neck))
+    p.root = body.child(gaze)
+    p.draw(p.s.sphere,v(0.0,head,-0.042),v(0.891,0.813,0.824),hood)
+    p.draw(p.s.sphere,v(0.0,head-0.03,-0.27),v(0.724,0.57,0.50),0x24253cu32)
+    for side in [-1.0f64,1.0f64] {
+        let ear = v(side*0.305,head+0.31,-0.057)
+        p.turn(p.s.cone,ear,v(0.328,0.462,0.345),hood,0.0,-0.09,-side*0.35)
+        p.turn(p.s.cone,ear.add(v(0.0,0.015,-0.083)),v(0.21,0.332,0.24),lining,0.0,-0.09,-side*0.35)
+        p.put(p.s.sphere,game2d.render3d.Pose { pos: v(side*0.138,head-0.019,-0.503) },
+            v(0.068,0.158,0.059),LIGHT,1.0)
+    }
+    p.root = move body
+    p.material = 8u32
+    p.draw(p.s.sphere,v(0.0,0.992,0.0),v(0.854,0.282,0.836),red)
+    p.draw(p.s.rock,v(-0.219,0.993,0.331),uniform(0.278),0xff4230u32)
+    // Seed a rest pose for tick-zero captures, before the first input.
+    let rest = MotionState {}
+    if motion.scarf.is_empty() { rest.update(g,false) }
+    for j in 0..2 {
+        let left = v(-0.319,0.993,0.331)
+        let right = v(-0.119,0.993,0.331)
+        let count = if j == 0 { 9u64 } else { 6u64 }
+        for i in 0..count {
+            let k = j*9+i
+            let q = if motion.scarf.is_empty() { rest.scarf[k] } else { motion.scarf[k] }
+            let edge = if motion.scarf.is_empty() { rest.edge[k] } else { motion.edge[k] }
+            let other = q.scale(2.0).sub(edge)
+            let tint = if i+2 == count { GOLD } else { red }
+            p.fabric(left,edge,right,tint)
+            p.fabric(edge,left,other,tint)
+            left = other
+            right = edge
+        }
+    }
+    p.material = 0u32
+    p.root = game2d.render3d.Pose {}
+}
+
+fn Painter.crystal(mut p: Painter, pos: game2d.math3d.Vec3, t: f64) {
+    p.material = 3u32
+    let center = pos.add(v(0.0,0.14*sin(t*2.7),0.0))
+    p.put(p.s.gem,game2d.render3d.Pose.at(center,t*1.93,0.0,0.0),v(0.91,1.48,0.91),0xffad0bu32,0.28)
+    p.put(p.s.ring,game2d.render3d.Pose.at(center,0.26*sin(t),1.571,0.0),v(1.81,0.075,1.81),GOLD,0.67)
+    for i in 0..6 {
+        let a = i.to_f64()*TAU/6.0+t*1.33
+        let q = center.add(v(1.04*cos(a),1.04*sin(a),0.27*cos(3.0*a)))
+        p.put(p.s.gem,game2d.render3d.Pose { pos: q },v(0.087,0.19,0.087),LIGHT,1.0)
+    }
+}
+
+// Keep a single upper arc, with the original spacing for small courses.
+fn shrine_angle(index: u64, count: u64) -> f64 {
+    let gaps = std.f64.max(0.0,count.to_f64()-1.0)
+    let step = std.f64.min(0.39,2.52/std.f64.max(1.0,gaps))
+    (index.to_f64()-gaps*0.5)*step
+}
+
+fn Painter.shrine(mut p: Painter, g: Game, t: f64) {
+    p.material = 0u32
+    p.root = game2d.render3d.Pose { pos: g.gate }
+    let active = g.score == g.crystals.len()
+    let tint = if active { 0x4afbe8u32 } else { GOLD }
+    let frame = game2d.render3d.Pose.at(v(0.0,2.41,0.0),0.0,TAU*0.25,0.0)
+    p.put(p.s.ring,frame,v(5.32,0.59,5.32),JADE,0.0)
+    p.put(p.s.ring,frame,v(4.79,0.42,4.79),tint,0.68)
+    p.put(p.s.ring,frame,v(5.51,0.27,5.51),GOLD,0.21)
+    for sign in [-1.0f64,1.0f64] {
+        let x = 3.2*sign
+        p.draw(p.s.pillar,v(x,2.21,0.0),v(0.43,4.42,0.43),JADE)
+        p.draw(p.s.pillar,v(x,0.43,0.0),v(0.85,0.86,0.85),JADE)
+        p.draw(p.s.pillar,v(x,4.33,0.0),v(0.62,0.21,0.62),GOLD)
+        p.draw(p.s.gem,v(x,4.93,0.0),v(0.57,0.89,0.57),tint)
+    }
+    for i in 0u64..g.crystals.len() {
+        let a = shrine_angle(i,g.crystals.len())
+        let q = v(2.62*sin(a),2.41+2.62*cos(a),0.32)
+        p.put(p.s.gem,game2d.render3d.Pose.at(q,0.0,0.0,-a),v(0.53,0.91,0.53),
+            if g.collected[i] { LIGHT } else { JADE },0.45)
+    }
+    if active {
+        for i in 0..32 {
+            let a = i.to_f64()*2.4+t
+            let q = v(1.94*cos(a),2.41+1.94*sin(a),0.29*cos(t+i.to_f64()))
+            p.put(p.s.gem,game2d.render3d.Pose { pos: q },uniform(0.12),LIGHT,1.0)
+        }
+    }
+    p.material = 0u32
+    p.root = game2d.render3d.Pose {}
+}
+
+fn actors(s: Shapes, g: Game, t: f64, motion: MotionState) -> Vec<f32> {
+    let p = Painter { s: s.clone() }
+    p.courier(g,t,motion)
+    for i in 0u64..g.crystals.len() {
+        if !g.collected[i] { p.crystal(g.crystals[i],t+i.to_f64()) }
+    }
+    if g.last_pickup > 0 && g.tick-g.last_pickup < 32 {
+        let age = (g.tick-g.last_pickup).to_f64()/32.0
+        let radius = 0.39+1.93*age
+        for i in 0..21 {
+            let a = i.to_f64()*2.4
+            let y = 1.18+age*(3.3+2.3*sin(7.0*a))-3.2*age*age
+            let pos = g.checkpoint.add(v(radius*cos(a),y,radius*sin(a)))
+            let pose = game2d.render3d.Pose.at(pos,a,t*4.0,cos(a))
+            p.put(s.gem,pose,v(0.134,0.299,0.134).scale(1.0-age),if i%2 == 0 { LIGHT } else { GOLD },1.0)
+        }
+    }
+    p.shrine(g,t)
+    p.scene.batch()
+}
+
+// Map the first triangle of the shared square to three simulated vertices.
+// Adjacent faces share exact endpoints even when the strip twists.
+priv fn Painter.fabric(mut p: Painter, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    c: game2d.math3d.Vec3, color: u32) {
+    let x = b.sub(a)
+    let y = c.sub(b)
+    let z = x.cross(y).normalized()
+    if z.len_sq() == 0.0 { return }
+    let patch = game2d.render3d.Mesh { first: p.s.square.first, count: 3 }
+    p.put(patch,game2d.render3d.Pose { pos: a.add(c).scale(0.5), x, y, z },uniform(1.0),color,0.0)
+}
