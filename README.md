@@ -1,4 +1,16 @@
-# Bloodrush
+![Bloodrush — a knight and a dragon charge across a red eclipse](docs/images/bloodrush.webp)
+
+**Bloodrush** is a deterministic game engine written in Blood. Its 60 Hz simulation lets you record a fight as player inputs and render it again with synchronized audio.
+
+[Build the demo](#play-sunder-on-macos) · [Engine overview](#engine-overview) · [Record a replay](examples/sunder/README.md#capture)
+
+## Sunder · The Last Sky Serpent
+
+| The Waking Sun | The Frozen Crown |
+| :---: | :---: |
+| [![Lining up two seals with one slash](docs/images/sunder-68.webp)](docs/images/sunder-68.webp) | [![Aiming for the exposed eye in the blue sky](docs/images/sunder-635.webp)](docs/images/sunder-635.webp) |
+| **The Last Eclipse** | **The finishing strike** |
+| [![Dodging a spiral of fire under the eclipse](docs/images/sunder-1048.webp)](docs/images/sunder-1048.webp) | [![A bright sword cut across the serpent silhouette](docs/images/sunder-1368.webp)](docs/images/sunder-1368.webp) |
 
 ## Play Sunder on macOS
 
