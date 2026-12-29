@@ -5,8 +5,8 @@
 Use a Metal-capable Mac with Xcode command line tools and the Blood 0.0.25 toolchain installed. The build script looks in `~/.blood/bin` and your PATH.
 
 ```sh
-git clone https://github.com/nodetool-ai/blood-game2d.git
-cd blood-game2d
+git clone https://github.com/nodetool-ai/bloodrush.git
+cd bloodrush
 ./scripts/build-sunder.sh
 open build/Sunder.app
 ```
