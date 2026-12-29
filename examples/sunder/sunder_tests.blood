@@ -1,0 +1,90 @@
+namespace game2d.sunder
+
+test "Sunder stroke is a finite capsule, including both endpoints" {
+    let line = Strike { start: pt(12.0,12.0), end: pt(112.0,12.0) }
+    assert line.near(pt(60.0,18.0),6.0)
+    assert !line.near(pt(60.0,18.1),6.0)
+    assert line.near(pt(116.0,15.0),5.0)
+    assert !line.near(pt(1.0,12.0),10.0)
+    let zero = Strike { start: pt(0.0,0.0), end: pt(0.0,0.0) }
+    assert !zero.near(pt(1.0,1.0),1.0)
+}
+
+test "Sunder release hits the highlighted seals and cancels shots on the stroke" {
+    let d = Duel.fresh()
+    let target = pt(1350.0,565.0)
+    let _ = d.advance(game2d.types.TickInput { move_vec: .Some(target), jump: true },4)
+    d.points[4] = pt(600.0,565.0)
+    d.points[9] = pt(960.0,565.0)
+    d.points[0] = pt(760.0,565.0)
+    d.shots = [Shot { p: pt(800.0,570.0), v: pt(1.0,0.0) }, Shot { p: pt(400.0,670.0), v: pt(1.0,0.0) }]
+    let before = d.clone()
+    assert d.clock < 1.0
+    let events = d.advance(game2d.types.TickInput { move_vec: .Some(target) },4)
+    let stroke = before.aim(target)
+    assert d.pos == stroke.end && d.origin == stroke.start
+    assert d.seals[0] == 1 && d.seals[1] == 0 && d.seals[2] == 0
+    for i in 1u64..d.seals.len() { assert (d.seals[i] == 0) == stroke.near(before.node(i),RADIUS) }
+    assert d.parried == 1 && d.shots.len() == 1
+    let heal = false
+    for c in events { if c is .Health { delta, .. } { heal = delta == 1.0 } }
+    assert heal
+}
+
+test "Sunder cannot stall the enemy clock by holding forever" {
+    let d = Duel.fresh()
+    for _ in 0..120 { let _ = d.advance(game2d.types.TickInput { jump: true },5) }
+    assert d.clock > 60.0 && d.focus == FOCUS
+}
+
+test "Sunder only the active laser damages the player" {
+    let d = Duel.fresh()
+    d.pos = pt(800.0,720.0)
+    d.beam = d.pos
+    d.clock = 180.0
+    assert !d.danger(1.0)
+    d.clock = 181.0
+    assert d.danger(1.0)
+    d.clock = 211.0
+    assert !d.danger(1.0)
+}
+
+test "Sunder restored simulation agrees through a phase change" {
+    let s = game2d.sim.Session.new(document(),7u32)?
+    let d = Duel.fresh()
+    for _ in 0..115 {
+        let _ = tick(mut s,pilot(d))?
+        d = read_duel(s)
+    }
+    let before = s.snapshot()?
+    assert Duel.decode(d.encode()) == d
+    for _ in 0..332 { let _ = tick(mut s,pilot(d))?; d = read_duel(s) }
+    let expected = s.frame()?
+    assert d.phase == 2
+    s.restore(before)?
+    for _ in 0..332 { let input = pilot(read_duel(s)); let _ = tick(mut s,input)? }
+    let actual = s.frame()?
+    assert read_duel(s) == d
+    assert expected.score == actual.score && expected.health == actual.health
+}
+
+test "Sunder normal pointer input wins and idling loses" {
+    for auto in [true,false] {
+        let s = game2d.sim.Session.new(document(),7u32)?
+        let initial = s.snapshot()?
+        let d = Duel.fresh()
+        for _ in 0..3200 {
+            let input = if auto { pilot(d) } else { game2d.types.TickInput {} }
+            let _ = tick(mut s,input)?
+            d = read_duel(s)
+            if d.ended != 0 { break }
+        }
+        let frame = s.frame()?
+        if auto {
+            assert d.ended == 1 && frame.health > 0.0 && frame.score > 10000.0 && d.phase == 3
+        } else { assert d.ended == -1 && frame.health == 0.0 }
+        s.restore(initial)?
+        let start = s.frame()?
+        assert start.score == 0.0 && start.health == 5.0 && read_duel(s) == Duel.fresh()
+    }
+}

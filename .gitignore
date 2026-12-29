@@ -12,3 +12,4 @@ target/
 *.ppm
 *.wav
 .DS_Store
+!examples/sunder/assets/flight.wav

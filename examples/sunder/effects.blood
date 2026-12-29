@@ -1,0 +1,292 @@
+namespace game2d.sunder
+
+// Presentation is derived from successive simulation states. The renderer can
+// skip draws during a replay without changing the dust, hit sparks or camera.
+@derive(Copy)
+struct Burst {
+    p: game2d.types.Vec2
+    age: i64 = 0
+    size: f64 = 1.0
+    color: u32 = GOLD
+    seed: u32
+}
+
+@derive(Copy)
+struct Scar {
+    line: Strike
+    age: i64 = 0
+    strength: f64
+}
+
+struct Effects {
+    bursts: Vec<Burst> = []
+    cuts: Vec<Scar> = []
+    time: f64 = 0.0
+    focus: f64 = 0.0
+    shake: f64 = 0.0
+    flash: f64 = 0.0
+    pulse: f64 = 0.0
+    reveal: i64 = 0
+    heal: i64 = 0
+    wounds: i64 = 0
+    rng: game2d.sim.LcgRng = game2d.sim.LcgRng { state: 57u32 }
+}
+
+fn Effects.burst(mut fx: Effects, p: game2d.types.Vec2, size: f64, color: u32) {
+    let seed = fx.rng.next_u32()
+    fx.bursts.push(Burst { p, size, color, seed })
+}
+
+fn Effects.update(mut fx: Effects, prev: Duel, d: Duel, heal: bool) {
+    fx.reveal = down(fx.reveal)
+    fx.heal = down(fx.heal)
+    fx.time = fx.time + (1.0-fx.focus*0.68)/60.0
+    fx.shake = fx.shake*0.82
+    fx.pulse = fx.pulse*0.86
+    fx.flash = fx.flash*0.7
+    let aiming = d.ended == 0 && d.transition == 0 && d.held > 0 && d.focus < FOCUS
+    fx.focus = fx.focus+((if aiming { 1.0 } else { 0.0 })-fx.focus)*0.28
+    for v in mut fx.bursts { v.age = v.age+1 }
+    for v in mut fx.cuts { v.age = v.age+1 }
+    fx.bursts.retain { v => v.age < 55 }
+    fx.cuts.retain { v => v.age < 47 }
+    if d.cooldown == RECOVERY && prev.cooldown != RECOVERY {
+        let line = Strike { start: d.origin, end: d.pos }
+        fx.cuts.push(Scar { line, strength: 0.65+0.38*d.cut.to_f64() })
+        fx.pulse = 0.35+0.32*d.cut.to_f64()
+        if d.cut > 0 {
+            fx.shake = 6.5+2.5*d.cut.to_f64()
+            fx.flash = 0.12
+        }
+        fx.burst(d.pos,0.54,ICE)
+        for i in 0..d.seals.len() {
+            if d.seals[i] < prev.seals[i] { fx.burst(d.node(i),1.26,GOLD) }
+        }
+        for s in prev.shots {
+            if line.near(s.p,65.0) { fx.burst(s.p,0.31,ICE) }
+        }
+        if d.exposed() && !prev.exposed() {
+            fx.reveal = 66
+            fx.burst(d.points[0],1.7,FLAME)
+        }
+        if heal { fx.heal = 75 }
+    }
+    if d.hurt > prev.hurt {
+        fx.burst(d.pos,1.3,FLAME)
+        fx.wounds = fx.wounds+1
+        fx.shake = 16.0
+    }
+    if d.laser_age() >= 66.0 && d.laser_age() < 96.0 && d.transition == 0 && d.ended == 0 {
+        fx.shake = std.f64.max(3.0,fx.shake)
+        if prev.laser_age() < 66.0 { fx.flash = 0.25; fx.shake = 12.0 }
+    }
+    if d.ended == 30 {
+        fx.burst(d.points[0],1.6,PAPER)
+        fx.flash = 0.35
+        fx.pulse = 1.5
+    }
+    if d.transition > prev.transition {
+        fx.shake = 18.0
+        fx.burst(d.points[0],1.6,PAPER)
+        fx.pulse = 1.84
+    }
+    if (d.transition > 54 && d.freeze == 0) || (d.ended > 30 && d.ended < 129) {
+        let f = if d.ended > 0 { (d.ended.to_f64()-30.0)/98.0 } else { (112.0-d.transition.to_f64())/58.0 }
+        let i = (unit(1.0-f)*(LINKS-1).to_f64()).to_u64()
+        if i%2 == 0 { fx.burst(d.points[i],0.87,GOLD) }
+        fx.shake = 4.0
+    }
+    if d.phase != prev.phase || d.ended == 126 {
+        fx.flash = 0.81
+        fx.shake = 9.0
+    }
+}
+
+fn Batch.shatter(mut b: Batch, v: Burst) {
+    let rng = game2d.sim.LcgRng.new(v.seed)
+    let f = v.age.to_f64()/55.0
+    let e = (1.0-f)*(1.0-f)
+    let a = rng.next_f64()*PI
+    let k = v.size
+    let pop = unit(1.0-f*4.8)
+    b.glow(v.p,456.0*k,v.color,pop*1.38)
+    b.star(v.p,550.0*k*(1.0-pop*0.5),a,WHITE,pop*1.4)
+    b.star(v.p,345.0*k,a+1.4,v.color,pop)
+    b.ring(v.p,10.0+k*226.0*(1.0-e*e),1.0+4.0*pop,WHITE,unit(1.0-f*2.7)*0.81)
+    let n: u64 = if k > 0.8 { 61 } else { 15 }
+    for i in 0u64..n {
+        let dir = rng.next_f64()*PI*2.0
+        let z = rng.next_f64()
+        let speed = (0.25+z)*k
+        let p = v.p.add(polar(dir,speed*(25.0+271.0*(1.0-e*e)))).add(pt(0.0,f*f*136.0))
+        let color = if i%3 == 0 { WHITE } else { v.color }
+        if i%5 == 0 {
+            b.paint(10,p,(9.0+z*24.0)*k*e,k*9.0,dir+f*10.0,INK,unit(e*3.0),false,0.0)
+        } else {
+            b.paint(11,p,(10.0+64.0*z)*k*e,1.4+3.0*e,dir+PI,color,unit(e*2.0),true,0.0)
+            b.glow(p,k*46.0,v.color,e*0.7)
+        }
+    }
+}
+
+fn Batch.scar(mut b: Batch, scar: Scar) {
+    let line = scar.line
+    let p = mix(line.start,line.end,0.5)
+    let delta = line.end.sub(line.start)
+    let f = scar.age.to_f64()/47.0
+    let alpha = (1.0-f)*(1.0-f)
+    let a = angle(delta)
+    let k = scar.strength
+    let length = magnitude(delta)+163.0
+    let blast = unit(1.0-f*3.2)
+    b.paint(10,p,length,48.0*alpha*k,a,0x003554u32,alpha*0.85,false,0.0)
+    b.paint(7,p,length*1.8,369.0*k,a,0x0ae7ffu32,alpha*1.2,true,0.0)
+    b.paint(10,p,length*1.17,42.0*alpha*k,a,ICE,alpha,true,0.0)
+    b.paint(10,p,length*1.42,19.0*alpha*k,a,WHITE,unit(alpha*1.7),false,0.0)
+    b.paint(17,p,length*1.24,142.0*k,a,ICE,alpha,true,(scar.age/3).to_f64())
+    for i in 1..11 {
+        let u = i.to_f64()/11.0
+        let q = mix(line.start,line.end,u)
+        b.paint(3,q,146.0,73.0,a,ICE,blast*u*0.42,true,0.6)
+        b.star(q,(67.0+sin(u*81.0)*31.0)*alpha,a+PI*0.5,WHITE,alpha)
+    }
+    let rng = game2d.sim.LcgRng.new(73u32)
+    for i in 0..78 {
+        let u = rng.next_f64()
+        let v = rng.next_f64()-0.5
+        let q = mix(line.start,line.end,u).add(polar(a+PI*0.5,v*(39.0+282.0*f)*k))
+        b.paint(10,q,9.0+40.0*alpha*unit(u*3.0),2.6,a,ICE,alpha,true,0.0)
+    }
+}
+
+fn Batch.aimline(mut b: Batch, d: Duel, t: f64) {
+    let line = d.aim(d.target)
+    let p = mix(line.start,line.end,0.5)
+    let delta = line.end.sub(line.start)
+    let a = angle(delta)
+    let size = magnitude(delta)
+    let color = if d.cooldown > 0 { GOLD } else { ICE }
+    b.line(line.start,line.end,5.0,INK,0.86)
+    b.line(line.start,line.end,2.4,color,1.0)
+    b.paint(7,p,size*1.8,58.0,a,color,0.92,true,0.0)
+    for i in 0..12 {
+        let u = fract(t*1.9+i.to_f64()/12.0)
+        b.paint(10,mix(line.start,line.end,u),23.0,9.0,a,color,1.0,false,0.0)
+    }
+    b.ring(line.end,17.0,2.0,color,1.0)
+    b.star(line.end,67.0,a,WHITE,1.0)
+    b.glow(d.pos,245.0,ICE,0.58)
+    for i in 0..25 {
+        let f = i.to_f64()
+        let v = polar(f*14.75+t,51.0+102.0*fract(f*0.367-t*1.8))
+        b.paint(10,d.pos.add(v),21.0,3.0,angle(v),ICE,0.8,true,0.0)
+    }
+}
+
+fn Batch.lances(mut b: Batch, d: Duel) {
+    if d.phase < 2 { return }
+    for i in 0i64..9i64 {
+        let t = d.lance_time(i)
+        if t < 0.0 || t >= 81.0 { continue }
+        let line = d.lance(i)
+        let v = line.end.sub(line.start)
+        let a = angle(v)
+        let p = line.end
+        let c = p.sub(v.scale(p.y/v.y))
+        let alpha = unit(t/17.0)*unit((56.0-t)/8.0)
+        b.line(c,c.add(v.scale(3.0)),3.0,FLAME,alpha*0.67)
+        b.paint(10,c.add(v.scale(0.32)),43.0,19.0,a,FLAME,alpha,false,0.0)
+        b.paint(10,c.add(v.scale(0.32)),31.0,8.0,a,PAPER,alpha,false,0.0)
+        if t >= 47.0 {
+            b.paint(11,mix(p,line.start,0.5),360.0,62.0,a+PI,FLAME,0.85,false,0.0)
+            b.paint(10,mix(p,line.start,0.3),242.0,24.0,a,PAPER,1.0,true,0.0)
+            b.glow(p,155.0,FLAME,1.0)
+            b.star(p,132.0,a,WHITE,1.0)
+        }
+    }
+}
+
+fn Batch.hazards(mut b: Batch, d: Duel, time: f64) {
+    b.lances(d)
+    let t = d.laser_age()
+    if t >= 0.0 && t < 96.0 {
+        let line = d.laser()
+        let p = line.start
+        let v = line.end.sub(p)
+        let a = angle(v)
+        if t < 66.0 {
+            let f = unit(t/66.0)
+            b.line(p,line.end,5.0,INK,0.71)
+            b.line(p,line.end,2.8,FLAME,1.0)
+            b.ring(p,156.0-112.0*f,2.0+2.0*f,GOLD,0.87)
+            b.star(p,80.0+f*166.0,time*3.1,GOLD,0.81)
+            for s in [-1.0f64,1.0f64] {
+                let w = polar(a+PI*0.5,s*(110.0-81.0*f))
+                b.line(p.add(w),line.end.add(w),1.8,FLAME,f)
+            }
+        } else {
+            let center = mix(p,line.end,0.5)
+            let width = 115.0+26.0*sin(t*3.0)
+            b.paint(15,center,2200.0,width,a,FLAME,1.0,false,0.0)
+            b.paint(17,center,2200.0,232.0,a,GOLD,1.0,true,std.f64.floor(t))
+            b.glow(p,380.0,FLAME,1.5)
+            b.star(p,359.0,a,GOLD,1.5)
+        }
+    }
+    for s in d.shots {
+        let f = unit(s.age/10.0)
+        b.paint(11,s.p.sub(s.v.scale(3.4)),magnitude(s.v)*7.0,13.0,angle(s.v)+PI,FLAME,0.54*f,true,0.0)
+        b.glow(s.p,57.0,FLAME,0.93*f)
+        b.paint(12,s.p,27.0*f,22.0*f,angle(s.v),WHITE,1.0,false,0.0)
+    }
+}
+
+// On the killing stroke, hold the articulated pose and play a brief two-ink
+// impact shot. Its axis and center come from the player's actual finishing cut.
+fn Batch.finish(mut b: Batch, d: Duel) {
+    let center = pt(800.0,450.0)
+    let f = d.ended.to_f64()/30.0
+    let a = angle(d.pos.sub(d.origin))
+    let point = d.points[0]
+    let r = 1.17+0.38*f
+    b.paint(5,center,1600.0,900.0,0.0,0xffedcbu32,1.0,false,0.0)
+    b.disk(center,347.0,0xe7381au32,1.0)
+    b.ring(center,352.0,3.0,0xbf3118u32,1.0)
+    b.ring(center,376.0,1.7,0xbf3118u32,0.85)
+    b.zoom = r
+    b.offset = center.sub(point).scale(r)
+    let i = LINKS-1
+    while i > 0 {
+        let v = d.points[i].sub(d.points[i-1])
+        b.paint(2,d.points[i],taper(i)*142.0,taper(i)*201.0,angle(v),INK,1.0,false,-1.0)
+        i = i-1
+    }
+    let dir = d.jaw()
+    let pos = point.add(polar(dir,124.5)).add(polar(dir+PI*0.5,13.2))
+    b.paint(1,pos,574.0,294.0,dir,INK,1.0,false,-1.0)
+    b.zoom = 1.0
+    b.offset = pt(0.0,0.0)
+    let rng = game2d.sim.LcgRng.new(193u32)
+    for j in 0..195 {
+        let theta = rng.next_f64()*2.0*PI
+        let z = rng.next_f64()
+        let speed = unit(3.0*f)
+        let p = center.add(polar(theta,98.0+z*801.0+speed*63.0))
+        if j%3 == 0 {
+            b.paint(11,p,281.0*z,7.0*z,theta+PI,INK,1.0,false,0.0)
+        } else {
+            b.paint(10,p,22.0*z,11.0*z,theta,INK,1.0,false,0.0)
+        }
+    }
+    let spread = unit(f*5.0)
+    let length = 2690.0*spread
+    b.paint(10,center,length,27.0,a,FLAME,1.0,false,0.0)
+    b.paint(10,center,length,9.0,a,WHITE,1.0,false,0.0)
+    b.glow(center,470.0,FLAME,0.99)
+    b.star(center,391.0*(1.0-f)+95.0,a+PI*0.5,WHITE,1.0)
+    b.paint(17,center,1400.0,238.0,a,FLAME,0.61,true,(d.ended/6).to_f64())
+    b.paint(3,center.add(polar(a,317.0*spread)),217.0,if cos(a) < 0.0 { -109.0 } else { 109.0 },a,WHITE,1.0,false,0.06)
+    for side in [-1.0f64,1.0f64] {
+        b.paint(5,pt(800.0,450.0+side*450.0),1600.0,174.0,0.0,INK,1.0,false,0.0)
+    }
+}

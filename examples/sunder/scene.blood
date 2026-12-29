@@ -1,0 +1,249 @@
+namespace game2d.sunder
+
+fn fract(x: f64) -> f64 { x-std.f64.floor(x) }
+
+fn Batch.skyline(mut b: Batch, t: f64, title: bool) {
+    b.paint(0,pt(800.0,450.0),1620.0,912.0,0.0,WHITE,1.0,false,if title { 1.0 } else { 0.0 })
+    // Small flocks beyond the spires, each pair of wings flapping out of phase.
+    let rng = game2d.sim.LcgRng.new(707u32)
+    for i in 0..28 {
+        let f = i.to_f64()
+        let x = fract(0.13+0.013*t+rng.next_f64()*0.22+std.f64.floor(f/12.0)*0.46)
+        let y = 206.0+sin(x*15.0)*43.0+80.0*rng.next_f64()+46.0*std.f64.floor(f/12.0)
+        let p = pt(x*1600.0,y+sin(t*1.8+f)*9.0)
+        let span = 6.0+rng.next_f64()*13.0
+        let lift = 0.37+0.57*sin(f*27.0+t*5.7)
+        for side in [-1.0f64,1.0f64] {
+            let a = -lift*side+0.2*sin(t+f)
+            b.paint(11,p.add(polar(a,side*span*0.25)),side*span*0.64,span*0.17,a,INK,0.54,false,0.0)
+        }
+    }
+}
+
+fn Batch.embers(mut b: Batch, t: f64) {
+    let rng = game2d.sim.LcgRng.new(517u32)
+    for i in 0..248 {
+        let z = rng.next_f64()
+        let a = t*(0.6+z)+i.to_f64()
+        let p = pt(-50.0+1700.0*fract(rng.next_f64()-a*0.04)+sin(a)*20.0,
+            -30.0+960.0*fract(rng.next_f64()-a*0.07)+cos(a*3.1)*12.0)
+        let s = 1.5+z*z*5.0
+        let k = 0.68+0.3*sin(a*3.0)
+        if i%7 == 0 {
+            b.paint(10,p,s*2.7,s*0.82,sin(a*1.6)+a,INK,0.5,false,0.0)
+        } else {
+            b.glow(p,s*5.2,0xff6820u32,k*0.54)
+            b.paint(10,p,s*1.75,s*0.68,-0.83+0.5*sin(a*4.0),PAPER,k,true,0.0)
+        }
+    }
+}
+
+fn Batch.head(mut b: Batch, eye: game2d.types.Vec2, a: f64, w: f64, t: f64, flash: f64, charge: f64) {
+    let k = w/470.0
+    let pos = eye.add(polar(a,w*0.217)).add(polar(a+PI*0.5,w*0.023))
+    let fire = eye.add(polar(a,-74.0*k)).add(polar(a+PI*0.5,49.0*k))
+    b.glow(fire,210.0*k,FLAME,0.64)
+    b.paint(1,pos,w,w*0.512,a,WHITE,1.0,false,flash)
+    let pulse = 0.88+0.12*sin(t*7.0)
+    b.glow(eye,129.0*k,FLAME,pulse*0.86)
+    b.star(eye,145.0*k*pulse,a-0.18,0xff4b1cu32,0.96)
+    b.paint(7,eye,236.0*k,8.0*k,a-0.18,FLAME,pulse,true,0.0)
+    b.glow(fire,(128.0+charge*150.0)*k,FLAME,0.7+charge)
+    b.glow(fire,(69.0+charge*66.0)*k,GOLD,0.68+charge)
+    for i in 0..25 {
+        let f = i.to_f64()
+        let age = fract(f*0.35+t*0.87)
+        let p = fire.add(polar(a+3.0+0.58*sin(f*81.0),age*135.0*k))
+        b.star(p,11.0*k*(1.0-age),a,GOLD,1.0-age)
+    }
+}
+
+fn Batch.wyrm(mut b: Batch, d: Duel, t: f64) {
+    let fl = unit((d.hit.to_f64()-17.0)/7.0)
+    let fall = if d.ended > 0 { (d.ended.to_f64()-30.0)/94.0 }
+        else if d.transition > 54 { (112.0-d.transition.to_f64())/57.0 } else { 0.0 }
+    let i = LINKS-1
+    while i > 0 {
+        let p = d.points[i]
+        let prev = d.points[i-1]
+        let v = if i+1 < LINKS { d.points[i+1].sub(prev) } else { p.sub(prev) }
+        let a = angle(v)
+        let size = taper(i)*(1.0+0.04*sin(t*4.0-i.to_f64()*0.46))
+        let decay = unit(fall*2.0-(LINKS-i).to_f64()/LINKS.to_f64())
+        let q = p.add(polar(a+PI*0.5,-11.0*size)).add(pt(sin(i.to_f64()*13.0)*decay*112.0,decay*decay*360.0))
+        let opacity = 1.0-decay
+        b.disk(q,50.0*size,INK,opacity)
+        if i == LINKS-1 {
+            b.glow(q,93.0,FLAME,opacity)
+            b.star(q,69.0,a,GOLD,opacity)
+            for j in 0..30 {
+                let k = fract(j.to_f64()*0.247+t*1.01)
+                let v = a+0.23*sin(t*3.0+j.to_f64())+0.36*k
+                let u = q.add(polar(v,155.0*k))
+                b.glow(u,36.0,FLAME,(1.0-k)*opacity)
+                b.star(u,17.0,v,PAPER,(1.0-k)*opacity)
+            }
+        }
+        b.paint(2,q,size*142.0,size*201.0,a+decay*sin(i.to_f64())*2.0,0xe3dae0u32,opacity,false,fl*0.11+decay*0.84)
+        if i%2 == 0 {
+            let joint = p.add(polar(a+PI*0.5,-44.0*size))
+            b.glow(joint,60.0*size,FLAME,opacity*0.6)
+            b.star(joint,18.0*size,a,GOLD,opacity)
+        }
+        i = i-1
+    }
+    let age = d.laser_age()
+    let power = if age > 0.0 && age < 96.0 { unit(age/54.0) } else { 0.0 }
+    if fall < 1.0 {
+        b.glow(d.points[0],430.0,FLAME,0.44)
+        b.head(d.points[0].add(pt(0.0,fall*fall*140.0)),d.jaw()-0.78*fall,574.0,t,fl*0.17+unit(fall),power)
+    }
+}
+
+fn Batch.targets(mut b: Batch, d: Duel, t: f64) {
+    let line = d.aim(d.target)
+    let open = d.exposed()
+    for i in 0..d.seals.len() {
+        let p = d.node(i)
+        if i == 0 && !open { continue }
+        if d.seals[i] == 0 {
+            if i > 0 {
+                b.disk(p,16.0,INK,0.94)
+                b.ring(p,16.0,1.4,GOLD,0.74)
+                b.diamond(p,6.0,GOLD,0.8)
+            }
+            continue
+        }
+        let marked = (d.held > 0 || d.queued > 0) && line.near(p,RADIUS)
+        let c = if marked { ICE } else { FLAME }
+        let size = if open { 132.0 } else { 102.0+sin(t*5.0+i.to_f64())*5.0 }
+        b.disk(p,size*0.422,INK,0.90)
+        b.glow(p,size*2.1,c,1.24)
+        let hp = d.seals[i].to_f64()
+        b.paint(13,p,size,size,0.0,WHITE,1.0,false,if marked { -hp } else { hp })
+        if hp >= 3.0 { b.ring(p,60.0,2.0,GOLD,1.0) }
+        if marked || open {
+            b.ring(p,size*0.54,1.6,if marked { ICE } else { GOLD },0.91)
+            for k in 0..4 {
+                let a = k.to_f64()*PI*0.5+t*0.92
+                b.paint(10,p.add(polar(a,size*0.55)),33.0,12.0,a,PAPER,1.0,false,0.0)
+            }
+        }
+    }
+}
+
+fn Batch.knight(mut b: Batch, p: game2d.types.Vec2, dir: f64, w: f64, t: f64, shield: f64) {
+    let k = w/146.0
+    let flip = if cos(dir) < 0.0 { -1.0 } else { 1.0 }
+    // Two undulating silk streamers, anchored beneath the cloak.
+    for j in [1.0f64,-1.0f64] {
+        let prev = p
+        for i in 1..26 {
+            let u = i.to_f64()/25.0
+            let wave = j*(12.0+14.0*sin(7.0*u-t*5.0+j))+18.0*sin(u*8.0-t*3.0)
+            let q = p.add(polar(dir,-u*1.26*w)).add(polar(dir+PI*0.5,wave*u*k))
+            b.line(prev,q,k*(1.0-u)*7.0,if j > 0.0 { ICE } else { WHITE },0.96-u*0.68)
+            b.glow(q,k*42.0,ICE,(1.0-u)*0.19)
+            prev = q
+        }
+    }
+    b.glow(p,210.0*k,0x04eaffu32,0.78)
+    b.paint(3,p,w,w*0.50*flip,dir,WHITE,1.0,false,0.0)
+    let tip = p.add(polar(dir,w*0.461)).add(polar(dir+PI*0.5,w*0.055*flip))
+    b.glow(tip,68.0*k,ICE,0.81)
+    b.star(tip,(42.0+12.0*sin(5.5*t))*k,dir+PI*0.5,WHITE,0.95)
+    if shield > 0.0 {
+        b.ring(p,53.0*k,2.2,ICE,shield)
+        b.ring(p,58.0*k,1.0,WHITE,shield*0.8)
+    }
+}
+
+fn Batch.rule(mut b: Batch, x: f64, y: f64, width: f64, gap: f64, color: u32, alpha: f64) {
+    for s in [-1.0f64,1.0f64] {
+        b.line(pt(x+s*gap,y),pt(x+s*width,y),1.2,color,alpha*0.77)
+        b.diamond(pt(x+s*gap,y),4.0,color,alpha)
+    }
+}
+
+fn Batch.title(mut b: Batch, t: f64, poster: bool) {
+    b.skyline(t,true)
+    let eye = pt(1034.0+19.0*cos(t*0.78),347.0+23.0*sin(t*1.32))
+    let a = -0.15+0.062*sin(t*1.15)
+    for i in 0..20 {
+        let u = (19-i).to_f64()
+        let p = pt(1175.0+92.0*u+12.0*sin(t+u*0.36),402.0+72.0*u+48.0*sin(t*1.22-u*0.61))
+        b.paint(2,p,351.0,500.0,0.78+0.19*sin(t+u),WHITE,1.0,false,0.0)
+    }
+    b.head(eye,a,990.0,t,0.0,0.32+0.13*sin(t*1.8))
+    b.paint(14,pt(800.0,748.0),1600.0,-315.0,0.0,INK,0.92,false,1.5)
+    b.paint(14,pt(800.0,80.0),1600.0,160.0,0.0,INK,0.52,false,2.0)
+    let knight = pt(473.0+12.0*sin(t*1.12),584.0+12.0*cos(t*2.2))
+    b.knight(knight,-0.29+sin(t)*0.031,243.0,t,0.0)
+    b.embers(t)
+    let x = 449.0
+    b.rule(x,268.0,173.0,40.0,INK,0.84)
+    b.ring(pt(x,268.0),24.0,1.5,INK,1.0)
+    b.paint(9,pt(x,268.0),75.0,100.0,0.0,INK,1.0,false,0.0)
+    b.text("SUNDER",x,370.0,132.0,10.0,true,INK,1.0)
+    b.text("THE  LAST  SKY  SERPENT",x,462.0,18.0,6.4,false,INK,1.0)
+    if poster { return }
+    let glow = 0.85+0.15*sin(t*3.0)
+    b.rule(800.0,767.0,319.0,170.0,GOLD,glow)
+    b.text("CLICK TO BEGIN",800.0,767.0,24.0,6.0,false,PAPER,glow)
+    b.text("HOLD TO SLOW TIME     /     RELEASE TO STRIKE",800.0,824.0,15.0,2.8,false,WHITE,0.86)
+}
+
+fn Batch.arena(mut b: Batch, d: Duel, fx: Effects, frame: game2d.types.Frame2D, paused: bool, best: i64) {
+    let t = fx.time
+    let end = d.ended.to_f64()
+    if d.ended > 0 && d.ended < 30 { b.finish(d); return }
+    let center = pt(800.0,450.0)
+    let shake = pt(sin(t*242.0),cos(t*163.0)).scale(fx.shake)
+    b.zoom = 1.04+fx.pulse*0.018
+    b.offset = shake.scale(0.35).add(center.sub(d.points[0]).scale(0.036))
+    b.skyline(t,false)
+    b.zoom = 1.0+0.034*fx.pulse
+    b.offset = shake.add(center.sub(d.pos).scale(0.025*fx.pulse))
+    b.roll = sin(t*67.0)*fx.shake*0.0007
+    if end < 127.0 { b.wyrm(d,t) }
+    if d.transition == 0 && d.ended == 0 {
+        if d.held > 0 || d.queued > 0 { b.aimline(d,t) }
+        b.targets(d,t)
+        b.hazards(d,t)
+        if fx.reveal > 0 {
+            let k = fx.reveal.to_f64()/66.0
+            let p = d.points[0]
+            b.ring(p,65.0+226.0*k*k,1.0+2.0*k,GOLD,k)
+            for i in 0..8 {
+                let a = i.to_f64()*PI*0.25+t
+                b.paint(11,p.add(polar(a,95.0+137.0*k)),105.0*k,13.0,a+PI,GOLD,k,true,0.0)
+            }
+        }
+    }
+    b.embers(t)
+    for scar in fx.cuts { b.scar(scar) }
+    for v in fx.bursts { b.shatter(v) }
+    if d.ended >= 0 {
+        let dash = if fx.cuts.is_empty() { 1.0 } else { unit(fx.cuts[fx.cuts.len()-1].age.to_f64()/4.0) }
+        let here = mix(d.origin,d.pos,1.0-(1.0-dash)*(1.0-dash))
+        let rise = unit((end-54.0)/86.0)
+        here = mix(here,pt(800.0,158.0),rise*rise*(3.0-2.0*rise))
+        let p = here.add(pt(0.0,3.0*sin(t*4.3)))
+        let dir = if d.ended > 0 { -0.14 } else if d.held > 0 { angle(d.target.sub(p)) }
+            else if d.cooldown > 5 { angle(d.pos.sub(d.origin)) } else { angle(d.points[0].sub(p)) }
+        b.knight(p,dir,156.0,t,if end > 0.0 { 0.0 } else { unit(d.invulnerable.to_f64()/13.0) })
+        if d.cooldown > 0 && d.ended == 0 {
+            let f = 1.0-d.cooldown.to_f64()/RECOVERY.to_f64()
+            b.paint(18,p,116.0,116.0,0.0,ICE,0.96,false,f)
+        }
+    }
+    b.roll = 0.0
+    b.zoom = 1.0
+    b.offset = pt(0.0,0.0)
+    b.paint(16,center,1600.0,900.0,0.0,ICE,fx.pulse*0.63+fx.focus*0.13,true,0.0)
+    b.paint(5,center,1600.0,900.0,0.0,PAPER,fx.flash,false,0.0)
+    if d.hurt > 0 { b.paint(19,center,1600.0,900.0,0.0,FLAME,d.hurt.to_f64()/36.0,false,0.0) }
+    if d.transition > 0 && d.ended == 0 { b.interlude(d,fx) }
+    else if d.ended == 0 && !paused { b.gauge(d,fx,frame) }
+    if paused || d.ended != 0 { b.panel(d,frame,paused,best,fx.wounds) }
+}

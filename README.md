@@ -1,4 +1,21 @@
-# blood-game2d
+# Bloodrush
+
+## Play Sunder on macOS
+
+Use a Metal-capable Mac with Xcode command line tools and the Blood 0.0.25 toolchain installed. The build script looks in `~/.blood/bin` and your PATH.
+
+```sh
+git clone https://github.com/nodetool-ai/blood-game2d.git
+cd blood-game2d
+./scripts/build-sunder.sh
+open build/Sunder.app
+```
+
+The app bundles the art, shaders and soundtrack. Press **A** at the title to watch a run, or click to play. Hold to slow time and aim through red seals. Release to strike. Once the seals break, cut the eye.
+
+See the [Sunder guide](examples/sunder/README.md) for controls, headless tests and video export. Only video export requires FFmpeg.
+
+## Engine overview
 
 Standalone deterministic 2D game engine written in pure Blood (`v0.0.25`).
 
@@ -57,6 +74,10 @@ blood build game2d.chrono_dash.main -o build/chrono_dash
 # Run a document headlessly (default or --headless) or in an interactive native GPU window
 ./build/cli run <doc.json> [--headless] [--ticks N] [--seed S] [--width W] [--height H] [--ppm out.ppm]
 ```
+
+## [Sunder](examples/sunder/README.md)
+
+A three-phase sky serpent duel with slow-motion sword cuts, an instanced Metal sprite pass, real-time stereo audio and input replay. On macOS, run `scripts/build-sunder.sh` then `open build/Sunder.app`. Hold to aim through glowing seals, release to slash, then strike the exposed eye. Press A at the title to watch a run.
 
 ## Ember Leap Demo (`game2d.demo`)
 

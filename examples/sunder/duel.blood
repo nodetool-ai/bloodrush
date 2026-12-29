@@ -1,0 +1,360 @@
+namespace game2d.sunder
+
+// Simulation coordinates match the 1600 x 900 artwork, Y down. Time is in
+// 60 Hz ticks. Only the enemy clock dilates while the blade is drawn.
+const PI: f64 = 3.141592653589793
+const LINKS: u64 = 39
+const RECOVERY: i64 = 28
+const FOCUS: i64 = 64
+const VITALITY: i64 = 5
+const RADIUS: f64 = 45.0
+
+fn pt(x: f64, y: f64) -> game2d.types.Vec2 { game2d.types.Vec2.new(x,y) }
+fn sin(x: f64) -> f64 { std.f64.sin(x) }
+fn cos(x: f64) -> f64 { std.f64.cos(x) }
+fn unit(x: f64) -> f64 { std.f64.clamp(x, 0.0, 1.0) }
+fn polar(a: f64, r: f64) -> game2d.types.Vec2 { pt(cos(a)*r, sin(a)*r) }
+fn magnitude(p: game2d.types.Vec2) -> f64 { std.f64.sqrt(p.len_sq()) }
+fn angle(p: game2d.types.Vec2) -> f64 { std.f64.atan2(p.y,p.x) }
+fn mix(a: game2d.types.Vec2, b: game2d.types.Vec2, f: f64) -> game2d.types.Vec2 { a.add(b.sub(a).scale(f)) }
+fn norm(p: game2d.types.Vec2) -> game2d.types.Vec2 { p.scale(1.0/std.f64.max(0.001,magnitude(p))) }
+fn bounds(p: game2d.types.Vec2) -> game2d.types.Vec2 {
+    pt(std.f64.clamp(p.x, 36.0, 1564.0), std.f64.clamp(p.y, 94.0, 824.0))
+}
+
+@derive(Copy, Eq)
+struct Shot {
+    p: game2d.types.Vec2
+    v: game2d.types.Vec2
+    age: f64 = 0.0
+    turn: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+struct Strike {
+    start: game2d.types.Vec2
+    end: game2d.types.Vec2
+}
+
+fn Strike.near(s: Strike, p: game2d.types.Vec2, r: f64) -> bool {
+    let line = s.end.sub(s.start)
+    let t = unit(p.sub(s.start).dot(line)/std.f64.max(1.0,line.len_sq()))
+    mix(s.start,s.end,t).sub(p).len_sq() <= r*r
+}
+
+@derive(Eq)
+struct Duel {
+    // points[0] is the eye. Subsequent points are spaced along the flight path.
+    points: Vec<game2d.types.Vec2> = []
+    shots: Vec<Shot> = []
+    seals: Vec<i64> = []
+    pos: game2d.types.Vec2 = game2d.types.Vec2 { x: 290.0, y: 565.0 }
+    origin: game2d.types.Vec2 = game2d.types.Vec2 { x: 290.0, y: 565.0 }
+    target: game2d.types.Vec2 = game2d.types.Vec2 {}
+    beam: game2d.types.Vec2 = game2d.types.Vec2 {}
+    clock: f64 = 0.0
+    orbit: f64 = 0.0
+    focus: i64 = 0
+    held: i64 = 0
+    queued: i64 = 0
+    cooldown: i64 = 0
+    invulnerable: i64 = 0
+    freeze: i64 = 0
+    combo: i64 = 0
+    streak: i64 = 0
+    best: i64 = 0
+    phase: i64 = 1
+    transition: i64 = 0
+    ended: i64 = 0
+    elapsed: i64 = 0
+    hurt: i64 = 0
+    hit: i64 = 0
+    cut: i64 = 0
+    parried: i64 = 0
+}
+
+fn path(u: f64, phase: i64) -> game2d.types.Vec2 {
+    let x = 800.0 + 536.0*cos(u)
+    let y = match phase {
+        1 => 454.0 - 242.0*sin(u) - 74.0*sin(3.0*u+0.28)
+        2 => 450.0 + 229.0*sin(2.0*u+0.34)
+        _ => 445.0 + 232.0*sin(2.0*u-0.6) + 52.0*cos(3.0*u)
+    }
+    pt(x,y)
+}
+
+fn taper(i: u64) -> f64 {
+    1.0 - 0.93*unit((i.to_f64()-19.0)/19.0)*unit((i.to_f64()-19.0)/19.0)
+}
+
+fn Duel.fly(mut d: Duel, dt: f64) {
+    // Advance by arc length. Small turns at the extrema avoid a stalled head.
+    let speed = 3.8 + d.phase.to_f64()*0.92 + 1.2*sin(d.orbit*3.0)
+    let tangent = path(d.orbit+0.005,d.phase).sub(path(d.orbit,d.phase))
+    d.orbit = d.orbit + dt*speed*0.005/std.f64.max(1.45,magnitude(tangent))
+    d.points[0] = path(d.orbit,d.phase)
+    for i in 1u64..LINKS {
+        let prev = d.points[i-1]
+        let delta = d.points[i].sub(prev)
+        let gap = if i == 1 { 79.0 } else { 51.0*taper(i) }
+        d.points[i] = prev.add(norm(delta).scale(gap))
+    }
+}
+
+fn Duel.spawn(mut d: Duel) {
+    d.seals = [d.phase]
+    for _ in 0..(4+d.phase) { d.seals.push(if d.phase == 1 { 1 } else { 2 }) }
+    d.points = []
+    d.orbit = -1.75 + 0.7*d.phase.to_f64()
+    for i in 0u64..LINKS { d.points.push(path(d.orbit-i.to_f64()*0.11, d.phase)) }
+    for _ in 0..210 { d.fly(1.0) }
+    d.clock = 0.0
+    d.shots = []
+}
+
+fn Duel.fresh() -> Duel {
+    let d = Duel {}
+    d.spawn()
+    d
+}
+
+fn Duel.exposed(d: Duel) -> bool {
+    for i in 1u64..d.seals.len() { if d.seals[i] > 0 { return false } }
+    true
+}
+
+fn Duel.node(d: Duel, i: u64) -> game2d.types.Vec2 {
+    if i == 0 { return d.points[0] }
+    let stride: u64 = if d.phase == 1 { 5 } else { 4 }
+    d.points[4+(i-1)*stride]
+}
+
+fn Duel.jaw(d: Duel) -> f64 {
+    let v = d.points[1].sub(d.points[0])
+    angle(v) - 0.15*sin(d.clock*0.038)
+}
+
+fn Duel.mouth(d: Duel) -> game2d.types.Vec2 {
+    let a = d.jaw()
+    d.points[0].add(polar(a,-90.0)).add(polar(a+PI*0.5,60.0))
+}
+
+fn Duel.aim(d: Duel, cursor: game2d.types.Vec2) -> Strike {
+    let delta = cursor.sub(d.pos)
+    let dir = if delta.len_sq() < 4.0 { norm(pt(800.0,450.0).sub(d.pos)) } else { norm(delta) }
+    Strike { start: d.pos, end: bounds(d.pos.add(dir.scale(std.f64.max(155.0,magnitude(delta)+96.0)))) }
+}
+
+fn Duel.laser_age(d: Duel) -> f64 {
+    let cycle = if d.phase == 3 { 216.0 } else { 300.0 }
+    d.clock - std.f64.floor(d.clock/cycle)*cycle - 115.0
+}
+
+fn Duel.laser(d: Duel) -> Strike {
+    let start = d.mouth()
+    let a = angle(d.beam.sub(start))
+    Strike { start, end: start.add(polar(a,2200.0)) }
+}
+
+fn play(id: str, level: f32) -> game2d.types.Command {
+    .PlayAudio { id: "", entity_id: .None, asset_id: id.clone(), bus: "sfx", volume: level,
+        loop_audio: false, music: false, position: .None }
+}
+
+fn Duel.volley(mut d: Duel, before: f64, mut cmds: Vec<game2d.types.Command>) {
+    let start = d.mouth()
+    let t = d.laser_age()
+    let dt = d.clock-before
+    if t >= 0.0 && t < dt { cmds.push(play("charge",0.67f32)) }
+    if t < 36.0 { d.beam = d.pos }
+    if t >= 66.0 && t-dt < 66.0 { cmds.push(play("blast",0.94f32)) }
+    let tick = d.clock.to_i64()
+    if tick == before.to_i64() || tick < 40 { return }
+    if d.phase == 3 && tick%8 == 0 {
+        let a = d.clock*0.057
+        for i in 0..5 {
+            d.shots.push(Shot { p: d.points[12], v: polar(a+i.to_f64()*PI*0.4,4.65), turn: -0.003 })
+        }
+    }
+    if t > 12.0 && t < 94.0 { return }
+    if d.phase >= 2 && tick % 170 == 63 {
+        cmds.push(play("chime",0.48f32))
+    }
+    let freq: i64 = if d.phase == 1 { 58 } else if d.phase == 2 { 42 } else { 34 }
+    if tick % freq == 0 {
+        let n = 2+d.phase
+        let a = angle(d.pos.sub(start))
+        for i in (0-n)..=n {
+            let v = polar(a + i.to_f64()*0.21,4.1 + 0.87*d.phase.to_f64())
+            d.shots.push(Shot { p: start, v })
+        }
+        cmds.push(play("fan",0.55f32))
+    }
+    if tick % 87 == 1 || (d.phase > 1 && tick % 87 == 45) {
+        let n = 12+d.phase*5
+        let twist = if tick % 87 == 1 { 0.007 } else { -0.007 }
+        let center = if tick % 87 == 1 { start } else { d.points[17] }
+        for i in 0..n {
+            let v = polar(2.0*PI*i.to_f64()/n.to_f64()+d.clock*0.013,3.8)
+            d.shots.push(Shot { p: center, v, turn: twist })
+        }
+        cmds.push(play("fan",0.4f32))
+    }
+}
+
+// A staggered rain of lances crosses the path of the serpent in later skies.
+// Compute the telegraph and the hit test from the very same moving line.
+fn Duel.lance_time(d: Duel, i: i64) -> f64 {
+    d.clock - std.f64.floor(d.clock/170.0)*170.0 - 63.0 - (i%3).to_f64()*6.0
+}
+
+fn Duel.lance(d: Duel, i: i64) -> Strike {
+    let cycle = std.f64.floor(d.clock/170.0).to_i64()
+    let x = i.to_f64()*224.0 + 119.0*sin(cycle.to_f64()*17.3)
+    let side = if cycle%2 == 0 { 1.0 } else { -1.0 }
+    let y = (d.lance_time(i)-48.0)*40.0
+    let tip = pt(x+side*0.32*(y-450.0),y)
+    Strike { start: tip.sub(pt(side*109.0,340.0)), end: tip }
+}
+
+fn Duel.danger(mut d: Duel, dt: f64) -> bool {
+    let hit = false
+    for i in 0..d.shots.len() {
+        let s = d.shots[i]
+        s.age = s.age+dt
+        let a = s.turn*dt
+        s.v = pt(s.v.x-s.v.y*a,s.v.y+s.v.x*a)
+        s.p = s.p.add(s.v.scale(dt))
+        if s.age > 12.0 && s.p.sub(d.pos).len_sq() < 24.0*24.0 {
+            hit = true
+            s.age = 500.0
+        }
+        d.shots[i] = s
+    }
+    d.shots.retain { s => s.p.x > -60.0 && s.p.y > -60.0 && s.p.x < 1660.0 && s.p.y < 960.0 && s.age < 400.0 }
+    let t = d.laser_age()
+    if d.phase >= 2 {
+        for i in 0i64..9i64 {
+            if d.lance(i).near(d.pos,23.0) { hit = true }
+        }
+    }
+    hit || (t >= 66.0 && t < 96.0 && d.laser().near(d.pos,34.0)) ||
+        (d.clock > 75.0 && d.mouth().sub(d.pos).len_sq() < 57.0*57.0)
+}
+
+fn Duel.slash(mut d: Duel, mut cmds: Vec<game2d.types.Command>, hp: i64) {
+    let stroke = d.aim(d.target)
+    d.origin = d.pos
+    d.pos = stroke.end
+    d.cooldown = RECOVERY
+    d.invulnerable = std.num.max(d.invulnerable,13)
+    d.queued = 0
+    cmds.push(.SetPosition { entity_id: .None, position: d.pos })
+    cmds.push(play(if d.combo%2 == 0 { "blade" } else { "sweep" },0.74f32))
+    let open = d.exposed()
+    let hits: i64 = 0
+    for i in 0..d.seals.len() {
+        if i == 0 && !open { continue }
+        if d.seals[i] > 0 && stroke.near(d.node(i),RADIUS) {
+            hits = hits+1
+            d.seals[i] = d.seals[i]-1
+        }
+    }
+    let count = d.shots.len()
+    d.shots.retain { s => !stroke.near(s.p,65.0) }
+    d.parried = (count-d.shots.len()).to_i64()
+    d.cut = hits
+    if hits > 0 {
+        d.combo = d.combo+hits
+        d.best = std.num.max(d.best,d.combo)
+        d.streak = 124
+        d.hit = 24
+        d.freeze = if hits > 1 || open { 7 } else { 4 }
+        cmds.push(play(if hits > 1 || open { "break" } else if d.combo%2 == 0 { "hit" } else { "crack" },0.86f32))
+        if (hits > 1 || d.parried >= 6) && hp < VITALITY {
+            cmds.push(.Health { entity_id: .None, delta: 1.0 })
+        }
+        if !open && d.exposed() {
+            d.shots = []
+            cmds.push(play("chime",0.95f32))
+        }
+    } else if d.parried == 0 { d.combo = 0 }
+    let score = hits*100*(d.combo+1) + d.parried*25
+    if score > 0 { cmds.push(.Score { delta: score.to_f64() }) }
+    if d.seals[0] == 0 {
+        d.shots = []
+        d.transition = 112
+        d.freeze = 12
+        if d.phase < 3 { cmds.push(play("fall",1.0f32)) }
+        cmds.push(.Score { delta: 2000.0 })
+        if d.phase == 3 { d.ended = 1 }
+    }
+}
+
+fn down(n: i64) -> i64 { std.num.max(0,n-1) }
+
+fn Duel.advance(mut d: Duel, input: game2d.types.TickInput, hp: i64) -> Vec<game2d.types.Command> {
+    let cmds: Vec<game2d.types.Command> = []
+    if d.ended != 0 {
+        d.ended = d.ended + (if d.ended > 0 { 1 } else { -1 })
+        if d.ended == 30 { cmds.push(play("fall",1.14f32)) }
+        if d.ended == 126 { cmds.push(play("chime",0.67f32)) }
+        return cmds
+    }
+    d.elapsed = d.elapsed+1
+    if d.freeze > 0 {
+        d.freeze = d.freeze-1
+        if input.jump { d.held = 1; d.target = input.move_vec ?? d.pos }
+        return cmds
+    }
+    d.hurt = down(d.hurt)
+    d.hit = down(d.hit)
+    d.cooldown = down(d.cooldown)
+    d.invulnerable = down(d.invulnerable)
+    if d.transition > 0 {
+        d.transition = d.transition-1
+        if d.transition == 54 {
+            d.phase = d.phase+1
+            d.spawn()
+            d.held = 0
+            d.focus = 0
+            d.queued = 0
+            d.invulnerable = 80
+        }
+        if d.transition < 54 { d.fly(0.36) }
+        return cmds
+    }
+    d.streak = down(d.streak)
+    if d.streak == 0 { d.combo = 0 }
+    if input.jump {
+        if d.held == 0 { cmds.push(play("draw",0.24f32)) }
+        d.held = d.held+1
+        d.target = input.move_vec ?? d.pos
+        d.queued = 0
+    } else if d.held > 0 {
+        d.target = input.move_vec ?? d.target
+        d.queued = RECOVERY+1
+        d.held = 0
+    }
+    d.focus = if d.held > 0 { std.num.min(FOCUS,d.focus+1) } else { std.num.max(0,d.focus-2) }
+    if d.queued > 0 && d.cooldown == 0 {
+        d.slash(mut cmds,hp)
+        return cmds
+    }
+    d.queued = down(d.queued)
+    let dt = if d.held > 0 && d.focus < FOCUS { 0.20 } else { 1.0 }
+    let before = d.clock
+    d.clock = d.clock+dt
+    d.fly(dt)
+    d.volley(before,mut cmds)
+    if d.danger(dt) && d.invulnerable == 0 {
+        d.hurt = 36
+        d.freeze = 5
+        d.invulnerable = 85
+        d.combo = 0
+        cmds.push(.Health { entity_id: .None, delta: -1.0 })
+        cmds.push(play("wound",0.9f32))
+        if hp <= 1 { d.ended = -1; cmds.push(play("fall",0.85f32)) }
+    }
+    cmds
+}

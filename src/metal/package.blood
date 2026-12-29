@@ -13,7 +13,7 @@ Package {
         macos: Link {
             c_sources: ["effects.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["Cocoa", "Metal", "QuartzCore"]
+            frameworks: ["Cocoa", "Metal", "QuartzCore", "AVFoundation"]
         }
     }
 }

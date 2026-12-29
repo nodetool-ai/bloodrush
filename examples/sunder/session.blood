@@ -1,0 +1,133 @@
+namespace game2d.sunder
+
+fn document() -> game2d.document.Document2D {
+    let avatar = game2d.types.Entity2D {
+        id: "blade", name: "Blade"
+        transform: game2d.types.Transform2D.from_pos(290.0,565.0)
+        gameplay: .Some(game2d.types.Gameplay { health: VITALITY.to_f64() })
+        behaviors: [game2d.types.BehaviorBinding { id: "duel", behavior_id: "duel" }]
+    }
+    game2d.document.Document2D {
+        id: "sunder", title: "Sunder", initial_scene_id: "spire"
+        gravity: game2d.types.Vec2.zero(), health_entity_id: .Some("blade")
+        camera2d: .Some(game2d.types.Camera2D { width: 1600.0, height: 900.0 })
+        scenes: [game2d.document.Scene2D { id: "spire", name: "Spire", entities: [move avatar] }]
+    }
+}
+
+// Flat scalar arrays keep the large projectile field cheap to snapshot. Only
+// simulation state goes through the behavior codec, never cosmetic particles.
+fn Duel.encode(d: Duel) -> game2d.types.PropValue {
+    let v: Vec<game2d.types.PropValue> = [
+        .Float(d.pos.x), .Float(d.pos.y), .Float(d.origin.x), .Float(d.origin.y)
+        .Float(d.target.x), .Float(d.target.y), .Float(d.beam.x), .Float(d.beam.y)
+        .Float(d.clock), .Float(d.orbit)
+        .Int(d.focus), .Int(d.held), .Int(d.queued), .Int(d.cooldown), .Int(d.invulnerable)
+        .Int(d.freeze), .Int(d.combo), .Int(d.streak), .Int(d.best), .Int(d.phase)
+        .Int(d.transition), .Int(d.ended), .Int(d.elapsed), .Int(d.hurt), .Int(d.hit)
+        .Int(d.cut), .Int(d.parried)
+    ]
+    for p in d.points { v.push(.Float(p.x)); v.push(.Float(p.y)) }
+    for n in d.seals { v.push(.Int(n)) }
+    for s in d.shots {
+        v.push(.Float(s.p.x)); v.push(.Float(s.p.y))
+        v.push(.Float(s.v.x)); v.push(.Float(s.v.y))
+        v.push(.Float(s.age)); v.push(.Float(s.turn))
+    }
+    .List(move v)
+}
+
+fn num(v: game2d.types.PropValue) -> f64 { if v is .Float(f) { f } else { 0.0 } }
+fn int(v: game2d.types.PropValue) -> i64 { if v is .Int(n) { n } else { 0 } }
+fn point(v: Vec<game2d.types.PropValue>, i: u64) -> game2d.types.Vec2 { pt(num(v[i]),num(v[i+1])) }
+
+fn Duel.decode(value: game2d.types.PropValue) -> Duel {
+    let .List(v) = value else { return Duel.fresh() }
+    let base: u64 = 27 + LINKS*2
+    if v.len() < base { return Duel.fresh() }
+    let phase = int(v[19])
+    if phase < 1 || phase > 3 || v.len() < base+5+phase.to_u64() { return Duel.fresh() }
+    let d = Duel {
+        pos: point(v,0), origin: point(v,2), target: point(v,4), beam: point(v,6)
+        clock: num(v[8]), orbit: num(v[9])
+        focus: int(v[10]), held: int(v[11]), queued: int(v[12]), cooldown: int(v[13]), invulnerable: int(v[14])
+        freeze: int(v[15]), combo: int(v[16]), streak: int(v[17]), best: int(v[18]), phase
+        transition: int(v[20]), ended: int(v[21]), elapsed: int(v[22]), hurt: int(v[23]), hit: int(v[24])
+        cut: int(v[25]), parried: int(v[26])
+    }
+    for i in 0u64..LINKS { d.points.push(point(v,27+2*i)) }
+    for i in 0u64..(5+phase.to_u64()) { d.seals.push(int(v[base+i])) }
+    let k = base+d.seals.len()
+    while k+5 < v.len() {
+        d.shots.push(Shot { p: point(v,k), v: point(v,k+2), age: num(v[k+4]), turn: num(v[k+5]) })
+        k = k+6
+    }
+    d
+}
+
+fn read_duel(s: game2d.sim.Session) -> Duel {
+    Duel.decode(s.behavior_state("blade","duel") ?? .Null)
+}
+
+layer Battle: game2d.sim.BehaviorHost {
+    fn hooks(_id: str) -> game2d.sim.BehaviorHooks {
+        let h = game2d.sim.BehaviorHooks.none()
+        h.on_start = true
+        h.on_fixed_update = true
+        h
+    }
+    fn on_start(_ctx: game2d.sim.BehaviorContext, _state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        let music = game2d.types.Command.PlayAudio { id: "flight", entity_id: .None, asset_id: "flight",
+            bus: "music", volume: 0.72f32, music: true, loop_audio: true, position: .None }
+        game2d.sim.BehaviorOutput.with_commands(Duel.fresh().encode(), [move music])
+    }
+    fn on_fixed_update(ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        let d = Duel.decode(state)
+        let hp = if ctx.world.entities[0].authored.gameplay is .Some(g) { g.health.to_i64() } else { VITALITY }
+        let cmds = d.advance(ctx.input,hp)
+        game2d.sim.BehaviorOutput.with_commands(d.encode(),move cmds)
+    }
+    fn on_scene_enter(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_contact(_ctx: game2d.sim.BehaviorContext, _contact: game2d.types.ContactEvent, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_event(_ctx: game2d.sim.BehaviorContext, _event: game2d.types.GameEvent, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_timer(_ctx: game2d.sim.BehaviorContext, _name: str, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_late_update(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+    fn on_destroy(_ctx: game2d.sim.BehaviorContext, state: game2d.types.PropValue) -> game2d.sim.BehaviorOutput {
+        game2d.sim.BehaviorOutput.unchanged(state)
+    }
+}
+
+fn tick(mut s: game2d.sim.Session, input: game2d.types.TickInput) -> game2d.types.Frame2D fails { game2d.types.GameError } {
+    provide { Battle, game2d.sim.GameAssets.Empty } { s.step(input)? }
+}
+
+// Attract mode is a real player of the game. It uses only pointer position
+// and button state, seeks long multi-cuts and never overrides the simulation.
+fn pilot(d: Duel) -> game2d.types.TickInput {
+    let open = d.exposed()
+    let target = d.points[0]
+    let best = -1.0
+    for i in 0..d.seals.len() {
+        if (i == 0 && !open) || d.seals[i] == 0 { continue }
+        let p = d.node(i)
+        let line = d.aim(p)
+        let value = magnitude(p.sub(d.pos))
+        for j in 1u64..d.seals.len() {
+            if d.seals[j] > 0 && line.near(d.node(j),RADIUS*0.8) { value = value+1800.0 }
+        }
+        if value > best { best = value; target = p }
+    }
+    let wait = if d.elapsed < 54 { 54-d.elapsed } else { d.cooldown }
+    let button = if d.held > 0 { wait > 0 || d.held < 18 } else { wait == 0 }
+    game2d.types.TickInput { move_vec: .Some(target), jump: button }
+}

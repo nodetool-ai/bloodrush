@@ -1,0 +1,91 @@
+namespace game2d.sunder
+
+const WHITE: u32 = 0xffffffu32
+const PAPER: u32 = 0xfff1ccu32
+const GOLD: u32 = 0xffc374u32
+const FLAME: u32 = 0xff350bu32
+const ICE: u32 = 0x4efff7u32
+const INK: u32 = 0x080e21u32
+
+struct Batch {
+    data: Vec<f32> = []
+    offset: game2d.types.Vec2 = game2d.types.Vec2 {}
+    zoom: f64 = 1.0
+    roll: f64 = 0.0
+}
+
+fn Batch.paint(mut b: Batch, kind: i64, pos: game2d.types.Vec2, w: f64, h: f64, a: f64,
+    color: u32, opacity: f64, additive: bool, param: f64) {
+    if opacity <= 0.0 { return }
+    b.data.push(pos.x.to_f32())
+    b.data.push(pos.y.to_f32())
+    b.data.push(w.to_f32())
+    b.data.push(h.to_f32())
+    b.data.push(a.to_f32())
+    b.data.push(kind.to_f32())
+    b.data.push(if additive { 1.0f32 } else { 0.0f32 })
+    b.data.push(param.to_f32())
+    b.data.push((color >> 16u32).to_f32()/255.0f32)
+    b.data.push(((color >> 8u32) & 255u32).to_f32()/255.0f32)
+    b.data.push((color & 255u32).to_f32()/255.0f32)
+    b.data.push(opacity.to_f32())
+    b.data.push(b.offset.x.to_f32())
+    b.data.push(b.offset.y.to_f32())
+    b.data.push(b.zoom.to_f32())
+    b.data.push(b.roll.to_f32())
+}
+
+fn Batch.glow(mut b: Batch, p: game2d.types.Vec2, size: f64, color: u32, alpha: f64) {
+    b.paint(7,p,size,size,0.0,color,alpha,true,0.0)
+}
+fn Batch.disk(mut b: Batch, p: game2d.types.Vec2, r: f64, color: u32, alpha: f64) {
+    b.paint(6,p,2.0*r,2.0*r,0.0,color,alpha,false,0.0)
+}
+fn Batch.ring(mut b: Batch, p: game2d.types.Vec2, r: f64, stroke: f64, color: u32, alpha: f64) {
+    b.paint(8,p,2.0*r,2.0*r,0.0,color,alpha,false,stroke/(2.0*r))
+}
+fn Batch.line(mut b: Batch, p: game2d.types.Vec2, q: game2d.types.Vec2, w: f64, color: u32, opacity: f64) {
+    let v = q.sub(p)
+    b.paint(5,mix(p,q,0.5),magnitude(v),w,angle(v),color,opacity,false,0.0)
+}
+fn Batch.star(mut b: Batch, p: game2d.types.Vec2, size: f64, a: f64, color: u32, opacity: f64) {
+    b.paint(9,p,size,size*0.54,a,color,opacity,true,0.0)
+}
+fn Batch.diamond(mut b: Batch, p: game2d.types.Vec2, r: f64, color: u32, alpha: f64) {
+    b.paint(10,p,r*2.0,r*2.0,0.0,color,alpha,false,0.0)
+}
+
+fn Batch.text(mut b: Batch, label: str, x: f64, y: f64, size: f64, tracking: f64, serif: bool, color: u32, alpha: f64) {
+    let bytes: [u8] = label
+    let base: u64 = if serif { 0 } else { 96 }
+    let width = 0.0
+    for ch in bytes { width = width + advance(ch.to_u64()-32+base)*size+tracking }
+    let left = x-(width-tracking)*0.5
+    for ch in bytes {
+        let glyph = ch.to_u64()-32+base
+        let w = advance(glyph)*size
+        if ch != 32u8 {
+            b.paint(4,pt(left+w*0.5,y),size*1.28,size*1.28,0.0,color,alpha,false,glyph.to_f64())
+        }
+        left = left+w+tracking
+    }
+}
+
+fn render(b: Batch, t: f64, phase: f64, focus: f64) -> bool needs { game2d.metal.Metal } {
+    let data: Vec<f32> = [
+        1600.0f32,900.0f32,t.to_f32(),0.39f32,
+        0.82f32,0.0f32,1.0f32,0.0f32,
+        0.0f32,0.0f32,0.0f32,phase.to_f32(),
+        0.0f32,0.0f32,0.0f32,focus.to_f32()
+    ]
+    game2d.metal.Metal.sprites(b.data,data) == 0
+}
+
+fn textures(root: str) -> bool needs { game2d.metal.Metal } {
+    let i: u32 = 0u32
+    for name in ["sky","head","scale","blade","type"] {
+        if game2d.metal.Metal.texture(i,"$root/assets/$name.png") != 0 { return false }
+        i = i+1u32
+    }
+    true
+}

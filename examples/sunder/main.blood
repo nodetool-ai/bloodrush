@@ -1,0 +1,163 @@
+namespace game2d.sunder
+
+struct Options {
+    capture: str = ""
+    audio: str = ""
+    record: str = ""
+    replay: str = ""
+    ticks: u64 = 0
+    showcase: bool = false
+    trailer: bool = false
+    headless: bool = false
+    muted: bool = false
+}
+
+fn options() -> Option<Options> needs { std.sys.Env, std.sys.Stdio } {
+    let a = std.os.args()
+    let o = Options {}
+    let i: u64 = 0
+    while i < a.len() {
+        let arg = a[i]
+        i = i+1
+        if arg == "--showcase" { o.showcase = true }
+        else if arg == "--trailer" { o.trailer = true }
+        else if arg == "--headless" { o.headless = true }
+        else if arg == "--mute" { o.muted = true }
+        else if arg == "--capture" && i < a.len() { o.capture = a[i].clone(); i = i+1 }
+        else if arg == "--wav" && i < a.len() { o.audio = a[i].clone(); i = i+1 }
+        else if arg == "--record" && i < a.len() { o.record = a[i].clone(); i = i+1 }
+        else if arg == "--replay" && i < a.len() { o.replay = a[i].clone(); i = i+1 }
+        else if arg == "--ticks" && i < a.len() {
+            o.ticks = try { std.num.parse_u64(a[i])? } catch { _ => { std.sys.Stdio.eprintln("Invalid --ticks count"); return .None } }
+            i = i+1
+        } else { return .None }
+    }
+    if (o.trailer && o.capture.is_empty()) || (!o.audio.is_empty() && (o.ticks > 9000 || (o.ticks == 0 && o.replay.is_empty()) || (!o.headless && o.capture.is_empty()))) ||
+        (!o.record.is_empty() && !o.replay.is_empty()) ||
+        (o.headless && !o.capture.is_empty()) || (o.capture == "-" && o.ticks == 0 && o.replay.is_empty()) { return .None }
+    .Some(move o)
+}
+
+fn cursor() -> game2d.types.Vec2 needs { game2d.metal.Metal } {
+    let xy = game2d.metal.Metal.pointer()
+    pt((xy & 65535u32).to_f64()*1600.0/65535.0,(xy >> 16u32).to_f64()*900.0/65535.0)
+}
+
+fn game(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio, game2d.metal.Metal } fails { game2d.types.GameError } {
+    let root = "${game2d.metal.asset_root()}examples/sunder"
+    let offline = o.headless || !o.capture.is_empty()
+    let replay = Tape.load(o.replay)?
+    let recording = Tape {}
+    let limit = if !o.replay.is_empty() && o.ticks == 0 { replay.samples.len() }
+        else if o.headless && o.ticks == 0 { 2400u64 } else { o.ticks }
+    let movie = o.capture == "-"
+    let s = game2d.sim.Session.new(document(),7u32)?
+    let initial = s.snapshot()?
+    if !offline || !o.audio.is_empty() { soundtrack(mut s,root)? }
+    if !o.headless {
+        if game2d.metal.Metal.open(1600,900,"$root/sunder.metal",o.capture) != 0 { return 1u8 }
+        if !textures(root) { game2d.metal.Metal.close(); return 1u8 }
+        game2d.metal.Metal.title("SUNDER    /    The Last Sky Serpent")
+    }
+    defer game2d.metal.Metal.close()
+    let frame = s.frame()?
+    let d = Duel.fresh()
+    let fx = Effects {}
+    let sound: Vec<f32> = []
+    let paused = false
+    let muted = o.muted
+    let auto = o.showcase || offline || !o.replay.is_empty()
+    let title = !auto || (offline && limit == 0)
+    let held = false
+    let wait_release: u64 = 0
+    let best: i64 = 0
+    let n: u64 = 0
+    while true {
+        let keys = if offline { 0u32 } else { game2d.metal.Metal.poll() }
+        if keys & 1u32 != 0u32 { break }
+        let button = keys & (512u32 | 1024u32 | 32u32) != 0u32
+        let click = button && !held
+        held = button
+        if keys & 4096u32 != 0u32 { muted = !muted }
+        if keys & 2048u32 != 0u32 && !title && d.ended == 0 { paused = !paused }
+        if keys & 8192u32 != 0u32 && !title && d.ended == 0 { paused = true }
+        let restart = keys & 2u32 != 0u32 || (click && (d.ended > 160 || d.ended < -47))
+        if title && keys & 64u32 != 0u32 { title = false; auto = true }
+        if restart || (auto && click) {
+            recording = Tape {}
+            wait_release = 9
+            s.restore(initial)?
+            d = Duel.fresh()
+            frame = s.frame()?
+            paused = false
+            title = false
+            auto = false
+            fx = Effects {}
+        }
+        let start = title && click
+        if start { title = false; wait_release = 9 }
+        if !button { wait_release = 0 }
+        if wait_release > 0 { wait_release = wait_release-1 }
+        if !title && !paused {
+            let input = if auto && !o.replay.is_empty() { replay.input(frame.tick) }
+                else if auto { pilot(d) }
+                else { game2d.types.TickInput { move_vec: .Some(cursor()), jump: button && wait_release == 0 } }
+            if !o.record.is_empty() && d.ended < 205 && d.ended > -136 { recording.append(input) }
+            let hp = frame.health
+            let volume = if d.ended > 90 || d.ended < -25 { 0.38f32 } else { 1.0f32-0.28f32*fx.focus.to_f32() }
+            if d.ended > 0 && d.ended < 30 { volume = 0.14f32 }
+            if o.trailer && d.ended >= 108 { volume = 0.86f32 }
+            s.set_audio_bus("music",volume,false)?
+            s.set_audio_bus("sfx",0.45f32,false)?
+            frame = tick(mut s,input)?
+            let next = read_duel(s)
+            fx.update(d,next,frame.health > hp)
+            if offline && (d.phase != next.phase || (d.ended == 0 && next.ended != 0)) {
+                std.sys.Stdio.eprintln("tick ${frame.tick}   phase ${next.phase}   health ${frame.health}   score ${frame.score}   end ${next.ended}")
+            }
+            d = move next
+            if !auto || offline { best = std.num.max(best,frame.score.to_i64()) }
+            if !offline && !muted { game2d.metal.Metal.audio(s.last_audio_pcm()) }
+            if !o.audio.is_empty() { for x in s.last_audio_pcm() { sound.push(x) } }
+        }
+        n = n+1
+        if !o.headless && (!offline || n >= limit || movie) {
+            let b = Batch { data: Vec.with_capacity<f32>(60000) }
+            let t = if title { n.to_f64()/60.0 } else { fx.time }
+            let outro = o.trailer && d.ended > 205
+            if title || outro { b.title(t,o.trailer) }
+            else { b.arena(d,fx,frame,paused,if auto { frame.score.to_i64() } else { best }) }
+            if !offline && title {
+                b.caption("A   /   WATCH RUN",151.0,849.0,13.0,2.0,WHITE,0.82)
+                b.caption("F   /   FULLSCREEN",1450.0,849.0,13.0,2.0,WHITE,0.82)
+            } else if auto && !offline && !paused && d.ended == 0 {
+                b.caption("CLICK TO PLAY",1460.0,113.0,14.0,1.8,GOLD,1.0)
+            }
+            if muted && !offline { b.caption("M   /   MUTED",1470.0,148.0,14.0,1.8,WHITE,0.87) }
+            let phase = if outro { 0.0 } else if d.ended >= 126 { -1.0 } else { d.phase.to_f64()-1.0 }
+            if !render(b,t,phase,fx.focus) { return 1u8 }
+        }
+        if offline && n >= limit { break }
+    }
+    recording.save(o.record)?
+    if !o.audio.is_empty() {
+        let wav = game2d.audio.encode_wav(sound,48000u32)?
+        try { std.sys.Fs.write(o.audio,wav)? } catch {
+            _ => { std.sys.Stdio.eprintln("Could not write ${o.audio}"); return 1u8 }
+        }
+    }
+    if offline {
+        std.sys.Stdio.eprintln("Sunder    ${frame.tick} ticks    ${frame.score} points    x${d.best} best chain    ${d.elapsed} elapsed")
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, game2d.metal.Metal } {
+        let .Some(o) = options() else {
+            std.sys.Stdio.eprintln("sunder [--mute] [--showcase] [--trailer] [--headless | --capture PNG] [--ticks N] [--wav PATH] [--record JSON | --replay JSON]")
+            return 1u8
+        }
+        try { game(o)? } catch { e => { std.sys.Stdio.eprintln(e.message); 1u8 } }
+    }
+}

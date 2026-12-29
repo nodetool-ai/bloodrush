@@ -1,0 +1,53 @@
+namespace game2d.sunder
+
+// Record only game inputs, one per active simulation tick. No screen or
+// microphone access. A tape can be re-rendered with new art or audio.
+@derive(Copy, std.Json)
+struct Pointer {
+    pos: game2d.types.Vec2
+    pressed: bool
+}
+
+@derive(std.Json)
+struct Tape {
+    version: i64 = 1
+    samples: Vec<Pointer> = []
+}
+
+fn Tape.save(tape: Tape, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { game2d.types.GameError } {
+    if path.is_empty() || tape.samples.is_empty() { return }
+    try { std.sys.Fs.write_atomic(path,std.json.encode(tape))? } catch {
+        _ => fail game2d.types.GameError.validation("Could not save replay to $path",.None)
+    }
+    std.sys.Stdio.eprintln("Saved ${tape.samples.len()} input ticks to $path")
+}
+
+fn Tape.load(path: str) -> Tape needs { std.sys.Fs } fails { game2d.types.GameError } {
+    if path.is_empty() { return Tape {} }
+    let tape = try { std.json.decode<Tape>(std.sys.Fs.read_text(path)?)? } catch {
+        _ => fail game2d.types.GameError.validation("Could not read replay from $path",.None)
+    }
+    if tape.version != 1 || tape.samples.is_empty() || tape.samples.len() > 9000 {
+        fail game2d.types.GameError.validation("Expected a version 1 replay with 1 to 9000 ticks",.None)
+    }
+    tape
+}
+
+fn Tape.input(tape: Tape, i: u64) -> game2d.types.TickInput {
+    if i >= tape.samples.len() { return game2d.types.TickInput {} }
+    let p = tape.samples[i]
+    game2d.types.TickInput { move_vec: .Some(p.pos), jump: p.pressed }
+}
+
+fn Tape.append(mut tape: Tape, input: game2d.types.TickInput) {
+    if tape.samples.len() < 9000 { tape.samples.push(Pointer { pos: input.move_vec ?? pt(0.0,0.0), pressed: input.jump }) }
+}
+
+test "Sunder input tape retains pointer precision and releases" {
+    let tape = Tape {}
+    let first = game2d.types.TickInput { move_vec: .Some(pt(782.66345,1.0)), jump: true }
+    tape.append(first)
+    tape.append(game2d.types.TickInput { move_vec: .Some(pt(200.0,1.0)) })
+    let copy = std.json.decode<Tape>(std.json.encode(tape))?
+    assert copy.input(0) == first && !copy.input(1).jump
+}

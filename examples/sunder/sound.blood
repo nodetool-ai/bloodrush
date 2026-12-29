@@ -1,0 +1,84 @@
+namespace game2d.sunder
+
+// Short deterministic one-shots. The same engine voices feed the window,
+// replay and video export. Different decay times keep rapid cuts distinct.
+fn sound(id: str, duration: f64) -> game2d.audio.PcmClip {
+    let count = (duration*48000.0).to_u64()
+    let pcm = Vec.with_capacity<f32>(count*2)
+    let rng = game2d.sim.LcgRng.new(7342879u32)
+    let phase = 0.0
+    let low = 0.0
+    let high = 0.0
+    let mid = 0.0
+    let metallic = id == "hit" || id == "crack" || id == "break"
+    let deep = id == "fall" || id == "blast"
+    let wind = id == "blade" || id == "sweep" || id == "fan"
+    for i in 0..count {
+        let t = i.to_f64()/48000.0
+        let u = t/duration
+        let n = rng.next_f64()*2.0-1.0
+        low = low + (n-low)*0.024
+        mid = mid + (n-mid)*0.16
+        high = high + (n-high)*0.65
+        let attack = unit(t*440.0)
+        let decay = 1.0-u
+        let e = attack*decay*decay
+        let z = 2.0*PI*t
+        let sample = 0.0
+        if wind {
+            let f = if id == "blade" { 820.0 } else if id == "sweep" { 523.0 } else { 335.0 }
+            phase = phase+2.0*PI*(95.0+f*decay*decay*decay)/48000.0
+            let air = (mid-low)*sin(phase)+(high-mid)*0.35
+            let burst = unit(t*24.0)*decay*decay*decay
+            sample = (air*1.35+sin(phase)*0.18+0.18*sin(phase*0.25))*burst
+            if id == "blade" { sample = sample+0.059*sin(z*2130.0+0.7*sin(phase))*e }
+        } else if metallic {
+            let f = if id == "break" { 61.0 } else if id == "crack" { 147.0 } else { 105.0 }
+            phase = phase+2.0*PI*(f*decay+210.0/(1.0+t*150.0))/48000.0
+            let ring = sin(z*(700.0+f*7.0))+0.4*sin(z*(1820.0+f*11.0))+0.35*sin(z*4120.0)
+            sample = e*(0.39*sin(phase)+0.075*ring+(high*0.55+mid*0.85)*unit(1.0-t*14.0))
+        } else if deep {
+            let f = if id == "fall" { 54.0 } else { 84.0 }
+            phase = phase+2.0*PI*(f*decay+30.0+152.0/(1.0+t*44.0))/48000.0
+            sample = e*(sin(phase+low*1.7)*0.39+low*1.75+0.35*mid+high*0.28*unit(1.0-t*3.0))
+            if id == "blast" { sample = sample+0.28*e*sin(phase*3.6+mid*2.0) }
+        } else if id == "wound" {
+            phase = phase+2.0*PI*(63.0+315.0*decay*decay)/48000.0
+            sample = e*(0.37*sin(phase+sin(phase*1.89))+mid*0.94)
+        } else if id == "chime" {
+            sample = e*(0.13*sin(z*1150.0)+0.085*sin(z*2316.0)+0.039*sin(z*3517.0))
+        } else {
+            let f = if id == "charge" { 90.0+385.0*u*u } else { 780.0+350.0*u }
+            phase = phase+2.0*PI*f/48000.0
+            sample = attack*unit(decay*8.0)*(0.082*sin(phase)+0.056*sin(phase*2.03)+mid*0.32)*(0.37+u)
+        }
+        let x = std.f64.clamp(sample,-0.94,0.94)
+        pcm.push((x*(0.94+0.06*cos(t*18.0))).to_f32())
+        pcm.push((x*(0.94-0.06*cos(t*18.0))).to_f32())
+    }
+    game2d.audio.PcmClip.new(48000u32,move pcm)
+}
+
+fn soundtrack(mut s: game2d.sim.Session, root: str) needs { std.sys.Fs } fails { game2d.types.GameError } {
+    let wav = try { std.sys.Fs.read("$root/assets/flight.wav")? } catch {
+        _ => fail game2d.types.GameError.audio("Could not load flight.wav. Launch Sunder from the workspace root.")
+    }
+    s.register_audio_clip("flight",game2d.audio.decode_wav(wav)?)?
+    for id in ["blade","sweep","fan","hit","crack","break","fall","blast","charge","draw","wound","chime"] {
+        let seconds = match id {
+            "blade" => 0.36
+            "fan" => 0.44
+            "hit" => 0.38
+            "sweep" => 0.285
+            "crack" => 0.32
+            "break" => 0.63
+            "fall" => 1.86
+            "blast" => 0.88
+            "charge" => 1.22
+            "draw" => 0.22
+            "wound" => 0.43
+            _ => 1.0
+        }
+        s.register_audio_clip(id,sound(id,seconds))?
+    }
+}
