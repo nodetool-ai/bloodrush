@@ -704,20 +704,11 @@ fn build_lower_skin() -> SkinMesh {
 // =========================================================================
 
 fn skin_waist(f: Form) -> game2d.render3d.Pose {
-    // Drop-in hook: replace body with `f.waist.clone()` once @motion merges.
-    pose_blend(f.pelvis,f.chest,0.5)
+    f.waist.clone()
 }
 
 fn skin_clavicle_pose(f: Form, side: f64) -> game2d.render3d.Pose {
-    // Drop-in hook: replace body with `f.clavicle_pose(side)` once @motion merges.
-    let build = f.build
-    let pivot = f.chest.point(v(side*0.06*build,SHOULDER_Y,-0.019))
-    let rest_dir = v(side,0.0,0.0)
-    let cur_dir = f.shoulder(side).sub(pivot)
-    if cur_dir.len_sq() < 0.000001 {
-        return game2d.render3d.Pose { pos: pivot, x: f.chest.x, y: f.chest.y, z: f.chest.z }
-    }
-    swing_pose(f.chest,pivot,rest_dir,cur_dir.normalized())
+    f.clavicle_pose(side)
 }
 
 fn upper_robe_pose(f: Form) -> game2d.render3d.Pose {
