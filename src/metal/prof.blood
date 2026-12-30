@@ -89,8 +89,13 @@ test "profiler records nested scopes, counters, JSON summary, and Chrome Trace" 
             prof_frame_end()
             assert acc > 0u64
         }
-        let jpath = "/tmp/bloodrush_prof_unit_test.json"
-        let tpath = "/tmp/bloodrush_prof_unit_test.trace.json"
+        let dir = try { std.os.env("TMPDIR")? } catch {
+            _ => try { std.os.env("TEMP")? } catch {
+                _ => try { std.os.env("TMP")? } catch { _ => "." }
+            }
+        }
+        let jpath = "$dir/bloodrush_prof_unit_test.json"
+        let tpath = "$dir/bloodrush_prof_unit_test.trace.json"
         assert prof_write_json(jpath)
         assert prof_write_trace(tpath)
         let jtxt = try { std.sys.Fs.read_text(jpath)? } catch { _ => "" }
