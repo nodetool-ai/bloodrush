@@ -27,5 +27,11 @@ rm -f "$DEST/lib/libwgpu_native.a" "$DEST/lib/wgpu_native.lib" 2>/dev/null || tr
 if [ "$OS" = "Darwin" ] && [ -f "$DEST/lib/libwgpu_native.dylib" ]; then
     install_name_tool -id "$DEST/lib/libwgpu_native.dylib" "$DEST/lib/libwgpu_native.dylib"
     codesign --force --sign - "$DEST/lib/libwgpu_native.dylib"
+elif [ "$OS" = "Linux" ] && [ -f "$DEST/lib/libwgpu_native.so" ]; then
+    # Record the absolute shared-library path in DT_NEEDED via a GNU linker script
+    # (the ELF equivalent of macOS install_name_tool -id) so built binaries and
+    # `blood test` cohorts locate libwgpu_native without LD_LIBRARY_PATH.
+    mv "$DEST/lib/libwgpu_native.so" "$DEST/lib/libwgpu_native_real.so"
+    printf 'INPUT ( "%s" )\n' "$DEST/lib/libwgpu_native_real.so" > "$DEST/lib/libwgpu_native.so"
 fi
 echo "Installed wgpu-native ${VER} (${TARGET}) into $DEST"

@@ -68,7 +68,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.hud:
         env["G2_PROF_HUD"] = "1"
     if args.blood_gpu:
-        env["DYLD_LIBRARY_PATH"] = str(ROOT / "build/blood-gpu")
+        lib_var = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+        env[lib_var] = str(ROOT / "build/blood-gpu")
 
     cmd = [str(spec["bin"])] + game_args
     print(f"[profile] running: {' '.join(cmd)}", file=sys.stderr)

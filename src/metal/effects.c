@@ -57,7 +57,35 @@ static void platformDestroySurfaceResources(void) {
     (void)uploadToolSurface3d;
 }
 
+#if defined(__linux__)
+#include <unistd.h>
+#endif
+
 static uint64_t platformResourcesPath(char *out, size_t capacity) {
+#if defined(__linux__)
+    // If launched outside the checkout (e.g. via build/sunder from another cwd),
+    // fall back to the parent directory of the executable when it holds examples/.
+    if (access("examples", F_OK) == 0) return 0;
+    char exe[4096];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0) return 0;
+    exe[n] = '\0';
+    // Strip executable name, then strip build/ directory.
+    char *slash = strrchr(exe, '/');
+    if (!slash) return 0;
+    *slash = '\0';
+    slash = strrchr(exe, '/');
+    if (!slash) return 0;
+    *slash = '\0';
+    char probe[4200];
+    int pn = snprintf(probe, sizeof(probe), "%s/examples", exe);
+    if (pn <= 0 || (size_t)pn >= sizeof(probe) || access(probe, F_OK) != 0) return 0;
+    size_t len = strlen(exe);
+    if (len > capacity) return 0;
+    memcpy(out, exe, len);
+    return len;
+#else
     (void)out; (void)capacity;
     return 0;
+#endif
 }

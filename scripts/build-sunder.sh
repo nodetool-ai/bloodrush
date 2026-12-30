@@ -5,6 +5,10 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 mkdir -p build
 blood build game2d.sunder.main -o build/sunder
+if [ "$(uname -s)" != "Darwin" ]; then
+    echo "Built build/sunder"
+    exit 0
+fi
 app=build/Sunder.app
 dest="$app/Contents/Resources/examples/sunder"
 mkdir -p "$app/Contents/MacOS" "$dest/assets"

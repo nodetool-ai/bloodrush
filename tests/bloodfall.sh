@@ -37,8 +37,9 @@ for who in $fighters; do
         grep -q "round=1 .*foe=0 .*fighter=$who opponent=$other" "$tmp/run"
     done
 done
-if [ "$(uname -s)" != Darwin ]; then exit 0; fi
-export MTL_DEBUG_LAYER=1
+os=$(uname -s)
+if [ "$os" != Darwin ] && [ "$os" != Linux ]; then exit 0; fi
+if [ "$os" = Darwin ]; then export MTL_DEBUG_LAYER=1; fi
 build/bloodfall --headless --ticks 1620 --wav "$tmp/a.wav"
 build/bloodfall --capture "$tmp/ending.png" --ticks 1620 --wav "$tmp/b.wav"
 cmp "$tmp/a.wav" "$tmp/b.wav"

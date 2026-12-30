@@ -15,22 +15,27 @@ Models, animation, sound, shaders and worlds are source files. Your coding agent
 
 ## Quick start
 
-You need a Mac with Xcode command line tools, [Blood](https://github.com/anomalyco/blood) 0.0.25 and SDL3.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.28, SDL3, and either Xcode command line tools (macOS) or Clang + Vulkan + zlib (Linux).
 
 ```sh
+# macOS
 brew install sdl3
-blood toolchain install 0.0.25
+# Linux: install sdl3, clang, vulkan drivers, and zlib via your package manager
+
+blood toolchain install 0.0.28
 
 git clone https://github.com/nodetool-ai/bloodrush.git
 cd bloodrush
+blood pkg fetch
 ./scripts/fetch-wgpu.sh          # once, downloads wgpu-native
 ./scripts/build-bloodfall.sh
-open build/Bloodfall.app
+open build/Bloodfall.app         # macOS
+./build/bloodfall                # Linux
 ```
 
 **W/S** chooses a fighter, **A/D** chooses the match and **Return** starts it. Cut with **J**, deflect with **K**, dash with **Space**.
 
-Clone into a short path. `fetch-wgpu.sh` writes the library path into the library, and it fails if the path to the repository is longer than about 45 characters.
+On macOS, clone into a short path: `fetch-wgpu.sh` writes the library path into the dylib, and `install_name_tool` fails if the path to the repository is longer than about 45 characters.
 
 ## Everything is code
 
@@ -64,12 +69,13 @@ Press **Y** to replay a fight and **N** to pin a comment on a frame. **Copy for 
 
 | Target | 2D | 3D | How |
 |---|:---:|:---:|---|
-| macOS | ✓ | ✓ | Native, WebGPU and SDL3. All games |
+| macOS | ✓ | ✓ | Native, WebGPU and SDL3. All games and replay editor |
+| Linux | ✓ | ✓ | Native, WebGPU (Vulkan) and SDL3 (Wayland/X11). Bloodfall, Skyward, Sunder and Ember Leap (`--metal`) |
 | Browser | ✓ | ✓ | Blood compiled to Wasm, drawn with WebGL 2. Sunder and [Skyward](platforms/web3d/README.md) |
 | iOS | ✓ | | Blood static library behind a C ABI, with a [Swift and Metal shell](docs/PLATFORMS.md). Chrono Dash |
 | `wasm32-wasip1` | ✓ | | Headless [CLI](docs/EXAMPLES_2D.md) |
 
-Bloodfall runs on macOS only for now. Linux and Windows are untested.
+Bloodfall's interactive replay editor GUI (`Y` / `N`) is macOS-only; headless recording, verification, seeking and WAV export run on Linux too. Windows is untested.
 
 ## Games
 

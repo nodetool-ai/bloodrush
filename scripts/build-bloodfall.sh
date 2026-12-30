@@ -5,6 +5,10 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 mkdir -p build
 blood build game2d.bloodfall.main -o build/bloodfall
+if [ "$(uname -s)" != "Darwin" ]; then
+    echo "Built build/bloodfall"
+    exit 0
+fi
 app=build/Bloodfall.app
 mkdir -p "$app/Contents/MacOS"
 cp build/bloodfall "$app/Contents/MacOS/Bloodfall"

@@ -31,6 +31,6 @@ The index finds literal long flags in package-level Blood files, public declarat
 
 ## Verify changes
 
-Use Blood 0.0.25 as pinned in workspace.blood. Run `blood check` and `blood test` for workspace changes. Inspect tests/ for targeted suites. For Skyward web, run the build script and `node platforms/web3d/test.cjs`, then test the served page with keyboard and touch. Check sound after a gesture and verify pause, resume and the automated finish. Update the browser manifest with control or capability changes.
+Use Blood 0.0.28 as pinned in workspace.blood. Run `blood check` and `blood test` for workspace changes. Inspect tests/ for targeted suites. For Skyward web, run the build script and `node platforms/web3d/test.cjs`, then test the served page with keyboard and touch. Check sound after a gesture and verify pause, resume and the automated finish. Update the browser manifest with control or capability changes.
 
 Check `git status --short` before editing. Other agents may be changing native game files concurrently. Keep web changes in the corresponding host and build script. The Skyward adapter works on temporary copies. Avoid editing generated build outputs as a source of truth.
