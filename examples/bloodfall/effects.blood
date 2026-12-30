@@ -32,28 +32,31 @@ fn Painter.burst(mut p: Painter, b: Burst, frame: u64, eye: game2d.math3d.Vec3) 
         p.pool(b,age,size)
         return
     }
-    if ticks>=28.0 { return }
+    if ticks>=22.0 { return }
     let r = Scatter { state: b.seed }
     p.material = 0u32
     let fan = v(-b.dir.z,0.0,b.dir.x)
-    for i in 0..59 {
-        let t = ticks/60.0-r.pick(0.0,0.079)
+    for i in 0..32 {
+        let t = ticks/60.0+0.016-r.pick(0.0,0.016)
         let velocity = b.dir.scale(r.pick(-6.3,6.6)).add(fan.scale(r.pick(-2.2,2.2))).add(v(0.0,r.pick(-2.6,6.9),0.0))
-        if t<=0.0 || t>=0.37 { continue }
+        if t<=0.0 || t>=0.32 { continue }
         let pos = ballistics(b.origin,velocity,t)
-        let hot = ease(1.0-t/0.37)
-        let tail = ballistics(b.origin,velocity,std.f64.max(0.0,t-0.032*hot))
+        let hot = ease(1.0-t/0.32)
+        let tail = ballistics(b.origin,velocity,std.f64.max(0.0,t-0.028*hot))
         if pos.y>0.0 {
-            p.streak(pos,tail,0.021*hot,0xff8419u32,2.1*hot)
+            p.streak(pos,tail,0.017*hot,0xff8419u32,1.9*hot)
             let core = mix3(tail,pos,0.58)
-            p.streak(core,pos,0.029*hot,if t<0.121 { LIGHT } else { 0xff9521u32 },4.1*hot)
+            let bright = b.age==0 && t<0.055
+            p.streak(core,pos,0.022*hot,if bright { LIGHT } else { 0xff9521u32 },if bright { 3.4*hot } else { 2.5*hot })
         }
     }
-    if ticks<7.0 {
-        let flash = 1.0-ticks/7.0
-        let axis = impact_frame(b.origin,eye).x.scale(1.29*flash)
-        p.streak(b.origin.sub(axis),b.origin.add(axis),0.034*flash,LIGHT,6.0)
-        p.glow(p.s.gem,b.origin,uniform(0.19*flash),LIGHT,7.0)
+    // Keep the brightest clash flare tied to hit-stop so it clears as soon
+    // as the blades separate instead of lingering near the defender's face.
+    if ticks<3.2 && b.age==0 {
+        let flash = 1.0-ticks/3.2
+        let axis = impact_frame(b.origin,eye).x.scale(1.12*flash)
+        p.streak(b.origin.sub(axis),b.origin.add(axis),0.028*flash,LIGHT,4.8*flash)
+        p.glow(p.s.gem,b.origin,uniform(0.15*flash),LIGHT,5.2*flash)
     }
 }
 

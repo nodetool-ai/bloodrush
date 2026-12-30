@@ -12,6 +12,49 @@ fn Painter.streak(mut p: Painter, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3, 
         v(w,std.f64.sqrt(line.len_sq())*1.17,w),c,power)
 }
 
+priv fn Painter.glow_tri(mut p: Painter, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    c: game2d.math3d.Vec3, color: u32, power: f64) {
+    let x = b.sub(a)
+    let y = c.sub(b)
+    let z = x.cross(y).normalized()
+    if z.len_sq() < 0.0000001 { return }
+    let tri = game2d.render3d.Mesh { first: p.s.square.first, count: 3 }
+    p.put(tri,game2d.render3d.Pose { pos: a.add(c).scale(0.5), x, y, z },uniform(1.0),color,power)
+}
+
+priv fn Painter.glow_quad(mut p: Painter, a0: game2d.math3d.Vec3, b0: game2d.math3d.Vec3,
+    b1: game2d.math3d.Vec3, a1: game2d.math3d.Vec3, color: u32, power: f64) {
+    p.glow_tri(a0,b0,b1,color,power)
+    p.glow_tri(a0,b1,a1,color,power)
+}
+
+// Continuous crossed dual-plane tapered ribbon segment. Sharing exact joint
+// frames (u, n) and radii (r0, r1) across consecutive segments removes the
+// overlapping diamond/bead artifact from every camera angle, including edge-on.
+priv fn Painter.ribbon_core(mut p: Painter, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    u0: game2d.math3d.Vec3, n0: game2d.math3d.Vec3, u1: game2d.math3d.Vec3, n1: game2d.math3d.Vec3,
+    r0: f64, r1: f64, color: u32, power: f64) {
+    if b.sub(a).len_sq() < 0.0000001 || (r0 < 0.0001 && r1 < 0.0001) { return }
+    let du0 = u0.scale(r0)
+    let du1 = u1.scale(r1)
+    let dn0 = n0.scale(r0)
+    let dn1 = n1.scale(r1)
+    p.glow_quad(a.sub(du0),a.add(du0),b.add(du1),b.sub(du1),color,power)
+    p.glow_quad(a.sub(dn0),a.add(dn0),b.add(dn1),b.sub(dn1),color,power)
+}
+
+priv fn ribbon_normal(tangent: game2d.math3d.Vec3, guide: game2d.math3d.Vec3,
+    prev_n: game2d.math3d.Vec3, has_prev: bool) -> game2d.math3d.Vec3 {
+    let raw = tangent.cross(guide)
+    if raw.len_sq() < 0.000001 {
+        let fallback = if std.f64.abs(tangent.z)<0.97 { v(0.0,0.0,1.0) } else { v(0.0,1.0,0.0) }
+        raw = tangent.cross(fallback)
+    }
+    let n = raw.normalized()
+    if has_prev && prev_n.dot(n) < 0.0 { n = n.scale(-1.0) }
+    n
+}
+
 const ARC_STEPS: u64 = 8
 
 struct Ghost {
@@ -34,6 +77,7 @@ struct Stroke {
     point: game2d.math3d.Vec3
     inside: game2d.math3d.Vec3
     strand: game2d.math3d.Vec3
+    axis: game2d.math3d.Vec3
     weight: f64
 }
 
@@ -47,7 +91,7 @@ fn arc(a: Edge, b: Edge, c: Edge, d: Edge, t: f64, age: f64, width: f64) -> Stro
     let weight = ease((speed-0.052)/0.671)*ease(1.0-age/6.94)
     let w = width*weight*(0.206+0.039*sin(1.28*age+0.13))
     Stroke { point: tip, inside: tip.sub(axis.scale(w)),
-        strand: tip.add(axis.scale(0.012+w*(0.26+0.14*cos(1.31*age)))), weight }
+        strand: tip.add(axis.scale(0.012+w*(0.26+0.14*cos(1.31*age)))), axis, weight }
 }
 
 fn Painter.wake(mut p: Painter, b: Blade, hero: bool, tick: u64) {
@@ -55,8 +99,12 @@ fn Painter.wake(mut p: Painter, b: Blade, hero: bool, tick: u64) {
     let moon = b.art==.Moon
     let tint = if art { 0xf40934u32 } else if b.art.powered() { fighter(b.style).tint } else if moon { 0xff324eu32 } else if hero { ICE } else { FIRE }
     let core = if art || moon { 0xffdf96u32 } else if b.art.powered() { 0xffffeau32 } else if hero { 0xcaffffu32 } else { 0xffb331u32 }
+    let inner_tint = if art || moon { 0xe80732u32 } else { tint }
     let scale = if b.art.finisher() { 2.01 } else if b.art.skill() { 1.323 } else if moon { 1.523 } else if b.heavy || b.stage>1 { 1.132 } else { 0.892 }
-    p.layer = 6.0
+    let samples: Vec<Stroke> = []
+    let ages: Vec<f64> = []
+    let slots: Vec<u64> = []
+    let connected: Vec<bool> = []
     for i in 1u64..b.trail.len() {
         let from = b.trail[i-1]
         let to = b.trail[i]
@@ -64,26 +112,82 @@ fn Painter.wake(mut p: Painter, b: Blade, hero: bool, tick: u64) {
         let a = if i>1 && b.trail[i-2].tick+1==from.tick { b.trail[i-2] } else { from }
         let d = if i+1<b.trail.len() && b.trail[i+1].tick==to.tick+1 { b.trail[i+1] } else { to }
         let time = (tick-from.tick).to_f64()
-        let last = arc(a,from,to,d,0.0,time,scale)
+        let fresh_run = samples.is_empty() || i==1 || b.trail[i-2].tick+1!=from.tick
+        if fresh_run {
+            samples.push(arc(a,from,to,d,0.0,time,scale))
+            ages.push(time)
+            slots.push(0u64)
+            connected.push(false)
+        }
         for j in 1u64..(ARC_STEPS+1) {
             let f = j.to_f64()/ARC_STEPS.to_f64()
-            let next = arc(a,from,to,d,f,time-f,scale)
-            let strength = (last.weight+next.weight)*0.5
-            if strength>0.009 {
-                let first = p.s.stroke.first+((7-(tick-from.tick))*ARC_STEPS+j-1)*6
-                p.stain = strength
-                p.patch(first,last.point,last.inside,next.inside,tint)
-                p.patch(first+3,last.point,next.inside,next.point,tint)
-                p.layer = 0.0
-                p.streak(last.point,next.point,0.026*strength*scale,core,3.8)
-                if b.art.powered() || moon {
-                    p.streak(last.inside,next.inside,0.018*strength*scale,if art || moon { 0xe80732u32 } else { tint },2.7)
-                }
-                let split = 0.66+0.49*sin((time-f)*2.12)
-                if split>0.29 { p.streak(last.strand,next.strand,0.014*strength*split,tint,2.1) }
-                p.layer = 6.0
+            samples.push(arc(a,from,to,d,f,time-f,scale))
+            ages.push(time-f)
+            slots.push(p.s.stroke.first+((7-(tick-from.tick))*ARC_STEPS+j-1)*6)
+            connected.push(true)
+        }
+    }
+    let count = samples.len()
+    let us: Vec<game2d.math3d.Vec3> = []
+    let ns: Vec<game2d.math3d.Vec3> = []
+    let prev_n = v(0.0,1.0,0.0)
+    let has_prev = false
+    for k in 0u64..count {
+        let has_back = connected[k]
+        let has_fwd = k+1<count && connected[k+1]
+        let tan = if has_back && has_fwd { samples[k+1].point.sub(samples[k-1].point) }
+            else if has_fwd { samples[k+1].point.sub(samples[k].point) }
+            else if has_back { samples[k].point.sub(samples[k-1].point) }
+            else { v(1.0,0.0,0.0) }
+        let tangent = if tan.len_sq() > 0.0000001 { tan.normalized() } else { v(1.0,0.0,0.0) }
+        if !has_back { has_prev = false }
+        let n = ribbon_normal(tangent,samples[k].axis,prev_n,has_prev)
+        let u = n.cross(tangent).normalized()
+        prev_n = n
+        has_prev = true
+        us.push(u)
+        ns.push(n)
+    }
+    let taper: Vec<f64> = []
+    for k in 0u64..count {
+        let start = k
+        while start>0 && connected[start] { start = start-1 }
+        let finish = k
+        while finish+1<count && connected[finish+1] { finish = finish+1 }
+        let from_start = (k-start).to_f64()
+        let to_end = (finish-k).to_f64()
+        let cap = ease(from_start/4.0)*ease(to_end/3.0)
+        taper.push(cap)
+    }
+    p.layer = 6.0
+    for k in 1u64..count {
+        if !connected[k] { continue }
+        let last = samples[k-1]
+        let next = samples[k]
+        let strength = (last.weight+next.weight)*0.5
+        if strength>0.009 {
+            let first = slots[k]
+            p.stain = strength
+            p.patch(first,last.point,last.inside,next.inside,tint)
+            p.patch(first+3,last.point,next.inside,next.point,tint)
+            p.layer = 0.0
+            let core_scale = if b.art.finisher() { 0.0082 } else { 0.0105 }
+            let r0 = core_scale*last.weight*scale*taper[k-1]
+            let r1 = core_scale*next.weight*scale*taper[k]
+            p.ribbon_core(last.point,next.point,us[k-1],ns[k-1],us[k],ns[k],r0,r1,core,3.2)
+            if b.art.powered() || moon {
+                let ir0 = 0.0064*last.weight*scale*taper[k-1]
+                let ir1 = 0.0064*next.weight*scale*taper[k]
+                p.ribbon_core(last.inside,next.inside,us[k-1],ns[k-1],us[k],ns[k],ir0,ir1,inner_tint,2.2)
             }
-            last = move next
+            let s0 = std.f64.max(0.0,0.66+0.49*sin(ages[k-1]*2.12)-0.29)
+            let s1 = std.f64.max(0.0,0.66+0.49*sin(ages[k]*2.12)-0.29)
+            if s0>0.0 || s1>0.0 {
+                let sr0 = 0.0058*last.weight*s0*taper[k-1]
+                let sr1 = 0.0058*next.weight*s1*taper[k]
+                p.ribbon_core(last.strand,next.strand,us[k-1],ns[k-1],us[k],ns[k],sr0,sr1,tint,1.85)
+            }
+            p.layer = 6.0
         }
     }
     p.layer = 0.0
@@ -138,9 +242,13 @@ fn Painter.shock(mut p: Painter, e: Burst, freeze: u64, frame: u64, eye: game2d.
         let debris = Scatter { state: e.seed }
         for i in 0..52 {
             let a = i.to_f64()*TAU/52.0
+            let b_ang = (i+1).to_f64()*TAU/52.0
             let axis = v(cos(a),0.0,sin(a))
+            let next_axis = v(cos(b_ang),0.0,sin(b_ang))
             let ring = e.landing.add(axis.scale(radius)).add(v(0.0,0.066,0.0))
-            p.streak(ring,ring.add(v(-sin(a),0.0,cos(a)).scale(radius*0.123)),0.052*(1.0-age),if toss { 0xffc266u32 } else { ICE },2.1)
+            let ring_next = e.landing.add(next_axis.scale(radius)).add(v(0.0,0.066,0.0))
+            let rw = 0.024*(1.0-age)
+            p.ribbon_core(ring,ring_next,axis,v(0.0,1.0,0.0),next_axis,v(0.0,1.0,0.0),rw,rw,if toss { 0xffc266u32 } else { ICE },2.1)
             let fly = age*debris.pick(1.0,2.2)
             if fly < 1.0 {
                 let dx = axis.scale(debris.pick(0.5,2.6))
@@ -159,14 +267,17 @@ fn Painter.shock(mut p: Painter, e: Burst, freeze: u64, frame: u64, eye: game2d.
     let plane = impact_frame(e.origin,eye)
     let origin = plane.pos
     let intensity = (1.0-t)*(1.0-t)
-    for i in 0..52 {
+    let spark_count = if e.sparks { 32u64 } else { 52u64 }
+    let spark_reach = if e.sparks { 0.48+2.95*t } else { 0.24+2.6*t }
+    let spark_glow = if e.sparks && e.age > 0 { 2.1 } else { 3.1 }
+    for i in 0u64..spark_count {
         let a = r.pick(0.0,TAU)
         let d = plane.direction(v(cos(a),sin(a),r.pick(-0.65,0.65)))
         let radius = r.pick(0.3,1.95)*size
-        let head = origin.add(d.scale(radius*(0.24+2.6*t))).sub(v(0.0,t*t,0.0))
+        let head = origin.add(d.scale(radius*spark_reach)).sub(v(0.0,t*t,0.0))
         let tail = head.sub(d.scale(radius*0.42*intensity))
         if head.y > 0.0 {
-            p.streak(tail,head,r.pick(0.01,0.059)*intensity,if i%3 == 0 { LIGHT } else { tint },3.1)
+            p.streak(tail,head,r.pick(0.01,0.048)*intensity,if i%3 == 0 && e.age == 0 { LIGHT } else { tint },spark_glow)
         }
     }
     if freeze > 0 && e.age == 0 {
@@ -178,13 +289,17 @@ fn Painter.shock(mut p: Painter, e: Burst, freeze: u64, frame: u64, eye: game2d.
         }
     }
     if e.sparks || e.fatal || e.rising {
+        let rw = intensity*0.0135
+        let ring_color = if e.sparks { ICE } else { tint }
         for i in 0..38 {
             let a = i.to_f64()*TAU/38.0
+            let z = (i+1).to_f64()*TAU/38.0
             let radius = (0.25+2.3*std.f64.sqrt(t))*size
+            let u0 = plane.direction(v(cos(a),sin(a)*0.82,0.35*cos(a))).normalized()
+            let u1 = plane.direction(v(cos(z),sin(z)*0.82,0.35*cos(z))).normalized()
             let q = plane.point(v(radius*cos(a),radius*sin(a)*0.82,radius*0.35*cos(a)))
-            let z = a+0.16
             let h = plane.point(v(radius*cos(z),radius*sin(z)*0.82,radius*0.35*cos(z)))
-            if q.y>0.0 { p.streak(q,h,intensity*0.027,if e.sparks { ICE } else { tint },1.8) }
+            if q.y>0.0 && h.y>0.0 { p.ribbon_core(q,h,u0,plane.z,u1,plane.z,rw,rw,ring_color,1.8) }
         }
     }
 }

@@ -69,24 +69,26 @@ fn Painter.draw_flash(mut p: Painter, b: Blade, tick: u64) {
 // red fibers are shorter and leave the seam in the direction of the cut.
 fn Painter.flash_cut(mut p: Painter, e: Burst, frame: u64, eye: game2d.math3d.Vec3) {
     let time = e.clock(frame)
-    if time>7.5 { return }
+    if time>6.5 || e.age>3 { return }
     let plane = impact_frame(e.origin,eye)
     let forward = if plane.x.dot(e.dir)>0.0 { 1.0 } else { -1.0 }
     let line = plane.x.scale(forward).add(plane.y.scale(0.153))
     let origin = plane.pos.add(plane.z.scale(0.163))
     let open = 0.39+0.61*ease((time+0.41)/2.0)
-    let fade = ease(1.0-time/7.5)
+    let post = ease(1.0-e.age.to_f64()/3.5)
+    let fade = ease(1.0-time/6.5)*post
     let start = origin.sub(line.scale(3.462*open))
     let finish = origin.add(line.scale(2.436*open))
-    p.streak(start,finish,0.061*fade,0xff194bu32,3.94)
-    p.streak(start.add(plane.z.scale(0.041)),finish.add(plane.z.scale(0.041)),0.024*fade,LIGHT,5.19)
+    let glow = 0.35+0.65*fade
+    p.streak(start,finish,0.048*fade,0xff194bu32,3.6*glow)
+    p.streak(start.add(plane.z.scale(0.041)),finish.add(plane.z.scale(0.041)),0.019*fade,LIGHT,4.8*glow)
     let r = Scatter { state: e.seed }
-    for i in 0..28 {
+    for i in 0..24 {
         let base = r.pick(-2.51,1.98)
         let y = r.pick(-0.177,0.177)
         let dx = r.pick(0.14,0.671)
         let near = origin.add(line.scale(base*open)).add(plane.y.scale(y*(0.255+time*0.52)))
-        p.streak(near,near.add(line.scale(dx*fade)),0.017*fade,if i%3==0 { BONE } else { VERMILION },2.29)
+        p.streak(near,near.add(line.scale(dx*fade)),0.015*fade,if i%3==0 { BONE } else { VERMILION },2.1*glow)
     }
 }
 
@@ -115,6 +117,10 @@ fn Painter.armor_shock(mut p: Painter, e: Burst, frame: u64, eye: game2d.math3d.
         let head = origin.add(fly.scale(0.151+1.62*t)).sub(v(0.0,0.623*t*t,0.0))
         if head.y>0.0 { p.streak(head.sub(fly.scale(0.238*fade)),head,0.035*fade,color,2.07) }
     }
-    let beam = e.dir.scale(size*fade)
-    p.streak(origin.sub(beam.scale(0.573)),origin.add(beam.scale(0.925)),0.073*fade,LIGHT,3.73)
+    let post = ease(1.0-e.age.to_f64()/4.0)
+    let beam_fade = fade*post
+    if beam_fade>0.02 {
+        let beam = e.dir.scale(size*beam_fade)
+        p.streak(origin.sub(beam.scale(0.573)),origin.add(beam.scale(0.925)),0.068*beam_fade,LIGHT,3.6*beam_fade)
+    }
 }

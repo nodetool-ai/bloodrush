@@ -91,10 +91,16 @@ priv fn hud_glyph(c: u8) -> str {
     }
 }
 
+priv fn hud_width(text: str, height: f64) -> f64 {
+    let n = text.len().to_f64()
+    if n <= 0.0 { return 0.0 }
+    (n*9.0-3.0)*height/8.0
+}
+
 fn Hud.label(h: Hud, mut d: Vec<f32>, text: str, x: f64, y: f64, height: f64, color: u32) {
     let s = height/8.0
     let bytes: [u8] = text
-    let left = x - (bytes.len().to_f64()*9.0-3.0)*s*0.5
+    let left = x - hud_width(text,height)*0.5
     for ch in bytes {
         let path = hud_glyph(ch)
         let points: [u8] = path
@@ -288,12 +294,14 @@ fn hud(mut d: Vec<f32>, square: game2d.render3d.Mesh, g: Duel, display: Display)
     } else if g.end==0 && !threat.is_empty() {
         let art = g.foe.art
         let color = if art.powered() { fighter(g.foe.style).tint } else { LIGHT }
-        h.plate(mut d,800.0,41.0,362.0,48.0,16.0,0x651327u32,0.96)
+        let pw = std.f64.max(362.0,hud_width(threat,18.0)+56.0)
+        h.plate(mut d,800.0,41.0,pw,48.0,16.0,0x651327u32,0.96)
         h.label(mut d,threat,800.0,41.0,18.0,HUD_PAPER)
         let hint = if art.powered() { art.label() } else { "DUEL   0${g.round}" }
         h.label(mut d,hint,800.0,78.0,13.0,color)
     } else if g.flash>0 && !g.message.is_empty() && g.end==0 {
-        h.plate(mut d,800.0,41.0,348.0,48.0,16.0,INK,0.78)
+        let pw = std.f64.max(348.0,hud_width(g.message,19.0)+56.0)
+        h.plate(mut d,800.0,41.0,pw,48.0,16.0,INK,0.78)
         h.label(mut d,g.message,800.0,41.0,19.0,LIGHT)
     } else { h.label(mut d,"BLOODFALL",800.0,40.0,21.0,BONE) }
     if !display.card.active && (g.end>0 || threat.is_empty()) {
@@ -317,20 +325,33 @@ fn hud(mut d: Vec<f32>, square: game2d.render3d.Mesh, g: Duel, display: Display)
     h.rect(mut d,305.0,861.0,200.0,3.0,0x69414au32,0.9)
     if filled>0.0 { h.rect(mut d,205.0+100.0*filled,861.0,200.0*filled,3.0,actor.tint,1.0) }
     if display.card.active { return }
+    let util_top = "B FIGHTERS   Y REPLAY"
+    let util_bot = "TAB MOVES   N COMMENT"
+    let util_w = std.f64.max(hud_width(util_top,12.0),hud_width(util_bot,12.0))+34.0
+    let util_x = 1578.0-util_w*0.5
+    let left_edge = 205.0+std.f64.max(200.0,std.f64.max(hud_width(label,13.0),hud_width(finish,13.0)))
+    let right_edge = util_x-util_w*0.5
+    let mid_x = (left_edge+right_edge)*0.5
+    let mid_span = std.f64.max(120.0,right_edge-left_edge-48.0)
     let prompt = g.next_input()
     // Keep the middle of the footer clear during a counter cue. A full
     // focus finisher still has its own slot beside the diamonds.
     if g.hero.stun>0 && g.hero.health>0 && threat.is_empty() {
         let state = if g.hero.frost>0 { "FROZEN" } else if g.hero.down>0 { "KNOCKED DOWN" } else { "STUNNED" }
-        h.label(mut d,state,875.0,862.0,16.0,GOLD)
+        h.label(mut d,state,mid_x,862.0,16.0,GOLD)
     } else if !prompt.is_empty() && (threat.is_empty() || !g.hero.free()) {
-        h.label(mut d,prompt,875.0,862.0,16.0,LIGHT)
+        let pw = hud_width(prompt,16.0)
+        let size = if pw > mid_span { 16.0*mid_span/pw } else { 16.0 }
+        h.label(mut d,prompt,mid_x,862.0,size,LIGHT)
     } else if threat.is_empty() {
-        h.label(mut d,"WASD MOVE   SPACE DASH   J CUT   K DEFLECT   L HEAVY",875.0,862.0,14.0,BONE)
+        let controls = "WASD MOVE  SPACE DASH  J CUT  K DEFLECT  L HEAVY"
+        let cw = hud_width(controls,13.0)
+        let size = if cw > mid_span { 13.0*mid_span/cw } else { 13.0 }
+        h.label(mut d,controls,mid_x,862.0,size,BONE)
     }
-    h.plate(mut d,1414.0,862.0,283.0,54.0,8.0,0x542029u32,0.91)
-    h.label(mut d,"B  FIGHTERS     Y  REPLAY",1414.0,850.0,12.0,BONE)
-    h.label(mut d,"TAB  MOVES     N  COMMENT",1414.0,874.0,12.0,LIGHT)
+    h.plate(mut d,util_x,862.0,util_w,54.0,8.0,0x542029u32,0.91)
+    h.label(mut d,util_top,util_x,850.0,12.0,BONE)
+    h.label(mut d,util_bot,util_x,874.0,12.0,LIGHT)
     if g.cooldown > 0 { h.rect(mut d,800.0,819.0,142.0*g.cooldown.to_f64()/43.0,3.0,RED,0.95) }
     if g.combo >= 2 && g.end == 0 {
         h.label(mut d,"${g.combo} HITS",187.0,142.0,15.0,LIGHT)
@@ -343,7 +364,8 @@ fn hud(mut d: Vec<f32>, square: game2d.render3d.Mesh, g: Duel, display: Display)
             else if g.finished() && g.route==SHRINE { "SHRINE CLEARED" } else { "DUEL WON" }
         let hint = if ready { "MOVE OR STRIKE TO BEGIN" } else if paused { "P  RESUME     Y  REPLAY     N  COMMENT" }
             else if g.finished() { "R  REMATCH    B  FIGHTERS    Y  REPLAY    N  COMMENT" } else { "NEXT   ${fighter(g.matchup().rival(g.round+1)).name}" }
-        h.plate(mut d,800.0,717.0,602.0,123.0,27.0,INK,0.91)
+        let banner_w = std.f64.max(602.0,std.f64.max(hud_width(title,25.0),hud_width(hint,13.0))+76.0)
+        h.plate(mut d,800.0,717.0,banner_w,123.0,27.0,INK,0.91)
         h.label(mut d,title,800.0,698.0,25.0,BONE)
         h.label(mut d,hint,800.0,747.0,13.0,GOLD)
     }
