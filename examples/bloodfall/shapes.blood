@@ -50,6 +50,8 @@ struct Shapes {
     skirt: game2d.render3d.Mesh
     hat: game2d.render3d.Mesh
     square: game2d.render3d.Mesh
+    upper_skin: SkinMesh
+    lower_skin: SkinMesh
 }
 
 fn Shapes.build(mut b: game2d.render3d.MeshBank) -> Shapes {
@@ -137,6 +139,8 @@ fn Shapes.build(mut b: game2d.render3d.MeshBank) -> Shapes {
         gem: b.lathe(6,[-0.5,0.08,0.5],[0.0,0.5,0.0])
         ring: turned(mut b,48,[-0.5,-0.5,0.5,0.5,-0.5],[0.458,0.5,0.5,0.458,0.458])
         tuft, square
+        upper_skin: build_upper_skin()
+        lower_skin: build_lower_skin()
     }
 }
 

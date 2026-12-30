@@ -80,13 +80,12 @@ fn Painter.fold(mut p: Painter, mesh: game2d.render3d.Mesh, joint: game2d.math3d
 }
 
 fn Painter.arm(mut p: Painter, f: Form, side: f64, cloth: u32, plate: u32) {
-    let shoulder = f.shoulder(side)
+    let _ = cloth
     let hand = f.hand(side)
     let elbow = f.elbow(side)
     let width = f.build
     let axis = f.chest.x
     p.material = 8u32
-    p.fold(p.s.sleeve,elbow,shoulder,hand,v(0.285*width,HUMERUS*1.113,0.303*width),cloth,width==1.0)
     p.draw(p.s.sphere,elbow,v(0.208,0.193,0.193).scale(width),IRON)
     let edge = elbow.sub(hand).normalized()
     let wrist = hand.add(edge.scale(0.085))
@@ -146,8 +145,6 @@ fn Painter.leg(mut p: Painter, b: Blade, f: Form, i: u64, hero: bool, plate: u32
     let knee = f.knee(side,sole)
     let boot = game2d.render3d.Pose.at(foot,sole.yaw,sole.pitch,0.0)
     let lower = limb_frame(foot,knee,boot.x)
-    p.material = 8u32
-    p.fold(p.s.trouser,knee,hip,foot,v(0.351*f.build,THIGH*1.169,0.389*f.build),plate,false)
     p.root = lower
     p.material = 3u32
     p.draw(p.s.greave,uniform(0.0),v(0.185,SHIN,0.207),IRON)

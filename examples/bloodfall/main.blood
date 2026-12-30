@@ -206,9 +206,10 @@ priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel
         }
     }
     let data = world.clone()
+    let bank = b.clone()
     let p = Painter { s: s.clone(), review: display.review.frame>0 }
-    if portrait!="foe" { p.swordsman(g.hero,true,g) }
-    if !display.roster && portrait!="hero" { p.swordsman(g.foe,false,g) }
+    if portrait!="foe" { p.swordsman(mut bank,g.hero,true,g) }
+    if !display.roster && portrait!="hero" { p.swordsman(mut bank,g.foe,false,g) }
     p.weather(time,center)
     if p.review && (!g.bursts.is_empty() || !g.spills.is_empty()) {
         p.eye = camera.eye
@@ -241,7 +242,7 @@ priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel
         subject.y = subject.y+1.05
     }
     let focus: Vec<f32> = [subject.x.to_f32(),subject.y.to_f32(),subject.z.to_f32(),radius.to_f32()]
-    game2d.metal.Metal.lacquer3d(b.vertices,data,uniforms,focus) == 0
+    game2d.metal.Metal.lacquer3d(bank.vertices,data,uniforms,focus) == 0
 }
 
 fn run(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, Studio } {

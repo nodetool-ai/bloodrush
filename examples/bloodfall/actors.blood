@@ -1,6 +1,6 @@
 namespace game2d.bloodfall
 
-fn Painter.swordsman(mut p: Painter, b: Blade, hero: bool, g: Duel) {
+fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blade, hero: bool, g: Duel) needs { game2d.metal.Metal } {
     let time = g.tick.to_f64()/60.0
     let f = b.form(time,g.end)
     let build = f.build
@@ -16,14 +16,11 @@ fn Painter.swordsman(mut p: Painter, b: Blade, hero: bool, g: Duel) {
     let accent = look.sash
     let draped = look.draped
     p.root = game2d.render3d.Pose {}
-    p.material = 8u32
+    p.skin_lower(mut bank,b,f,plate)
     for i in 0u64..2u64 { p.leg(b,f,i,draped,plate) }
-    p.material = 8u32
-    p.root = f.pelvis.clone()
-    p.draw(p.s.skirt,v(0.0,0.0,0.0),v(0.635,0.485,0.558),plate)
+    p.skin_upper(mut bank,f,style,cloth)
     p.root = f.chest.clone()
-    if style==RONIN { p.layer = 7.0 }
-    p.draw(p.s.robe,v(0.0,0.363,0.0),v(0.704*build,0.787,0.494*build),cloth)
+    p.material = 8u32
     p.layer = 1.0
     for side in [-1.0f64,1.0f64] {
         if draped {
@@ -71,27 +68,17 @@ fn Painter.swordsman(mut p: Painter, b: Blade, hero: bool, g: Duel) {
                 }
                 p.material = 3u32
             }
-            p.root = f.pelvis.clone()
-            if j<4 {
-                let at = v((0.219+0.022*j.to_f64())*cos(a),0.064-y,(0.177+0.02*j.to_f64())*sin(a))
-                p.turn(p.s.lame,at,v(0.046,0.08,0.096+0.007*j.to_f64()),plate,-a,0.0,0.0)
-                p.turn(p.s.lame,at.sub(v(0.0,0.043,0.0)),v(0.051,0.014,0.099+0.007*j.to_f64()),if j==3 { BRASS } else { accent },-a,0.0,0.0)
-            }
         }
     }
+    p.hip_armor(b,f,plate,trim,accent)
     for i in 0..22 {
         let a = TAU*i.to_f64()/22.0
         p.turn(p.s.gem,v(0.249*cos(a),0.169,0.201*sin(a)),v(0.037,0.073,0.053),if i%2==0 { BRASS } else { CORD },-a,0.0,0.0)
     }
     // Stabilize the gaze relative to the opponent while the trunk rotates.
-    // Neck and trapezius bridge the jaw and the moving shoulder girdle.
+    // The continuous skinned shoulder yoke and trapezius already bridge torso
+    // to arms; draw the flesh neck and head above it.
     p.root = f.chest.clone()
-    p.material = 8u32
-    for side in [-1.0f64,1.0f64] {
-        let joint = v(shoulder_width*side,SHOULDER_Y,0.0)
-        p.link(p.s.cuff,v(0.0,0.653,-0.022),joint,0.172,0.279,cloth)
-        p.draw(p.s.sphere,joint,v(0.323,0.29,0.364),cloth)
-    }
     p.material = 0u32
     p.link(p.s.greave,v(0.0,0.569,0.0),v(0.0,0.807,-0.043),0.263,0.259,complexion(style))
     p.root = f.chest.child(f.look)
@@ -169,6 +156,24 @@ fn Painter.swordsman(mut p: Painter, b: Blade, hero: bool, g: Duel) {
         }
     }
     p.root = game2d.render3d.Pose {}
+}
+
+fn Painter.hip_armor(mut p: Painter, b: Blade, f: Form, plate: u32, trim: u32, accent: u32) {
+    // Clean drop-in replacement point for @cloth's articulated hip tassets:
+    // replace body with `p.kusazuri(b,f,plate,trim,accent)` once tassets.blood merges.
+    let _ = b
+    let _ = trim
+    p.root = f.pelvis.clone()
+    p.material = 3u32
+    for j in 0..4 {
+        let y = j.to_f64()*0.066
+        for i in 0..10 {
+            let a = TAU*i.to_f64()/10.0
+            let at = v((0.219+0.022*j.to_f64())*cos(a),0.064-y,(0.177+0.02*j.to_f64())*sin(a))
+            p.turn(p.s.lame,at,v(0.046,0.08,0.096+0.007*j.to_f64()),plate,-a,0.0,0.0)
+            p.turn(p.s.lame,at.sub(v(0.0,0.043,0.0)),v(0.051,0.014,0.099+0.007*j.to_f64()),if j==3 { BRASS } else { accent },-a,0.0,0.0)
+        }
+    }
 }
 
 fn Painter.fabric(mut p: Painter, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
