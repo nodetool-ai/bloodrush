@@ -52,11 +52,14 @@ fn Duel.turn_wheel(mut g: Duel) {
     // inversion (f0614-f0624) without altering simulation foe.pos or digests.
     if !g.foe.motion.legacy {
         // Keep belt comfortably inside hero's left-arm reach for t<=16, then
-        // open clear horizontal separation immediately after release (t>16).
+        // open clear horizontal separation immediately after release (t>16)
+        // with a smooth mid-inversion boost through f0619-f0622 that settles
+        // seamlessly into the praised f0624-f0628 release silhouette.
         let lift_gap = ease((t-9.0)/4.0)*ease((17.0-t)/3.0)
-        let pass_gap = ease((t-16.0)/3.0)*ease((33.5-t)/6.5)
-        let extra_along = -0.46*pass_gap
-        let extra_side = -0.05*lift_gap-0.24*pass_gap
+        let pass_gap = ease((t-16.0)/2.4)*ease((33.5-t)/6.5)
+        let mid_cast = ease((t-16.0)/2.2)*ease((24.5-t)/4.5)
+        let extra_along = -0.46*pass_gap-0.24*mid_cast
+        let extra_side = -0.05*lift_gap-0.24*pass_gap-0.08*mid_cast
         g.foe.motion.wheel_shift = along.scale(extra_along).add(side.scale(extra_side))
     } else {
         g.foe.motion.wheel_shift = uniform(0.0)
@@ -157,11 +160,15 @@ fn Blade.tumble_key(b: Blade) -> Key {
     let exit = if b.motion.legacy { ease((t-25.0)/10.0) } else { ease((t-26.0)/10.0) }
     k = k.blend(land,exit)
     if !b.motion.legacy {
-        // Keep the blade pointed outward through late inversion (f0620-f0629)
+        // Keep the blade pointed outward through late inversion (f0619-f0629)
         // before smoothly rolling into the mat-side landing angle after t==30.
         let keep_out = ease((t-14.0)/5.0)*ease((34.0-t)/5.0)
+        let mid_up = ease((t-15.5)/2.5)*ease((23.0-t)/3.5)
         k.hands = mix3(k.hands,v(0.38,-0.19,-0.35),0.65*keep_out)
         k.steel = mix3(k.steel,v(-0.58,-0.26,0.64),0.82*keep_out)
+        // Lift the blade cleanly skyward at f0619-f0621 so it never crosses
+        // Ronin's chest horizontally during mid-inversion.
+        k.steel.y = k.steel.y-0.88*mid_up
     }
     // Keep the pelvic shift vertical while the facing frame inverts.
     if b.motion.legacy {
@@ -174,9 +181,10 @@ fn Blade.tumble_key(b: Blade) -> Key {
     k
 }
 
-// The first five ticks load the legs. Let the pelvis keep rising after
-// the caster straightens, then accelerate into the mat through contact.
-priv fn wheel_rise(t: f64) -> f64 { ease((t-5.0)/13.0) }
+// The first four ticks load the legs. Let the pelvis rise cleanly clear
+// of the thrower's brim during early lift (f0614-f0616), peak at t==18,
+// then accelerate into the mat through contact.
+priv fn wheel_rise(t: f64) -> f64 { ease((t-4.0)/14.0) }
 
 priv fn wheel_descent(t: f64) -> f64 {
     let u = std.f64.clamp((t-18.0)/(TOSS.to_f64()-18.0),0.0,1.0)
@@ -200,9 +208,10 @@ fn Blade.tumble_frame(b: Blade) -> game2d.render3d.Pose {
     let tilt = if b.motion.legacy {
         (TAU-1.418)*ease((t-8.0)/25.0)+1.418*ease((t-25.0)/10.0)
     } else {
-        // Carry rotational velocity all the way to t==36 so breakfall()
-        // inherits the spin instead of stopping flat on frame 636.
-        (TAU-1.38)*ease((t-6.0)/22.0)+1.38*ease((t-25.0)/11.0)
+        // Delay early inversion slightly so the victim's helmet stays clear
+        // above the thrower's hat through f0614-f0616, then carry full spin
+        // smoothly to t==36 so breakfall() inherits the rotational momentum.
+        (TAU-1.38)*ease((t-7.8)/20.2)+1.38*ease((t-25.0)/11.0)
     }
     let pivot = b.facing().pos.add(v(0.0,0.943,0.0))
     let frame = game2d.render3d.Pose.at(pivot,b.motion.heading,-tilt,0.0)
@@ -248,7 +257,9 @@ fn Blade.wheel_feet(mut b: Blade, tick: u64) {
         } else {
             let front = i.to_f64()
             let fold = ease((t-9.0)/10.0)
-            let local = v(side*0.288,0.216+0.391*fold+0.123*front,0.21-0.557*front-0.24*fold)
+            let mid_tuck = if b.motion.legacy { 0.0 } else { ease((t-14.0)/3.5)*ease((24.0-t)/3.5) }
+            let local = v(side*0.288,0.216+0.391*fold+0.123*front+0.09*mid_tuck,
+                0.21-0.557*front-0.24*fold+0.26*front*mid_tuck)
             let tucked = frame.point(local)
             let thrown = if b.motion.legacy {
                 b.facing().point(v(side*0.25,0.83+0.111*(1.0-front),-0.63+0.18*side))
