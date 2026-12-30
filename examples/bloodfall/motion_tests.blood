@@ -558,11 +558,218 @@ test "kusazuri panels kick open immediately and settle over 5 to 9 frames with r
         assert g.hero.gear.tassets.len()==TASSET_PANELS
         for i in 0u64..TASSET_PANELS {
             let panel = g.hero.gear.tassets[i]
-            assert panel.awake && panel.angle>=0.06 && panel.angle<=1.35
+            assert panel.awake && panel.angle>=0.06 && panel.angle<=1.80
             if std.f64.abs(panel.vel)>0.02 && std.f64.abs(panel.lag3-panel.angle)>0.02 {
                 saw_motion = true
             }
         }
     }
     assert saw_motion
+}
+
+test "cloth maintains temporal vertex and axis continuity during quiet stance f1048 to f1051" {
+    let g = Duel.new()
+    let prev_rows: Vec<Vec<RibbonRow>> = []
+    let prev_axes: Vec<Vec<game2d.math3d.Vec3>> = []
+    let checked: u64 = 0
+    for step_idx in 1u64..1053u64 {
+        g.step(g.pilot())
+        if step_idx<1047u64 { continue }
+        let time = g.tick.to_f64()/60.0
+        let f = g.hero.form(time,g.end)
+        let body = cloth_body(g.hero,f)
+        let build = body.build
+        let cur_rows: Vec<Vec<RibbonRow>> = []
+        let cur_axes: Vec<Vec<game2d.math3d.Vec3>> = []
+        for i in 0u64..4u64 {
+            let scarf = i>=2
+            let axes = g.hero.strips[i].axes
+            assert axes.len()==LINKS+1
+            // Spatial twist continuity prevents bowtie pinches between adjacent ribbon rows.
+            for j in 1u64..(LINKS+1) {
+                assert axes[j].dot(axes[j-1])>(if scarf { 0.65 } else { 0.85 })
+            }
+            let rows = cloth_ribbon(g.hero,f,body,i,time)
+            assert rows.len()==LINKS+1
+            if step_idx>=1048u64 && step_idx<=1051u64 {
+                let axis_dot_sum = 0.0
+                let disp_sum = 0.0
+                for j in 0u64..(LINKS+1) {
+                    // Persisted ribbon edge axes rotate smoothly frame-to-frame without flipping.
+                    let adot = axes[j].dot(prev_axes[i][j])
+                    if !scarf { assert adot>0.50 }
+                    axis_dot_sum = axis_dot_sum+adot
+                    if j>0 {
+                        let max_c = if scarf { 0.520 } else { 0.220 }
+                        let max_e = if scarf { 0.550 } else { 0.260 }
+                        let dl = rows[j].left.sub(prev_rows[i][j].left).len_sq()
+                        let dc = rows[j].center.sub(prev_rows[i][j].center).len_sq()
+                        let dr = rows[j].right.sub(prev_rows[i][j].right).len_sq()
+                        assert dc<max_c*max_c && dl<max_e*max_e && dr<max_e*max_e
+                        disp_sum = disp_sum+std.f64.sqrt(dc)
+                        for pt in [rows[j].left, rows[j].center, rows[j].right] {
+                            assert capsule_gap(pt,body.hip_l,body.knee_l,0.200*build,0.156*build)>= -0.008
+                            assert capsule_gap(pt,body.hip_r,body.knee_r,0.200*build,0.156*build)>= -0.008
+                            assert capsule_gap(pt,body.saya_a,body.saya_m,0.068,0.060)>= -0.008
+                            assert capsule_gap(pt,body.saya_m,body.saya_b,0.060,0.052)>= -0.008
+                        }
+                    }
+                }
+                if !scarf {
+                    assert axis_dot_sum/(LINKS+1).to_f64()>0.90
+                    assert disp_sum/LINKS.to_f64()<0.145
+                } else {
+                    assert disp_sum/LINKS.to_f64()<0.300
+                }
+            }
+            cur_rows.push(move rows)
+            cur_axes.push(axes.clone())
+        }
+        if step_idx>=1048u64 && step_idx<=1051u64 { checked = checked+1 }
+        prev_rows = move cur_rows
+        prev_axes = move cur_axes
+    }
+    assert checked==4
+    // Also verify tight frame-to-frame vertex and axis continuity during a calm idle stance.
+    let q = Duel.new()
+    q.wait = 200
+    let q_prev_rows: Vec<Vec<RibbonRow>> = []
+    let q_prev_axes: Vec<Vec<game2d.math3d.Vec3>> = []
+    for step_idx in 1u64..45u64 {
+        q.step(Command {})
+        if step_idx<34u64 { continue }
+        let time = q.tick.to_f64()/60.0
+        let f = q.hero.form(time,q.end)
+        let body = cloth_body(q.hero,f)
+        let q_rows: Vec<Vec<RibbonRow>> = []
+        let q_axes: Vec<Vec<game2d.math3d.Vec3>> = []
+        for i in 0u64..4u64 {
+            let axes = q.hero.strips[i].axes
+            let rows = cloth_ribbon(q.hero,f,body,i,time)
+            if step_idx>=36u64 {
+                for j in 0u64..(LINKS+1) {
+                    assert axes[j].dot(q_prev_axes[i][j])>0.98
+                    if j>0 {
+                        assert rows[j].center.sub(q_prev_rows[i][j].center).len_sq()<0.035*0.035
+                        assert rows[j].left.sub(q_prev_rows[i][j].left).len_sq()<0.045*0.045
+                        assert rows[j].right.sub(q_prev_rows[i][j].right).len_sq()<0.045*0.045
+                    }
+                }
+            }
+            q_rows.push(move rows)
+            q_axes.push(axes.clone())
+        }
+        q_prev_rows = move q_rows
+        q_prev_axes = move q_axes
+    }
+}
+
+test "sky break streams cloth backward and heel strike avoids twin coat hooks and high-knee tasset clipping" {
+    let g = Duel.new()
+    let saw_sky_break = false
+    let saw_coat_asym = false
+    let tasset_checks: u64 = 0
+    for step_idx in 1u64..1271u64 {
+        g.step(g.pilot())
+        if step_idx==98u64 {
+            let time = g.tick.to_f64()/60.0
+            let f = g.hero.form(time,g.end)
+            let body = cloth_body(g.hero,f)
+            let build = body.build
+            let back_h = v(f.pelvis.z.x,0.0,f.pelvis.z.z).normalized()
+            // Scarf long tail streams horizontally backward behind Ronin during Sky Break.
+            let scarf_pin = f.pin(2)
+            let scarf_tip = g.hero.strips[2].knots[LINKS].point
+            assert scarf_tip.sub(scarf_pin).dot(back_h)>0.72
+            assert scarf_tip.y>scarf_pin.y-0.55
+            // Both coat tails stream cleanly backward rather than hanging straight down,
+            // while maintaining 100% of 3-column body/scabbard/tasset clearances.
+            for i in 0u64..2u64 {
+                let coat_pin = f.pin(i)
+                let coat_tip = g.hero.strips[i].knots[LINKS].point
+                assert coat_tip.sub(coat_pin).dot(back_h)>0.42
+                let rows = cloth_ribbon(g.hero,f,body,i,time)
+                for j in 1u64..(LINKS+1) {
+                    for pt in [rows[j].left, rows[j].center, rows[j].right] {
+                        assert capsule_gap(pt,body.hip_l,body.knee_l,0.200*build,0.156*build)>= -0.008
+                        assert capsule_gap(pt,body.hip_r,body.knee_r,0.200*build,0.156*build)>= -0.008
+                        assert capsule_gap(pt,body.saya_a,body.saya_m,0.068,0.060)>= -0.008
+                        assert capsule_gap(pt,body.saya_m,body.saya_b,0.060,0.052)>= -0.008
+                        for ti in 0u64..TASSET_PANELS {
+                            let cap = body.tassets.at(ti)
+                            assert capsule_gap(pt,cap.top,cap.bottom,cap.ra,cap.rb)>= -0.008
+                        }
+                    }
+                }
+            }
+            saw_sky_break = true
+        }
+        if step_idx>=1260u64 && step_idx<=1262u64 {
+            // Coat tails break left/right symmetry and avoid curling into tight distal J-hooks.
+            let time = g.tick.to_f64()/60.0
+            let f = g.hero.form(time,g.end)
+            let k0 = g.hero.strips[0].knots
+            let k1 = g.hero.strips[1].knots
+            for j in 10u64..(LINKS+1) {
+                let d0a = k0[j-1].point.sub(k0[j-2].point).normalized()
+                let d0b = k0[j].point.sub(k0[j-1].point).normalized()
+                let d1a = k1[j-1].point.sub(k1[j-2].point).normalized()
+                let d1b = k1[j].point.sub(k1[j-1].point).normalized()
+                assert d0a.dot(d0b)>0.60 && d1a.dot(d1b)>0.60
+            }
+            // Distal half of each coat tail sweeps forward/down smoothly rather than hooking back on itself.
+            let mid0 = k0[10].point.sub(k0[4].point).normalized()
+            let end0 = k0[LINKS].point.sub(k0[10].point).normalized()
+            let mid1 = k1[10].point.sub(k1[4].point).normalized()
+            let end1 = k1[LINKS].point.sub(k1[10].point).normalized()
+            assert mid0.dot(end0)>0.20 && mid1.dot(end1)>0.20
+            let tip0 = k0[LINKS].point.sub(f.pelvis.pos)
+            let tip1 = k1[LINKS].point.sub(f.pelvis.pos)
+            let asym_y = std.f64.abs(tip0.dot(f.pelvis.y)-tip1.dot(f.pelvis.y))
+            let asym_z = std.f64.abs(tip0.dot(f.pelvis.z)-tip1.dot(f.pelvis.z))
+            if asym_y>0.03 || asym_z>0.04 { saw_coat_asym = true }
+        }
+        if step_idx>=1267u64 && step_idx<=1270u64 {
+            // High-knee kusazuri panels lift cleanly above the raised hakama thigh
+            // so individual plate edges never poke through the raised thigh.
+            let time = g.tick.to_f64()/60.0
+            let f = g.hero.form(time,g.end)
+            let body = cloth_body(g.hero,f)
+            let build = body.build
+            let scale_w = 0.55+0.45*build
+            let rx = 0.224*scale_w
+            let rz = 0.180*scale_w
+            let max_panel_angle = 0.0
+            let max_lag3 = 0.0
+            let thigh_mid = mix3(body.hip_r,body.knee_r,0.55)
+            for ti in 0u64..TASSET_PANELS {
+                let panel = g.hero.gear.tassets[ti]
+                assert panel.awake && panel.angle>=0.06 && panel.angle<=1.80
+                max_panel_angle = std.f64.max(max_panel_angle,panel.angle)
+                max_lag3 = std.f64.max(max_lag3,panel.lag3)
+                let a = TAU*(ti.to_f64()+0.5)/TASSET_PANELS.to_f64()
+                let ca = cos(a)
+                let sa = sin(a)
+                let cur = panel_hinge(rx,rz,ca,sa,panel.angle)
+                for row in 0u64..4u64 {
+                    let row_flare = if row==0 { panel.angle } else if row==1 { panel.lag1 } else if row==2 { panel.lag2 } else { panel.lag3 }
+                    let ang = lame_row_angle(row_flare,row)
+                    let sway = lame_row_sway(panel.sway,row_flare,row)
+                    let pose = game2d.render3d.Pose.at(cur,-a,sway,ang)
+                    let drop = if row==0 { 0.042 } else { 0.063 }
+                    let at = cur.add(pose.direction(v(0.010,-drop,0.0)))
+                    let lame_world = f.pelvis.child(game2d.render3d.Pose.at(at,-a,sway,ang))
+                    // Front/side panels over the raised right thigh must lift cleanly above the
+                    // thigh centerline instead of plunging downward through the raised hakama thigh.
+                    if (ti==6u64 || ti==7u64) && row>=2 {
+                        assert lame_world.pos.y>thigh_mid.y-0.02
+                    }
+                    cur = at
+                }
+            }
+            assert max_panel_angle>1.48 && max_lag3>1.42
+            tasset_checks = tasset_checks+1
+        }
+    }
+    assert saw_sky_break && saw_coat_asym && tasset_checks==4
 }

@@ -8,11 +8,22 @@ const LINKS: u64 = 16
 struct Knot {
     point: game2d.math3d.Vec3
     previous: game2d.math3d.Vec3
+    start: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    start_vel: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    hit: bool = false
 }
 
 struct Strip {
     knots: Vec<Knot> = []
+    axes: Vec<game2d.math3d.Vec3> = []
     last_back: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    flow_vel: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+@derive(Copy)
+struct SurfaceHint {
+    normal: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    weight: f64 = 0.0
 }
 
 @derive(Copy)
@@ -50,7 +61,7 @@ struct ClothBody {
 }
 
 fn Strip.length(index: u64) -> f64 {
-    if index<2 { 0.969 } else if index==2 { 1.493 } else { 1.154 }
+    if index==0 { 0.986 } else if index==1 { 0.946 } else if index==2 { 1.493 } else { 1.154 }
 }
 
 fn Form.pin(f: Form, index: u64) -> game2d.math3d.Vec3 {
@@ -63,14 +74,20 @@ fn Form.pin(f: Form, index: u64) -> game2d.math3d.Vec3 {
 // The trailing 75% is freed from rest pull so cuts, dashes and jumps whip it.
 fn Form.rest(f: Form, index: u64, u: f64, time: f64) -> game2d.math3d.Vec3 {
     let side = if index%2==0 { -1.0 } else { 1.0 }
-    let a = 1.31*index.to_f64()+time*4.7
+    let phase_asym = if index==0 { 0.0 } else if index==1 { 2.37 } else { 1.31*index.to_f64() }
+    let a = phase_asym+time*(if index<2 { 1.85 } else { 2.65 })
     let arch = sin(u*3.14159)
     if index<2 {
-        let q = v(side*(0.178*u+0.072*arch),-0.835*u+0.032*u*sin(a-5.8*u),0.565*u+0.058*arch)
+        // Subtle left/right drape asymmetry: left tail (scabbard side) sweeps slightly
+        // further back/outward while right tail hangs heavier and steeper with tailored wool weight.
+        let splay = if index==0 { 0.194*u+0.068*arch } else { 0.162*u+0.054*arch }
+        let drop = if index==0 { -0.825*u } else { -0.862*u }
+        let trail = if index==0 { 0.588*u+0.056*arch } else { 0.512*u+0.044*arch }
+        let q = v(side*splay,drop+0.014*u*sin(a-4.4*u),trail)
         return f.pin(index).add(f.pelvis.direction(q))
     }
-    let q = v(0.115*sin(a-4.6*u)+side*(0.105*u+0.055*arch),
-        0.132*sin(a-6.4*u)-0.235-0.135*u+0.085*side,0.945-0.11*u)
+    let q = v(0.085*sin(a-4.0*u)+side*(0.105*u+0.055*arch),
+        0.092*sin(a-5.2*u)-0.225-0.130*u+0.085*side,0.955-0.10*u)
     f.pin(index).add(f.hips.direction(q.normalized()).scale(u*Strip.length(index)))
 }
 
@@ -240,19 +257,33 @@ priv fn collide_body(point: game2d.math3d.Vec3, body: ClothBody, scarf: bool,
             p = outside_capsule_dir(p,cap.top,cap.bottom,cap.ra+m,cap.rb+m,cap.out)
         }
     }
+    // Curved lacquered scabbard (saya) modeled as two capsules.
+    p = outside_capsule_dir(p,body.saya_a,body.saya_m,0.072+m,0.064+m,back)
+    p = outside_capsule_dir(p,body.saya_m,body.saya_b,0.064+m,0.056+m,back)
     // Dressed hakama thighs and armored greaves/shins.
     p = outside_capsule_dir(p,body.hip_l,body.knee_l,0.204*build+m,0.160*build+m,back)
     p = outside_capsule_dir(p,body.hip_r,body.knee_r,0.204*build+m,0.160*build+m,back)
     p = outside_capsule_dir(p,body.knee_l,body.ankle_l,0.144*build+m,0.112+m,back)
     p = outside_capsule_dir(p,body.knee_r,body.ankle_r,0.144*build+m,0.112+m,back)
-    // Curved lacquered scabbard (saya) modeled as two capsules.
-    p = outside_capsule_dir(p,body.saya_a,body.saya_m,0.072+m,0.064+m,back)
-    p = outside_capsule_dir(p,body.saya_m,body.saya_b,0.064+m,0.056+m,back)
     // Keep only the root exit behind the seam so the trailing 75% can drape and whip freely.
     if j>0 && j<4 {
         let boundary = p.sub(anchor).dot(back)
         if boundary<0.016 { p = p.add(back.scale(0.016-boundary)) }
     }
+    p
+}
+
+// One fast crease projection for visible ribbon edges so scabbard and thighs
+// are cleared simultaneously without adding cost or kinks to the centerline solver.
+priv fn collide_ribbon_col(point: game2d.math3d.Vec3, body: ClothBody, scarf: bool,
+    anchor: game2d.math3d.Vec3, back: game2d.math3d.Vec3, j: u64, margin: f64) -> game2d.math3d.Vec3 {
+    let p = collide_body(point,body,scarf,anchor,back,j,margin)
+    let m = if j==0 { 0.0 } else if j==1 { margin*0.5 } else { margin }
+    let build = body.build
+    p = outside_capsule_dir(p,body.saya_a,body.saya_m,0.072+m,0.064+m,back)
+    p = outside_capsule_dir(p,body.saya_m,body.saya_b,0.064+m,0.056+m,back)
+    p = outside_capsule_dir(p,body.hip_l,body.knee_l,0.204*build+m,0.160*build+m,back)
+    p = outside_capsule_dir(p,body.hip_r,body.knee_r,0.204*build+m,0.160*build+m,back)
     p
 }
 
@@ -279,43 +310,139 @@ priv fn clear_saya_side(point: game2d.math3d.Vec3, center: game2d.math3d.Vec3,
     point
 }
 
-// Return an outward surface normal if `point` is close to a thigh, shin, tasset,
-// or scabbard so the cloth ribbon aligns tangentially instead of wrapping into a tube.
-priv fn nearest_limb_normal(point: game2d.math3d.Vec3, body: ClothBody) -> game2d.math3d.Vec3 {
-    let best_gap = 0.11
-    let best_n = uniform(0.0)
-    let legs_a = [body.hip_l, body.hip_r, body.knee_l, body.knee_r, body.saya_a, body.saya_m]
-    let legs_b = [body.knee_l, body.knee_r, body.ankle_l, body.ankle_r, body.saya_m, body.saya_b]
-    let legs_ra = [0.204*body.build, 0.204*body.build, 0.144*body.build, 0.144*body.build, 0.072, 0.064]
-    let legs_rb = [0.160*body.build, 0.160*body.build, 0.112, 0.112, 0.064, 0.056]
-    for k in 0u64..legs_a.len() {
-        let t = capsule_closest(point,legs_a[k],legs_b[k])
-        let c = mix3(legs_a[k],legs_b[k],t)
-        let r = legs_ra[k]+(legs_rb[k]-legs_ra[k])*t
-        let d = point.sub(c)
-        let dist = std.f64.sqrt(d.len_sq())
-        let gap = dist-r
-        if gap<best_gap && dist>1e-6 {
-            best_gap = gap
-            best_n = d.scale(1.0/dist)
-        }
+priv fn accum_capsule_hint(point: game2d.math3d.Vec3, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    ra: f64, rb: f64, mut sum_n: game2d.math3d.Vec3, mut max_w: f64) {
+    let t = capsule_closest(point,a,b)
+    let c = mix3(a,b,t)
+    let r = ra+(rb-ra)*t
+    let d = point.sub(c)
+    let dist2 = d.len_sq()
+    let cut = r+0.125
+    if dist2<cut*cut && dist2>1e-12 {
+        let dist = std.f64.sqrt(dist2)
+        let w = ease((cut-dist)/0.105)
+        sum_n = sum_n.add(d.scale(w*w/dist))
+        if w>max_w { max_w = w }
     }
-    if point.sub(body.pelvis_pos).len_sq()<0.64*0.64 {
+}
+
+// Return a smoothly weighted outward surface normal near thighs, shins, tassets,
+// or scabbard (zero heap allocations) so ribbon axes glide tangentially with zero pops.
+priv fn smooth_limb_normal(point: game2d.math3d.Vec3, body: ClothBody) -> SurfaceHint {
+    let rel2 = point.sub(body.pelvis_pos).len_sq()
+    if rel2>1.35*1.35 { return SurfaceHint {} }
+    let sum_n = uniform(0.0)
+    let max_w = 0.0
+    let build = body.build
+    accum_capsule_hint(point,body.hip_l,body.knee_l,0.204*build,0.160*build,mut sum_n,mut max_w)
+    accum_capsule_hint(point,body.hip_r,body.knee_r,0.204*build,0.160*build,mut sum_n,mut max_w)
+    accum_capsule_hint(point,body.knee_l,body.ankle_l,0.144*build,0.112,mut sum_n,mut max_w)
+    accum_capsule_hint(point,body.knee_r,body.ankle_r,0.144*build,0.112,mut sum_n,mut max_w)
+    accum_capsule_hint(point,body.saya_a,body.saya_m,0.072,0.064,mut sum_n,mut max_w)
+    accum_capsule_hint(point,body.saya_m,body.saya_b,0.064,0.056,mut sum_n,mut max_w)
+    if rel2<0.64*0.64 {
         for ti in 0u64..TASSET_PANELS {
             let cap = body.tassets.at(ti)
-            let t = capsule_closest(point,cap.top,cap.bottom)
-            let c = mix3(cap.top,cap.bottom,t)
-            let r = cap.ra+(cap.rb-cap.ra)*t
-            let d = point.sub(c)
-            let dist = std.f64.sqrt(d.len_sq())
-            let gap = dist-r
-            if gap<best_gap && dist>1e-6 {
-                best_gap = gap
-                best_n = d.scale(1.0/dist)
+            accum_capsule_hint(point,cap.top,cap.bottom,cap.ra,cap.rb,mut sum_n,mut max_w)
+        }
+    }
+    if sum_n.len_sq()>1e-8 && max_w>1e-4 {
+        return SurfaceHint { normal: sum_n.normalized(), weight: max_w }
+    }
+    SurfaceHint {}
+}
+
+// Single-pass in-place update of persisted ribbon edge axes (zero heap allocations).
+// Enforces both per-frame angular rate limits (temporal continuity) and per-link
+// spatial parallel-transport limits (zero bowtie twists).
+priv fn Strip.update_axes(mut strip: Strip, index: u64, f: Form, body: ClothBody,
+    time: f64, reset: bool) {
+    let scarf = index>=2
+    let side = if index%2==0 { -1.0 } else { 1.0 }
+    let back = if scarf { f.chest.z } else { f.pelvis.z }
+    let phase_asym = if index==0 { 0.0 } else if index==1 { 2.37 } else { 1.31*index.to_f64() }
+    let init_z = if index==0 { -0.52*side } else { -0.40*side }
+    let tgt_axis = if scarf { f.chest.y } else { f.pelvis.direction(v(0.87,0.0,init_z)).normalized() }
+    let blend = if scarf { 0.22 } else { 0.16 }
+    let max_rot_cos = if scarf { 0.990 } else { 0.995 }
+    let spatial_cos = if scarf { 0.88 } else { 0.94 }
+    let fresh = reset || strip.axes.len()!=LINKS+1
+    if fresh {
+        strip.axes.clear()
+        for _ in 0u64..(LINKS+1) { strip.axes.push(tgt_axis) }
+    }
+    let last_hint = SurfaceHint {}
+    for j in 0u64..(LINKS+1) {
+        let u = j.to_f64()/LINKS.to_f64()
+        let at = strip.knots[j].point
+        let seg = strip.knots[std.num.min(j+1,LINKS)].point.sub(strip.knots[dec(j)].point)
+        let tangent = if seg.len_sq()>1e-12 { seg.normalized() } else { back }
+        let tgt_ortho = tgt_axis.sub(tangent.scale(tgt_axis.dot(tangent)))
+        let tgt_base = if tgt_ortho.len_sq()>1e-8 { tgt_ortho.normalized() } else { f.pelvis.x }
+        let twist = if scarf { 0.16*sin(4.8*u-time*2.35+phase_asym) }
+            else { (if index==0 { 0.028 } else { 0.022 })*sin(2.9*u-time*1.65+phase_asym) }
+        let z_bias = if index==0 { -0.30*side+twist } else { -0.19*side+twist }
+        let bias = if scarf { v(twist,1.0,0.12*cos(4.2*u-time*2.05+phase_asym)) }
+            else { f.pelvis.x.add(f.pelvis.z.scale(z_bias)) }
+        let bias_ortho = bias.sub(tangent.scale(bias.dot(tangent)))
+        if bias_ortho.len_sq()>1e-8 {
+            let bn = bias_ortho.normalized()
+            if bn.dot(tgt_base)<0.0 { bn = bn.scale(-1.0) }
+            tgt_axis = mix3(tgt_base,bn,if scarf { 0.14 } else { 0.18 })
+        } else {
+            tgt_axis = tgt_base
+        }
+        tgt_axis = tgt_axis.sub(tangent.scale(tgt_axis.dot(tangent)))
+        if tgt_axis.len_sq()>1e-10 { tgt_axis = tgt_axis.normalized() } else { tgt_axis = tgt_base }
+        if !scarf && j>0 {
+            if j==2 || j==6 || j==10 || j==14 { last_hint = smooth_limb_normal(at,body) }
+            if last_hint.weight>1e-4 {
+                let proj = tgt_axis.sub(last_hint.normal.scale(tgt_axis.dot(last_hint.normal)))
+                if proj.len_sq()>1e-6 {
+                    let flat = proj.sub(tangent.scale(proj.dot(tangent)))
+                    if flat.len_sq()>1e-6 {
+                        let flat_n = flat.normalized()
+                        if flat_n.dot(tgt_base)<0.0 { flat_n = flat_n.scale(-1.0) }
+                        let align_w = last_hint.weight*(if scarf { 0.34 } else { 0.58 })
+                        tgt_axis = mix3(tgt_axis,flat_n,align_w).normalized()
+                    }
+                }
+            }
+            if tgt_axis.dot(tgt_base)<0.0 { tgt_axis = tgt_axis.scale(-1.0) }
+            tgt_axis = clamp_bend(tgt_axis,tgt_base,spatial_cos,f.pelvis.x)
+            let ortho = tgt_axis.sub(tangent.scale(tgt_axis.dot(tangent)))
+            tgt_axis = if ortho.len_sq()>1e-8 { ortho.normalized() } else { tgt_base }
+        }
+        if fresh {
+            strip.axes[j] = tgt_axis
+        } else {
+            let prev = strip.axes[j]
+            let prev_ortho = prev.sub(tangent.scale(prev.dot(tangent)))
+            let prev_time = if prev_ortho.len_sq()>1e-8 { prev_ortho.normalized() } else { tgt_axis }
+            let tgt = tgt_axis
+            if j==0 {
+                if tgt.dot(prev_time)<0.0 { tgt = tgt.scale(-1.0) }
+                let desired = mix3(prev_time,tgt,blend)
+                let desired_n = if desired.len_sq()>1e-8 { desired.normalized() } else { prev_time }
+                let limited = clamp_bend(desired_n,prev_time,max_rot_cos,f.pelvis.x)
+                let final_ortho = limited.sub(tangent.scale(limited.dot(tangent)))
+                strip.axes[0] = if final_ortho.len_sq()>1e-8 { final_ortho.normalized() } else { prev_time }
+            } else {
+                let parent = strip.axes[j-1]
+                let parent_ortho = parent.sub(tangent.scale(parent.dot(tangent)))
+                let chain_ax = if parent_ortho.len_sq()>1e-8 { parent_ortho.normalized() } else { prev_time }
+                if prev_time.dot(chain_ax)<0.0 { prev_time = prev_time.scale(-1.0) }
+                prev_time = clamp_bend(prev_time,chain_ax,spatial_cos,f.pelvis.x)
+                if tgt.dot(chain_ax)<0.0 { tgt = tgt.scale(-1.0) }
+                let desired = mix3(prev_time,tgt,blend)
+                let desired_n = if desired.len_sq()>1e-8 { desired.normalized() } else { prev_time }
+                let limited = clamp_bend(desired_n,prev_time,max_rot_cos,f.pelvis.x)
+                let untwisted = clamp_bend(limited,chain_ax,spatial_cos,f.pelvis.x)
+                let final_ortho = untwisted.sub(tangent.scale(untwisted.dot(tangent)))
+                strip.axes[j] = if final_ortho.len_sq()>1e-8 { final_ortho.normalized() } else { chain_ax }
             }
         }
     }
-    best_n
 }
 
 priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody, time: f64) {
@@ -334,15 +461,49 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
             strip.knots.push(Knot { point: at, previous: at })
         }
         strip.last_back = back
+        strip.flow_vel = uniform(0.0)
     }
     let prev_anchor = strip.knots[0].point
     let transport = anchor.sub(prev_anchor)
     let anchor_disp = std.f64.sqrt(transport.len_sq())
+    let teleport = awake && anchor_disp>=0.65
     let body_speed = std.f64.sqrt(body.vel.len_sq())
     let turn = if strip.last_back.len_sq()>0.5 { 1.0-strip.last_back.dot(back) } else { 0.0 }
-    // Run 2 simulation substeps during rapid/violent direction changes to prevent
-    // collider tunneling, leg wrapping, and violent impulse spikes.
-    let substeps: u64 = if awake && (anchor_disp>0.038 || body_speed>0.062 || turn>0.022) { 2u64 } else { 1u64 }
+
+    // Smooth horizontal movement velocity drives aerodynamic streaming during Sky Break,
+    // aerial pursuits, and dashes, while vertical crouch bobbing never whips the cloth.
+    let valid_transport = if awake && !teleport { transport } else { uniform(0.0) }
+    let inst_vel = if awake && !teleport { mix3(body.vel,valid_transport,0.58) } else { uniform(0.0) }
+    let iv_len2 = inst_vel.len_sq()
+    if iv_len2>0.36*0.36 { inst_vel = inst_vel.scale(0.36/std.f64.sqrt(iv_len2)) }
+    if !awake || teleport {
+        strip.flow_vel = uniform(0.0)
+    } else {
+        strip.flow_vel = mix3(strip.flow_vel,inst_vel,0.34)
+    }
+    let horiz_vel = v(strip.flow_vel.x,0.0,strip.flow_vel.z)
+    let horiz_speed = std.f64.sqrt(horiz_vel.len_sq())
+    let body_horiz = std.f64.sqrt(body.vel.x*body.vel.x+body.vel.z*body.vel.z)
+    let move_speed = std.f64.max(if teleport { 0.0 } else { anchor_disp },std.f64.max(body_speed,horiz_speed))
+    let quiet = 1.0-ease((std.f64.max(horiz_speed,body_horiz)-0.014)/0.045)
+    let stream_strength = ease((std.f64.max(horiz_speed,body_horiz)-0.028)/0.085)
+    let stream_vec = v(-strip.flow_vel.x,-strip.flow_vel.y*0.22,-strip.flow_vel.z)
+    let stream_dir = if stream_vec.len_sq()>1e-8 { stream_vec.normalized() } else { back }
+    let trail_raw = mix3(back,stream_dir,0.88)
+    let trail_back = trail_raw.dot(back)
+    if trail_back<0.20 { trail_raw = trail_raw.add(back.scale(0.20-trail_back)) }
+    let trail_dir = if trail_raw.len_sq()>1e-8 { trail_raw.normalized() } else { back }
+
+    // Save start-of-tick positions and velocities in-place on knots (zero heap allocations).
+    for j in 0u64..(LINKS+1) {
+        let p0 = strip.knots[j].point
+        strip.knots[j].start = p0
+        strip.knots[j].start_vel = if !awake || teleport { uniform(0.0) } else { p0.sub(strip.knots[j].previous) }
+        strip.knots[j].hit = false
+    }
+
+    // Run 2 simulation substeps only during rapid/violent motion (never toggling in quiet stances).
+    let substeps: u64 = if awake && !teleport && (anchor_disp>0.056 || body_speed>0.072 || turn>0.032) { 2u64 } else { 1u64 }
     let dt = 1.0/substeps.to_f64()
     let dt2 = dt*dt
     let col_margin = if scarf { 0.014 } else { 0.020 }
@@ -355,68 +516,94 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
         }
     }
 
+    let side = if index%2==0 { -1.0 } else { 1.0 }
+    let phase_asym = if index==0 { 0.0 } else if index==1 { 2.37 } else { 1.31*index.to_f64() }
+    let coat_left = index==0
+    let rest_along = if scarf { back.scale(0.88).sub(f.chest.y.scale(0.42)).normalized() }
+        else if coat_left { back.scale(0.50).sub(f.pelvis.y.scale(0.86)).normalized() }
+        else { back.scale(0.42).sub(f.pelvis.y.scale(0.90)).normalized() }
+    let flight_along = if scarf { trail_dir.add(v(0.0,0.05,0.0)).normalized() }
+        else { trail_dir.scale(0.92).sub(f.pelvis.y.scale(0.28)).normalized() }
+    let root_along = mix3(rest_along,flight_along,(if scarf { 0.88 } else { 0.82 })*stream_strength).normalized()
+
     for sub in 0u64..substeps {
         let frac = (sub+1).to_f64()/substeps.to_f64()
-        let sub_anchor = mix3(prev_anchor,anchor,frac)
-        let sub_transport = sub_anchor.sub(strip.knots[0].point)
+        let sub_anchor = if teleport { anchor } else { mix3(prev_anchor,anchor,frac) }
+        let sub_transport = if teleport { uniform(0.0) } else { sub_anchor.sub(strip.knots[0].point) }
         strip.knots[0] = Knot { point: sub_anchor, previous: sub_anchor }
-        let gust = 0.74+0.26*sin(time*1.92+index.to_f64()*0.91)
-        let side = if index%2==0 { -1.0 } else { 1.0 }
+        let gust = 0.80+0.20*sin(time*1.35+phase_asym*0.71)
+        let breeze_scale = if scarf { 1.0 } else if coat_left { 1.08 } else { 0.84 }
         for j in 1u64..(LINKS+1) {
             let u = j.to_f64()/LINKS.to_f64()
-            let root_hold = 1.0-ease(u/(if scarf { 0.25 } else { 0.30 }))
-            let tail = ease((u-0.14)/0.56)
+            let root_hold = 1.0-ease(u/(if scarf { 0.24 } else { 0.28 }))
+            let tail = ease((u-0.12)/0.54)
             let node = strip.knots[j]
             let rest = f.rest(index,u,time)
-            let raw_vel = node.point.sub(node.previous)
-            let max_step = (if scarf { 0.36 } else { 0.26 })*dt
+            let raw_vel = if teleport { uniform(0.0) } else { node.point.sub(node.previous) }
+            let max_step = ((if scarf { 0.24 } else { 0.18 })+0.85*move_speed)*dt
             let speed2 = raw_vel.len_sq()
             if speed2>max_step*max_step { raw_vel = raw_vel.scale(max_step/std.f64.sqrt(speed2)) }
-            let base_damp = (if scarf { 0.942 } else { 0.885 })-0.065*root_hold
-            let damp = 1.0-(1.0-base_damp)*dt
+            let base_damp = if scarf { 0.935-0.028*quiet }
+                else if coat_left { 0.892-0.032*quiet }
+                else { 0.874-0.032*quiet }
+            let damp = 1.0-(1.0-(base_damp-0.055*root_hold))*dt
             let velocity = raw_vel.scale(damp)
             let prev_pt = strip.knots[j-1].point
             let next_pt = strip.knots[std.num.min(j+1,LINKS)].point
             let seg = next_pt.sub(prev_pt)
             let tang = if seg.len_sq()>1e-10 { seg.normalized() } else { back }
-            let phase = time*(if scarf { 5.45 } else { 3.65 })-u*(if scarf { 6.9 } else { 5.2 })+index.to_f64()*1.47
+            // Calm, atmospheric shrine breeze (weighted fabric rather than jittery ribbons).
+            let phase = time*(if scarf { 2.45 } else { 1.72 })-u*(if scarf { 5.2 } else { 4.1 })+phase_asym
             let air_world = v(
-                (if scarf { 0.022 } else { 0.011 })*sin(phase)*gust+(if scarf { 0.012 } else { 0.006 })*cos(time*2.35+u*3.1)*gust,
-                if scarf { 0.0065*sin(phase*0.79) } else { 0.0014*sin(phase*0.72) },
-                ((if scarf { 0.017 } else { 0.010 })+(if scarf { 0.012 } else { 0.005 })*cos(phase*0.84))*gust
+                ((if scarf { 0.0085 } else { 0.0030 })*sin(phase)+(if scarf { 0.0045 } else { 0.0016 })*cos(time*1.32+u*2.6+phase_asym))*gust*breeze_scale,
+                if scarf { 0.0024*sin(phase*0.77)*gust } else { 0.0005*sin(phase*0.71)*gust },
+                ((if scarf { 0.0080 } else { 0.0032 })+(if scarf { 0.0042 } else { 0.0015 })*cos(phase*0.82))*gust*breeze_scale
             )
-            let breeze = air_world.add(back.scale(if scarf { 0.015*gust } else { 0.0042*gust }))
-                .add(if scarf { uniform(0.0) } else { f.pelvis.x.scale(side*0.0075*(0.35+0.65*tail)) })
+            let splay_force = if scarf { uniform(0.0) }
+                else { f.pelvis.x.scale(side*(if coat_left { 0.0062 } else { 0.0044 })*(0.35+0.65*tail)) }
+            let breeze = air_world.add(back.scale(if scarf { 0.0105*gust } else { 0.0030*gust*breeze_scale })).add(splay_force)
             let vel_tick = raw_vel.scale(1.0/dt)
-            let rel_air = breeze.sub(vel_tick).sub(body.vel.scale(if scarf { 0.32*tail } else { 0.24*tail }))
+            // Motion-driven aerodynamic wind streams scarf & coat tails cleanly along -velocity.
+            let air_vel = v(strip.flow_vel.x,strip.flow_vel.y*0.25,strip.flow_vel.z)
+            let rel_air = breeze.sub(vel_tick).sub(air_vel.scale((if scarf { 0.58 } else { 0.46 })*(0.24+0.76*tail)))
             let rel_speed = std.f64.sqrt(rel_air.len_sq())
             let rel_t = tang.scale(rel_air.dot(tang))
             let rel_n = rel_air.sub(rel_t)
-            let cd_n = std.f64.min(0.38,(if scarf { 0.145 } else { 0.095 })*(0.24+0.76*tail)*(1.0+2.8*rel_speed))
-            let cd_t = std.f64.min(0.16,(if scarf { 0.032 } else { 0.022 })*(0.30+0.70*tail))
-            let aero = rel_n.scale(cd_n*dt2).add(rel_t.scale(cd_t*dt2))
+            let cd_n = std.f64.min(0.42,(if scarf { 0.145 } else { 0.102 })*(0.26+0.74*tail)*(1.0+2.8*rel_speed))
+            let cd_t = std.f64.min(0.18,(if scarf { 0.036 } else { 0.028 })*(0.30+0.70*tail))
+            let slip_push = trail_dir.scale((if scarf { 0.0115 } else { 0.0135 })*stream_strength*(0.22+0.78*tail)*dt2)
+            let slip_lift = v(0.0,(if scarf { 0.0018 } else { 0.0024 })*stream_strength*tail*dt2,0.0)
+            let aero = rel_n.scale(cd_n*dt2).add(rel_t.scale(cd_t*dt2)).add(slip_push).add(slip_lift)
             let cross = tang.cross(v(0.0,1.0,0.0))
             let cross_dir = if cross.len_sq()>1e-6 { cross.normalized() } else { f.pelvis.x }
-            let flutter_amp = (if scarf { 0.0022 } else { 0.00042 })*tail*(0.45+5.0*std.f64.min(0.24,rel_speed))*dt2
-            let flutter = cross_dir.scale(flutter_amp*sin(time*9.1-u*10.2+index.to_f64()*1.93))
-            let gravity = v(0.0,(if scarf { -0.00235 } else { -0.0068 })*dt2,0.0)
-            let stiffness = ((if scarf { 0.005 } else { 0.016 })+(if scarf { 0.20 } else { 0.28 })*root_hold*root_hold)*dt
-            let dragged = sub_transport.scale(root_hold*root_hold*0.36)
+            let flutter_amp = (if scarf { 0.00095 } else { 0.00018 })*tail*(0.35+4.2*std.f64.min(0.24,rel_speed))*dt2
+            let flutter = cross_dir.scale(flutter_amp*sin(time*4.9-u*7.4+phase_asym*1.3))
+            let grav_y = if scarf { if index==2 { -0.00210 } else { -0.00238 } }
+                else if coat_left { -0.00525 } else { -0.00615 }
+            let gravity = v(0.0,grav_y*dt2,0.0)
+            let rest_scale = 1.0-0.55*stream_strength
+            let stiffness = ((if scarf { 0.004 } else { 0.012 })+(if scarf { 0.19 } else { 0.25 })*root_hold*root_hold)*rest_scale*dt
+            let dragged = sub_transport.scale(root_hold*root_hold*0.34)
             let pos = mix3(node.point.add(velocity),rest,stiffness).add(gravity).add(aero).add(flutter).add(dragged)
-            strip.knots[j] = Knot { point: pos, previous: node.point }
+            strip.knots[j].point = pos
+            strip.knots[j].previous = node.point
         }
 
-        // Relax bending, 2-link anti-spiral skip distance, anti-self-folding,
+        // Relax bending, 2-link anti-spiral skip distance, gentle anti-self-folding,
         // minimum bend radius, full body/saya/tasset collision, and exact segment lengths.
-        let min_skip = length*(if scarf { 1.66 } else { 1.88 })
-        let min_sep = length*(if scarf { 1.65 } else { 2.30 })
+        let min_skip = length*(if scarf { 1.66 } else { 1.90 })
+        let min_sep = length*(if scarf { 1.18 } else { 1.68 })
+
         for pass in 0..3 {
-            let base_bend = if scarf { 0.060 } else { 0.195 }
+            let base_bend = if scarf { 0.068 } else if coat_left { 0.210 } else { 0.238 }
             for k in 0u64..(LINKS-1) {
                 let j = LINKS-k
                 let end = strip.knots[j].point
                 let mid = mix3(strip.knots[j-2].point,end,0.5)
-                let w_bend = base_bend+0.15*(1.0-ease((j-1).to_f64()/(LINKS.to_f64()*0.30)))
+                let u_mid = (j-1).to_f64()/LINKS.to_f64()
+                // Extra distal wool smoothing suppresses coat-hem J-hooks while preserving natural flow.
+                let distal_wool = if scarf { 0.0 } else { 0.14*ease((u_mid-0.46)/0.44) }
+                let w_bend = base_bend+distal_wool+0.15*(1.0-ease(u_mid/0.30))
                 strip.knots[j-1].point = mix3(strip.knots[j-1].point,mid,w_bend)
                 let d = strip.knots[j-1].point.sub(end)
                 if d.len_sq()>1e-12 {
@@ -429,7 +616,7 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
                 let dist2 = span.len_sq()
                 if dist2<min_skip*min_skip && dist2>1e-12 {
                     let dist = std.f64.sqrt(dist2)
-                    let corr = span.scale((min_skip-dist)/dist*(if scarf { 0.30 } else { 0.44 }))
+                    let corr = span.scale((min_skip-dist)/dist*(if scarf { 0.26 } else { 0.42 }))
                     if j==2 {
                         strip.knots[j].point = strip.knots[j].point.add(corr)
                     } else {
@@ -438,16 +625,17 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
                     }
                 }
             }
-            // Soft anti-self-folding constraint prevents the strip from folding back onto itself.
+            // Gentle anti-self-folding guard prevents the strip from folding back onto itself
+            // without injecting violent repulsion impulses in calm stances.
             if pass<2 {
-                for j in 3u64..(LINKS+1) {
-                    for k in 0u64..(j-2) {
+                for j in 4u64..(LINKS+1) {
+                    for k in 0u64..(j-3) {
                         let diff = strip.knots[j].point.sub(strip.knots[k].point)
                         let dist2 = diff.len_sq()
                         if dist2<min_sep*min_sep {
                             let dist = std.f64.sqrt(dist2)
                             let dir = if dist>1e-6 { diff.scale(1.0/dist) } else { back }
-                            let push = (min_sep-dist)*(if scarf { 0.28 } else { 0.40 })
+                            let push = (min_sep-dist)*(if scarf { 0.14 } else { 0.22 })
                             if k==0 {
                                 strip.knots[j].point = strip.knots[j].point.add(dir.scale(push))
                             } else {
@@ -459,12 +647,11 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
                 }
             }
 
-            let along = if scarf { back.scale(0.88).sub(f.chest.y.scale(0.46)).normalized() }
-                else { back.scale(0.46).sub(f.pelvis.y.scale(0.88)).normalized() }
+            let along = root_along
             for j in 1u64..(LINKS+1) {
                 let prev_seg = along
                 let u = j.to_f64()/LINKS.to_f64()
-                let root_hold = 1.0-ease(u/(if scarf { 0.25 } else { 0.30 }))
+                let root_hold = 1.0-ease(u/(if scarf { 0.24 } else { 0.28 }))
                 let start = strip.knots[j-1].point
                 let raw_pt = strip.knots[j].point
                 let point = collide_body(raw_pt,body,scarf,sub_anchor,back,j,col_margin)
@@ -473,14 +660,17 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
                 let delta = point.sub(start)
                 let direction = if delta.len_sq()>1e-12 { delta.normalized() } else { along }
                 if root_hold>0.001 {
-                    let preferred = f.rest(index,u,time).sub(anchor).normalized()
-                    direction = mix3(direction,preferred,0.24*root_hold).normalized()
+                    let rest_pref = f.rest(index,u,time).sub(anchor).normalized()
+                    let preferred = mix3(rest_pref,flight_along,(if scarf { 0.78 } else { 0.74 })*stream_strength).normalized()
+                    direction = mix3(direction,preferred,0.22*root_hold).normalized()
                 }
-                // Enforce minimum bend radius per link (tighter for tailored coat, softer for silk scarf).
-                let cos_min = if scarf { 0.895-0.045*u } else { 0.958-0.016*u }
+                // Enforce minimum bend radius per link. Tailored wool tightens distally to prevent hooks.
+                let cos_min = if scarf { 0.902-0.036*u }
+                    else { (if coat_left { 0.958 } else { 0.962 })+0.014*ease((u-0.46)/0.44) }
                 direction = clamp_bend(direction,along,cos_min,back)
-                let bend_weight = if root_hold>0.001 { 0.18+0.28*root_hold }
-                    else if scarf { 0.055 } else { 0.165 }
+                let distal_damp = if scarf { 0.0 } else { 0.14*ease((u-0.50)/0.44) }
+                let bend_weight = if root_hold>0.001 { 0.16+0.26*root_hold }
+                    else if scarf { 0.060 } else { 0.175+distal_damp }
                 along = mix3(direction,along,bend_weight).normalized()
                 let q = start.add(along.scale(length))
                 // Resolve collisions while preserving exact segment length `length`.
@@ -495,9 +685,8 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
                         q = start.add(along.scale(length))
                     }
                 }
-                // Prevent a wide collision margin push from creating a sharp kink when
-                // the inner safety margin still keeps the segment clear of every collider.
-                let post_cos = if scarf { 0.42 } else { 0.58 }
+                // Smooth post-collision bend guard: soften sharp margin bends when inner safety margin is clear.
+                let post_cos = if scarf { 0.44 } else { 0.60 }
                 if j>=2 && along.dot(prev_seg)<post_cos {
                     let softened = clamp_bend(along,prev_seg,post_cos,back)
                     let q_soft = start.add(softened.scale(length))
@@ -520,16 +709,17 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
                     hit = hit.add(v(0.0,0.01,0.0))
                 }
                 strip.knots[j].point = q
-                if pass==2 {
+                if pass==2 && hit.len_sq()>1e-10 {
+                    strip.knots[j].hit = true
                     if !awake {
                         strip.knots[j].previous = q
-                    } else if hit.len_sq()>1e-10 {
-                        // Dampen collision-induced velocity so leg kicks never launch cloth into spirals.
+                    } else {
+                        // Dampen collision-induced velocity so leg kicks/scabbard grazing never launch cloth.
                         let n = hit.normalized()
                         let vel = q.sub(strip.knots[j].previous)
                         let vn = vel.dot(n)
-                        let v_out = if vn>0.0 { n.scale(vn*0.18) } else { n.scale(vn*0.35) }
-                        let v_tan = vel.sub(n.scale(vn)).scale(if scarf { 0.68 } else { 0.54 })
+                        let v_out = if vn>0.0 { n.scale(vn*0.14) } else { n.scale(vn*0.30) }
+                        let v_tan = vel.sub(n.scale(vn)).scale(if scarf { 0.64 } else { 0.50 })
                         strip.knots[j].previous = q.sub(v_out.add(v_tan))
                     }
                 }
@@ -537,14 +727,96 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
         }
     }
 
-    // Restore full-tick Verlet velocity representation after 2-substep integration.
-    if substeps>1 {
+    // Quiet-stance temporal displacement guard: ONLY during genuinely minimal body
+    // movement (never during Sky Break, dashes, turns, or active strikes), rate-limit
+    // single-frame knot jumps while preserving exact segment lengths and clearances.
+    let truly_quiet = awake && !teleport && f.pelvis.pos.y>0.60 && body_speed<0.038 && horiz_speed<0.032 && turn<0.028 && anchor_disp<0.095
+    if truly_quiet {
+        let max_jump = (if scarf { 0.095 } else { 0.068 })+1.25*move_speed
+        let mj2 = max_jump*max_jump
+        let clamped_any = false
         for j in 1u64..(LINKS+1) {
-            let vel = strip.knots[j].point.sub(strip.knots[j].previous)
-            strip.knots[j].previous = strip.knots[j].point.sub(vel.scale(substeps.to_f64()))
+            let d = strip.knots[j].point.sub(strip.knots[j].start)
+            let d2 = d.len_sq()
+            if d2>mj2 {
+                strip.knots[j].point = strip.knots[j].start.add(d.scale(max_jump/std.f64.sqrt(d2)))
+                clamped_any = true
+            }
+        }
+        if clamped_any {
+            let along = root_along
+            let post_cos = if scarf { 0.48 } else { 0.62 }
+            for j in 1u64..(LINKS+1) {
+                let prev_seg = along
+                let start_p = strip.knots[j-1].point
+                let p = collide_body(strip.knots[j].point,body,scarf,anchor,back,j,col_margin)
+                p.y = std.f64.max(0.056,p.y)
+                let seg_d = p.sub(start_p)
+                let dir = if seg_d.len_sq()>1e-12 { seg_d.normalized() } else { along }
+                if j>=2 && dir.dot(prev_seg)<post_cos {
+                    dir = clamp_bend(dir,prev_seg,post_cos,back)
+                }
+                let q = start_p.add(dir.scale(length))
+                let pushed = collide_body(q,body,scarf,anchor,back,j,col_margin)
+                if pushed.sub(q).len_sq()>1e-10 {
+                    let d2 = pushed.sub(start_p)
+                    if d2.len_sq()>1e-12 {
+                        dir = d2.normalized()
+                        q = start_p.add(dir.scale(length))
+                    }
+                }
+                if j>=2 && dir.dot(prev_seg)<post_cos {
+                    let softened = clamp_bend(dir,prev_seg,post_cos,back)
+                    let q_soft = start_p.add(softened.scale(length))
+                    let inner = collide_body(q_soft,body,scarf,anchor,back,j,0.006)
+                    if inner.sub(q_soft).len_sq()<=1e-10 {
+                        dir = softened
+                        q = q_soft
+                    }
+                }
+                if q.y<0.052 {
+                    let rise = std.f64.clamp(0.052-start_p.y,-length,length)
+                    let horiz = v(q.x-start_p.x,0.0,q.z-start_p.z)
+                    let hn = if horiz.len_sq()>1e-12 { horiz.normalized() } else { v(1.0,0.0,0.0) }
+                    q = start_p.add(hn.scale(std.f64.sqrt(std.f64.max(0.0,length*length-rise*rise))))
+                    q.y = 0.052
+                    dir = q.sub(start_p).normalized()
+                }
+                along = dir
+                strip.knots[j].point = q
+            }
+        }
+    }
+
+    // Reconstruct full-tick Verlet velocity directly from start / start_vel with
+    // per-frame impulse rate-limiting so collisions and constraint projections never
+    // inject explosive energy or cause quiet-stance twitching.
+    for j in 1u64..(LINKS+1) {
+        let q = strip.knots[j].point
+        if !awake || teleport {
+            strip.knots[j].previous = q
+        } else {
+            let raw_disp = q.sub(strip.knots[j].start)
+            let keep = if strip.knots[j].hit { if scarf { 0.44 } else { 0.30 } }
+                else { 1.0-(if scarf { 0.14 } else { 0.24 })*quiet }
+            let vel = raw_disp.scale(keep)
+            let s_vel = strip.knots[j].start_vel
+            let dv = vel.sub(s_vel)
+            let max_dv = (if scarf { 0.036 } else { 0.020 })+0.85*move_speed
+            let dv2 = dv.len_sq()
+            if dv2>max_dv*max_dv {
+                vel = s_vel.add(dv.scale(max_dv/std.f64.sqrt(dv2)))
+            }
+            let max_v = (if scarf { 0.068 } else { 0.042 })+(if scarf { 1.45 } else { 1.15 })*move_speed
+            let v2 = vel.len_sq()
+            if v2>max_v*max_v {
+                vel = vel.scale(max_v/std.f64.sqrt(v2))
+            }
+            strip.knots[j].previous = q.sub(vel)
         }
     }
     strip.last_back = back
+    strip.update_axes(index,f,body,time,!awake || teleport)
 }
 
 fn Strip.relax(mut strip: Strip, index: u64, f: Form, time: f64) {
@@ -564,70 +836,53 @@ fn Blade.cloth(mut b: Blade, f: Form, tick: u64) {
     }
 }
 
-// Construct all 3 visible columns (left, center, right) for strip `index` and
-// collide ALL THREE columns against body, thighs, shins, scabbard, and tassets.
+// Construct all 3 visible columns (left, center, right) for strip `index` using
+// persisted rate-limited ribbon axes and collide ALL THREE columns against body,
+// thighs, shins, scabbard, and tassets.
 fn cloth_ribbon(b: Blade, f: Form, body: ClothBody, index: u64, time: f64) -> Vec<RibbonRow> {
     let scarf = index>=2
-    let side = if index%2==0 { -1.0 } else { 1.0 }
-    let chain = b.strips[index].knots
+    let phase_asym = if index==0 { 0.0 } else if index==1 { 2.37 } else { 1.31*index.to_f64() }
+    let strip = b.strips[index]
+    let chain = strip.knots
     let anchor = f.pin(index)
     let back = if scarf { f.chest.z } else { f.pelvis.z }
-    let axis = if scarf { f.chest.y } else { f.pelvis.direction(v(0.87,0.0,-0.48*side)) }
+    let axes = strip.axes
+    let has_axes = axes.len()==LINKS+1
     let rows: Vec<RibbonRow> = []
-    let widths: Vec<f64> = []
     for j in 0u64..(LINKS+1) {
         let u = j.to_f64()/LINKS.to_f64()
         let node = chain[j]
         let at = node.point
         let seg = chain[std.num.min(j+1,LINKS)].point.sub(chain[dec(j)].point)
         let tangent = if seg.len_sq()>1e-12 { seg.normalized() } else { back }
-        let twist = if scarf { 0.30*sin(7.6*u-time*4.4+index.to_f64()*1.3) }
-            else { 0.065*sin(4.2*u-time*2.6+side) }
-        let bias = if scarf { v(twist,1.0,0.20*cos(6.0*u-time*3.6)) }
-            else { f.pelvis.x.add(f.pelvis.z.scale(-0.26*side+twist)) }
-        axis = mix3(axis,bias,if scarf { 0.135 } else { 0.18 })
-        axis = axis.sub(tangent.scale(axis.dot(tangent)))
-        if axis.len_sq()>1e-10 { axis = axis.normalized() } else { axis = f.pelvis.x }
-        // Near thighs, shins, tassets, or scabbard, align the ribbon cross-axis
-        // tangentially to the surface so coat tails glide flat instead of wrapping into tubes.
-        if j>0 {
-            let surf_n = nearest_limb_normal(at,body)
-            if surf_n.len_sq()>0.5 {
-                let proj = axis.sub(surf_n.scale(axis.dot(surf_n)))
-                if proj.len_sq()>1e-6 {
-                    let flat = proj.sub(tangent.scale(proj.dot(tangent)))
-                    if flat.len_sq()>1e-6 {
-                        axis = mix3(axis,flat.normalized(),if scarf { 0.45 } else { 0.72 }).normalized()
-                    }
-                }
-            }
-        }
+        let raw_axis = if has_axes { axes[j] } else if scarf { f.chest.y } else { f.pelvis.x }
+        let ortho = raw_axis.sub(tangent.scale(raw_axis.dot(tangent)))
+        let axis = if ortho.len_sq()>1e-10 { ortho.normalized() } else { f.pelvis.x }
         let normal = axis.cross(tangent)
         let nrm = if normal.len_sq()>1e-10 { normal.normalized() } else { back }
         let width = if scarf { 0.084-0.028*u-0.044*ease((u-0.76)*4.2) }
             else { (0.096+0.030*sin(2.85*u))*(0.82+0.18*ease(u/0.18)) }
-        widths.push(width)
         let vel_n = node.point.sub(node.previous).dot(nrm)
         let arch = sin(3.14159*u)
-        let billow = std.f64.clamp(-vel_n*(if scarf { 0.48 } else { 0.28 }),-0.018,0.018)*(0.35+0.65*arch)
-        let camber = (if scarf { 0.020 } else { 0.018 })*arch*(0.72+0.28*sin(time*3.8-u*6.4+index.to_f64()))+billow
-        let flutter = ease((u-0.30)/0.66)*(if scarf { 0.014 } else { 0.005 })*sin(time*8.6-u*9.8+index.to_f64()*2.1)
+        let billow = std.f64.clamp(-vel_n*(if scarf { 0.36 } else { 0.20 }),-0.014,0.014)*(0.35+0.65*arch)
+        let camber = (if scarf { 0.016 } else { 0.015 })*arch*(0.78+0.22*sin(time*2.2-u*5.0+phase_asym))+billow
+        let flutter = ease((u-0.34)/0.64)*(if scarf { 0.0075 } else { 0.0024 })*sin(time*4.8-u*7.6+phase_asym*1.4)
         let delta = axis.scale(width)
         let c_raw = at.add(nrm.scale(camber))
-        let l_raw = at.add(delta).add(nrm.scale(-0.32*camber+flutter))
-        let r_raw = at.sub(delta).add(nrm.scale(-0.32*camber-flutter))
-        let c_col = collide_body(c_raw,body,scarf,anchor,back,j,0.006)
+        let l_raw = at.add(delta).add(nrm.scale(-0.30*camber+flutter))
+        let r_raw = at.sub(delta).add(nrm.scale(-0.30*camber-flutter))
+        let c_col = collide_ribbon_col(c_raw,body,scarf,anchor,back,j,0.006)
         // Prevent left/right edges from straddling the thin scabbard, then collide all 3 columns.
         let l_pre = clear_saya_side(clear_saya_side(l_raw,c_col,body.saya_a,body.saya_m,0.078,0.070),c_col,body.saya_m,body.saya_b,0.070,0.062)
         let r_pre = clear_saya_side(clear_saya_side(r_raw,c_col,body.saya_a,body.saya_m,0.078,0.070),c_col,body.saya_m,body.saya_b,0.070,0.062)
-        let l_col = collide_body(l_pre,body,scarf,anchor,back,j,0.006)
-        let r_col = collide_body(r_pre,body,scarf,anchor,back,j,0.006)
+        let l_col = collide_ribbon_col(l_pre,body,scarf,anchor,back,j,0.008)
+        let r_col = collide_ribbon_col(r_pre,body,scarf,anchor,back,j,0.008)
         // Keep columns from pinching or snapping excessively far from the centerline.
         let max_w = width*1.28
         let dl = l_col.sub(c_col)
-        if dl.len_sq()>max_w*max_w { l_col = collide_body(c_col.add(dl.normalized().scale(max_w)),body,scarf,anchor,back,j,0.006) }
+        if dl.len_sq()>max_w*max_w { l_col = collide_ribbon_col(c_col.add(dl.normalized().scale(max_w)),body,scarf,anchor,back,j,0.008) }
         let dr = r_col.sub(c_col)
-        if dr.len_sq()>max_w*max_w { r_col = collide_body(c_col.add(dr.normalized().scale(max_w)),body,scarf,anchor,back,j,0.006) }
+        if dr.len_sq()>max_w*max_w { r_col = collide_ribbon_col(c_col.add(dr.normalized().scale(max_w)),body,scarf,anchor,back,j,0.008) }
         c_col.y = std.f64.max(0.026,c_col.y)
         l_col.y = std.f64.max(0.024,l_col.y)
         r_col.y = std.f64.max(0.024,r_col.y)
@@ -639,13 +894,13 @@ fn cloth_ribbon(b: Blade, f: Form, body: ClothBody, index: u64, time: f64) -> Ve
     for j in 1u64..LINKS {
         let l_avg = mix3(rows[j-1].left,rows[j+1].left,0.5)
         let r_avg = mix3(rows[j-1].right,rows[j+1].right,0.5)
-        let l_s = mix3(rows[j].left,l_avg,0.28)
-        let r_s = mix3(rows[j].right,r_avg,0.28)
+        let l_s = mix3(rows[j].left,l_avg,0.32)
+        let r_s = mix3(rows[j].right,r_avg,0.32)
         let c = rows[j].center
         l_s = clear_saya_side(clear_saya_side(l_s,c,body.saya_a,body.saya_m,0.078,0.070),c,body.saya_m,body.saya_b,0.070,0.062)
         r_s = clear_saya_side(clear_saya_side(r_s,c,body.saya_a,body.saya_m,0.078,0.070),c,body.saya_m,body.saya_b,0.070,0.062)
-        l_s = collide_body(l_s,body,scarf,anchor,back,j,0.006)
-        r_s = collide_body(r_s,body,scarf,anchor,back,j,0.006)
+        l_s = collide_ribbon_col(l_s,body,scarf,anchor,back,j,0.008)
+        r_s = collide_ribbon_col(r_s,body,scarf,anchor,back,j,0.008)
         l_s.y = std.f64.max(0.024,l_s.y)
         r_s.y = std.f64.max(0.024,r_s.y)
         smoothed[j] = RibbonRow { left: l_s, center: c, right: r_s }
