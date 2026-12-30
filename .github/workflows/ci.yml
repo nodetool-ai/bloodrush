@@ -70,7 +70,9 @@ jobs:
           Copy-Item -Force $zlibLib.FullName (Join-Path $vendorLib "zlib.lib")
           Copy-Item -Force (Join-Path $vcpkgInstalled "bin\*.dll") $vendorLib
 
-          # Put DLL directory on PATH for blood test cohorts and game executables
+          # Make DLLs discoverable both by `blood test` cohorts (which run with
+          # a scrubbed PATH) and by built executables.
+          Copy-Item -Force (Join-Path $vendorLib "*.dll") "C:\Windows\System32\"
           $vendorLib | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Check workspace
