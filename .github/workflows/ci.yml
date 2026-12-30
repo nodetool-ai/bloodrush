@@ -65,8 +65,10 @@ jobs:
           $vcpkgInstalled = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows"
           Copy-Item -Force (Join-Path $vcpkgInstalled "include\zlib.h") $vendorInc
           Copy-Item -Force (Join-Path $vcpkgInstalled "include\zconf.h") $vendorInc
-          Copy-Item -Force (Join-Path $vcpkgInstalled "lib\zlib.lib") $vendorLib
-          Copy-Item -Force (Join-Path $vcpkgInstalled "bin\zlib1.dll") $vendorLib
+          $zlibLib = Get-ChildItem (Join-Path $vcpkgInstalled "lib") -Filter "*.lib" | Select-Object -First 1
+          if (-not $zlibLib) { throw "No zlib .lib found in $vcpkgInstalled\lib" }
+          Copy-Item -Force $zlibLib.FullName (Join-Path $vendorLib "zlib.lib")
+          Copy-Item -Force (Join-Path $vcpkgInstalled "bin\*.dll") $vendorLib
 
           # Put DLL directory on PATH for blood test cohorts and game executables
           $vendorLib | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
