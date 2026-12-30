@@ -11,7 +11,7 @@ typedef struct {
 #include "wgpu_culling3d.inc"
 
 static WGPUBindGroupLayout shadowBGL3d, sceneBGL3d, depthResBGL3d, postBGL3d, toolBGL3d;
-static WGPURenderPipeline cast3d, castFar3d, surface3d, lacquer3d, sky3d, hud3d;
+static WGPURenderPipeline cast3d, castFar3d, depthPre3d, surface3d, lacquer3d, sky3d, hud3d;
 static WGPURenderPipeline depthRes3d, resolve3d, bright3d, blur3d, film3d, compositeTools3d;
 static WGPUTexture flux3d, shadow3d, shadowFar3d, depth3d, hdr3d, colorMS3d, depthMS3d, displayMS3d;
 static WGPUTexture history3d, current3d, ping3d, pong3d, preview3d, tools3d;
@@ -20,7 +20,13 @@ static WGPUTextureView historyV3d, currentV3d, pingV3d, pongV3d, previewV3d, too
 static WGPUSampler cmpSamp3d, repeatSamp3d, hdrLinSamp3d;
 static WGPUBuffer mesh3d, objBuf3d, camObjBuf3d, frameBuf3d, lightsBuf3d, postBuf3d;
 static WGPUBuffer blurAxisH3d, blurAxisV3d, toolRectBuf3d;
+static WGPUBindGroup depthResBG3d;
 static size_t objCap3d, camObjCap3d;
+static float *camItems3d, *shadowItems3d;
+static size_t camItemsCap3d, shadowItemsCap3d;
+typedef struct { size_t first, count; g2_v3 lo, hi; } MeshBox3d;
+static MeshBox3d meshBoxes3d[256];
+static size_t meshBoxCount3d;
 static uint32_t samples3d, width3d, height3d, pingW3d, pingH3d;
 static g2_v4 previewRect3d;
 static g2_m4 previousVP3d;
@@ -42,6 +48,7 @@ static void close3d(void) {
     closeMaterials3d();
     if (cast3d) { wgpuRenderPipelineRelease(cast3d); cast3d = NULL; }
     if (castFar3d) { wgpuRenderPipelineRelease(castFar3d); castFar3d = NULL; }
+    if (depthPre3d) { wgpuRenderPipelineRelease(depthPre3d); depthPre3d = NULL; }
     if (surface3d) { wgpuRenderPipelineRelease(surface3d); surface3d = NULL; }
     if (lacquer3d) { wgpuRenderPipelineRelease(lacquer3d); lacquer3d = NULL; }
     if (sky3d) { wgpuRenderPipelineRelease(sky3d); sky3d = NULL; }
@@ -84,8 +91,13 @@ static void close3d(void) {
     if (blurAxisH3d) { wgpuBufferRelease(blurAxisH3d); blurAxisH3d = NULL; }
     if (blurAxisV3d) { wgpuBufferRelease(blurAxisV3d); blurAxisV3d = NULL; }
     if (toolRectBuf3d) { wgpuBufferRelease(toolRectBuf3d); toolRectBuf3d = NULL; }
-    free(meshCPU3d); meshCPU3d = NULL;
-    objCap3d = camObjCap3d = meshBytes3d = originalSize3d = 0;
+    if (depthResBG3d) { wgpuBindGroupRelease(depthResBG3d); depthResBG3d = NULL; }
+    closeTerrain3d();
+    free(camItems3d); camItems3d = NULL;
+    free(shadowItems3d); shadowItems3d = NULL;
+    camItemsCap3d = shadowItemsCap3d = 0;
+    meshBoxCount3d = 0;
+    objCap3d = camObjCap3d = 0;
     sample3d = 0;
     width3d = height3d = 0;
 }
@@ -283,6 +295,7 @@ static int setup3d(uint64_t w, uint64_t h) {
 
     cast3d = makePipe3d(shadowBGL3d, shadowMod, "shadowVertex", "shadowFlux", 1, WGPUTextureFormat_RGBA8Unorm, true, true, true, false);
     castFar3d = makePipe3d(shadowBGL3d, shadowMod, "shadowFarVertex", NULL, 1, WGPUTextureFormat_Undefined, true, true, true, false);
+    depthPre3d = makePipe3d(sceneBGL3d, sceneMod3d, "surfaceVertex", NULL, samples3d, WGPUTextureFormat_Undefined, true, true, false, false);
     hud3d = makePipe3d(shadowBGL3d, shadowMod, "hudVertex", "hudFragment", samples3d, g2SurfaceFormat, false, false, false, true);
     surface3d = makePipe3d(sceneBGL3d, sceneMod3d, "surfaceVertex", "surfaceFragment", samples3d, hdrFormat3d, true, true, false, false);
     sky3d = makePipe3d(sceneBGL3d, sceneMod3d, "skyVertex", "skyFragment", samples3d, hdrFormat3d, true, false, false, false);
@@ -297,7 +310,7 @@ static int setup3d(uint64_t w, uint64_t h) {
     wgpuShaderModuleRelease(depthResMod);
     wgpuShaderModuleRelease(postMod);
     wgpuShaderModuleRelease(toolMod);
-    if (!cast3d || !castFar3d || !surface3d || !sky3d || !hud3d || !depthRes3d ||
+    if (!cast3d || !castFar3d || !depthPre3d || !surface3d || !sky3d || !hud3d || !depthRes3d ||
         !resolve3d || !bright3d || !blur3d || !film3d || !compositeTools3d) return 1;
 
     // Samplers
@@ -385,17 +398,132 @@ static bool valid3d(const float *records, size_t count, size_t vertices) {
     return true;
 }
 
-static void drawBatches3d(WGPURenderPassEncoder enc, const float *records, size_t count, bool hud) {
+static inline bool canDiscard3d(const float *item) {
+    float fn = item[19];
+    if (fn > 0.f) return true;
+    if (fn < 0.f) {
+        float layer = floorf(-fn);
+        if (layer == 3.f || layer == 6.f) return true;
+    }
+    return false;
+}
+
+static void drawOpaqueBatches3d(WGPURenderPassEncoder enc, const float *records, size_t count) {
+    for (size_t i = 0; i < count; ) {
+        const float *item = records + i * 20;
+        if (item[18] == 1.f || canDiscard3d(item)) { ++i; continue; }
+        const float *r = item + 16;
+        size_t end = i + 1;
+        while (end < count && records[end * 20 + 16] == r[0] && records[end * 20 + 17] == r[1] &&
+               records[end * 20 + 18] != 1.f && !canDiscard3d(records + end * 20)) ++end;
+        wgpuRenderPassEncoderDraw(enc, (uint32_t)r[1], (uint32_t)(end - i), (uint32_t)r[0], (uint32_t)i);
+        i = end;
+    }
+}
+
+static void drawBatches3d(WGPURenderPassEncoder enc, const float *records, size_t count,
+                          size_t baseInstance, bool hud) {
     for (size_t i = 0; i < count; ) {
         const float *r = records + i * 20 + 16;
         size_t end = i + 1;
         while (end < count && records[end*20+16] == r[0] && records[end*20+17] == r[1] &&
                (records[end*20+18] == 1.f) == (r[2] == 1.f)) ++end;
         if ((r[2] == 1.f) == hud) {
-            wgpuRenderPassEncoderDraw(enc, (uint32_t)r[1], (uint32_t)(end - i), (uint32_t)r[0], (uint32_t)i);
+            wgpuRenderPassEncoderDraw(enc, (uint32_t)r[1], (uint32_t)(end - i),
+                                      (uint32_t)r[0], (uint32_t)(baseInstance + i));
         }
         i = end;
     }
+}
+
+static void invalidateMeshBoxes3d(size_t unchangedVerts) {
+    size_t dst = 0;
+    for (size_t i = 0; i < meshBoxCount3d; ++i) {
+        if (meshBoxes3d[i].first + meshBoxes3d[i].count <= unchangedVerts) {
+            meshBoxes3d[dst++] = meshBoxes3d[i];
+        }
+    }
+    meshBoxCount3d = dst;
+}
+
+static void meshBounds3d(const float *mesh, size_t first, size_t n, g2_v3 *outLo, g2_v3 *outHi) {
+    for (size_t i = 0; i < meshBoxCount3d; ++i) {
+        if (meshBoxes3d[i].first == first && meshBoxes3d[i].count == n) {
+            *outLo = meshBoxes3d[i].lo;
+            *outHi = meshBoxes3d[i].hi;
+            return;
+        }
+    }
+    g2_v3 lo = v3_make(INFINITY, INFINITY, INFINITY);
+    g2_v3 hi = v3_make(-INFINITY, -INFINITY, -INFINITY);
+    for (size_t i = first; i < first + n; ++i) {
+        g2_v3 p = v3_make(mesh[8 * i], mesh[8 * i + 1], mesh[8 * i + 2]);
+        lo = v3_min(lo, p);
+        hi = v3_max(hi, p);
+    }
+    if (meshBoxCount3d < 256) {
+        meshBoxes3d[meshBoxCount3d++] = (MeshBox3d){ first, n, lo, hi };
+    }
+    *outLo = lo;
+    *outHi = hi;
+}
+
+static size_t cullShadow3d(const float *vpMat, const float *mesh, const float *items,
+                           size_t count, float *out) {
+    g2_m4 vp;
+    memcpy(&vp, vpMat, sizeof(vp));
+    g2_m4 rows = m4_transpose(vp);
+    g2_v4 x = rows.c[0], y = rows.c[1], z = rows.c[2], w = rows.c[3];
+    g2_v4 planes[6] = { v4_add(w, x), v4_sub(w, x), v4_add(w, y), v4_sub(w, y), z, v4_sub(w, z) };
+    for (int i = 0; i < 6; ++i) {
+        float l = fmaxf(1e-8f, v3_len(v4_xyz(planes[i])));
+        planes[i] = v4_scale(planes[i], 1.f / l);
+    }
+    size_t written = 0;
+    for (size_t start = 0; start < count; ) {
+        const float *key = items + start * 20;
+        size_t end = start + 1;
+        while (end < count && items[end * 20 + 16] == key[16] && items[end * 20 + 17] == key[17]) ++end;
+        size_t first = (size_t)key[16], n = (size_t)key[17];
+        g2_v3 lo, hi;
+        meshBounds3d(mesh, first, n, &lo, &hi);
+        g2_v3 halfSize = v3_scale(v3_sub(hi, lo), .5f);
+        g2_v3 mid = v3_scale(v3_add(hi, lo), .5f);
+        g2_v4 local = v4_make(mid.x, mid.y, mid.z, 1.f);
+        for (size_t i = start; i < end; ++i) {
+            const float *item = items + 20 * i;
+            int kind = (int)item[18];
+            if (kind == 1) continue;
+            float cx[3], ex[3];
+            for (int j = 0; j < 3; ++j) {
+                g2_v4 row = v4_make(item[4 * j], item[4 * j + 1], item[4 * j + 2], item[4 * j + 3]);
+                cx[j] = v4_dot(row, local);
+                ex[j] = v3_dot(v3_abs(v4_xyz(row)), halfSize);
+            }
+            g2_v4 center = v4_make(cx[0], cx[1], cx[2], 1.f);
+            g2_v3 extent = v3_make(ex[0], ex[1], ex[2]);
+            if (kind == 7) extent = v3_add(extent, v3_make(.16f, .16f, .16f));
+            if (kind == 8) {
+                float add = .11f * (.65f + fmaxf(fabsf(lo.y), fabsf(hi.y)));
+                extent = v3_add(extent, v3_make(add, add, add));
+            }
+            if (kind == 9 && item[19] <= -8.f && item[15] < 0.f) {
+                extent = v3_add(v3_scale(extent, 1.35f), v3_make(.25f, .25f, .25f));
+            }
+            if (kind == 10) extent = v3_add(extent, v3_make(.36f, .36f, .36f));
+            bool vis = true;
+            for (int j = 0; j < 6; ++j) {
+                if (v4_dot(planes[j], center) + v3_dot(v3_abs(v4_xyz(planes[j])), extent) < -.05f) {
+                    vis = false;
+                    break;
+                }
+            }
+            if (!vis) continue;
+            memcpy(out + 20 * written++, item, 20 * sizeof(float));
+        }
+        start = end;
+    }
+    return written;
 }
 
 static void snapShadow3d(float *vp, float scale, unsigned resolution) {
@@ -462,7 +590,7 @@ static WGPURenderPassEncoder beginPostPass3d(WGPUCommandEncoder enc, WGPURenderP
     ca.view = (pipe == film3d && displayMSV3d) ? displayMSV3d : dest;
     ca.resolveTarget = (pipe == film3d && displayMSV3d) ? dest : NULL;
     ca.loadOp = WGPULoadOp_Clear;
-    ca.storeOp = WGPUStoreOp_Store;
+    ca.storeOp = (pipe == film3d && displayMSV3d) ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
     WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
     WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
@@ -533,30 +661,55 @@ static int encodeScene3d(bool ink, const float *vertices, size_t n, const float 
     post.effects = v4_make(cinematic3d && reuse ? .85f : 0.f, cinematic3d ? 2.6f : 0.f, 1.f / pingW3d, 1.f / pingH3d);
 
     size_t objBytes = m ? m * sizeof(float) : 80;
+    size_t nearShadowCount = 0, farShadowCount = 0, hudCount = 0;
     if (m) {
-        if (!mesh3d || originalSize3d != n * sizeof(float) || !meshCPU3d || memcmp(meshCPU3d, vertices, n * sizeof(float)) != 0) {
-            if (mesh3d) wgpuBufferRelease(mesh3d);
-            mesh3d = meshBank3d(vertices, n, instances, m / 20);
+        if (!updateMeshBank3d(&mesh3d, vertices, n, instances, m / 20))
+            return report("3D buffer allocation failed");
+        invalidateMeshBoxes3d(lastUnchangedVerts3d);
+
+        size_t instCount = m / 20;
+        size_t shadowScratchBytes = instCount * 2 * 20 * sizeof(float);
+        if (shadowScratchBytes > shadowItemsCap3d) {
+            size_t newCap = shadowScratchBytes + (shadowScratchBytes >> 1);
+            float *next = (float *)realloc(shadowItems3d, newCap);
+            if (!next) return report("3D shadow visibility allocation failed");
+            shadowItems3d = next;
+            shadowItemsCap3d = newCap;
         }
-        if (objBytes > objCap3d) {
+        nearShadowCount = cullShadow3d(frame + 16, vertices, instances, instCount, shadowItems3d);
+        farShadowCount = cullShadow3d(frame + 48, vertices, instances, instCount,
+                                      shadowItems3d + nearShadowCount * 20);
+        float *hudOut = shadowItems3d + (nearShadowCount + farShadowCount) * 20;
+        for (size_t i = 0; i < instCount; ++i) {
+            if (instances[i * 20 + 18] == 1.f) {
+                memcpy(hudOut + hudCount * 20, instances + i * 20, 20 * sizeof(float));
+                hudCount++;
+            }
+        }
+        size_t packedCount = nearShadowCount + farShadowCount + hudCount;
+        size_t packedBytes = packedCount ? packedCount * 20 * sizeof(float) : 80;
+        if (packedBytes > objCap3d) {
             if (objBuf3d) wgpuBufferRelease(objBuf3d);
+            size_t newCap = packedBytes + (packedBytes >> 1);
             WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
-            bd.size = objBytes; bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+            bd.size = newCap; bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
             objBuf3d = wgpuDeviceCreateBuffer(wgpuDev, &bd);
-            objCap3d = objBytes;
+            objCap3d = newCap;
         }
         if (objBytes > camObjCap3d) {
             if (camObjBuf3d) wgpuBufferRelease(camObjBuf3d);
+            size_t newCap = objBytes + (objBytes >> 1);
             WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
-            bd.size = objBytes; bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+            bd.size = newCap; bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
             camObjBuf3d = wgpuDeviceCreateBuffer(wgpuDev, &bd);
-            camObjCap3d = objBytes;
+            camObjCap3d = newCap;
         }
         if (!mesh3d || !objBuf3d || !camObjBuf3d) return report("3D buffer allocation failed");
-        wgpuQueueWriteBuffer(wgpuQueue, objBuf3d, 0, instances, objBytes);
+        if (packedCount) wgpuQueueWriteBuffer(wgpuQueue, objBuf3d, 0, shadowItems3d, packedBytes);
     } else if (!mesh3d) {
         float dummyV[24] = {0};
-        mesh3d = meshBank3d(dummyV, 24, NULL, 0);
+        if (!updateMeshBank3d(&mesh3d, dummyV, 24, NULL, 0))
+            return report("3D buffer allocation failed");
         WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
         bd.size = 80; bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
         objBuf3d = wgpuDeviceCreateBuffer(wgpuDev, &bd);
@@ -565,15 +718,19 @@ static int encodeScene3d(bool ink, const float *vertices, size_t n, const float 
     }
 
     size_t visible = 0, coarse = 0, terrain = 0;
-    float *camItems = NULL;
     if (m) {
-        camItems = (float *)malloc(objBytes);
-        if (!camItems) return report("3D visibility allocation failed");
-        visible = visible3d(vertices, instances, m / 20, &post, camItems, &coarse, &terrain);
+        if (objBytes > camItemsCap3d) {
+            size_t newCap = objBytes + (objBytes >> 1);
+            float *next = (float *)realloc(camItems3d, newCap);
+            if (!next) return report("3D visibility allocation failed");
+            camItems3d = next;
+            camItemsCap3d = newCap;
+        }
+        visible = visible3d(vertices, instances, m / 20, &post, camItems3d, &coarse, &terrain);
         if (visibilityStats3d)
             fprintf(stderr, "3D submitted=%zu (incl HUD) visible=%zu coarse_grass=%zu coarse_terrain=%zu\n",
                     m / 20, visible, coarse, terrain);
-        if (visible) wgpuQueueWriteBuffer(wgpuQueue, camObjBuf3d, 0, camItems, visible * 20 * sizeof(float));
+        if (visible) wgpuQueueWriteBuffer(wgpuQueue, camObjBuf3d, 0, camItems3d, visible * 20 * sizeof(float));
     }
 
     wgpuQueueWriteBuffer(wgpuQueue, frameBuf3d, 0, frame, sizeof(frame));
@@ -583,8 +740,8 @@ static int encodeScene3d(bool ink, const float *vertices, size_t n, const float 
     WGPUTextureView targetView = NULL;
     WGPUTexture surfTex = NULL;
     int acq = acquireTargetView(&targetView, &surfTex);
-    if (acq > 0) { free(camItems); return 0; }
-    if (acq < 0) { free(camItems); return report("3D drawable unavailable"); }
+    if (acq > 0) return 0;
+    if (acq < 0) return report("3D drawable unavailable");
 
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(wgpuDev, NULL);
     WGPUBindGroup shadowBG = makeShadowBG3d(objBuf3d, objCap3d);
@@ -605,7 +762,31 @@ static int encodeScene3d(bool ink, const float *vertices, size_t n, const float 
         WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
         wgpuRenderPassEncoderSetPipeline(rp, farP ? castFar3d : cast3d);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, shadowBG, 0, NULL);
-        if (m) drawBatches3d(rp, instances, m / 20, false);
+        if (farP) {
+            if (farShadowCount)
+                drawBatches3d(rp, shadowItems3d + nearShadowCount * 20, farShadowCount, nearShadowCount, false);
+        } else {
+            if (nearShadowCount)
+                drawBatches3d(rp, shadowItems3d, nearShadowCount, 0, false);
+        }
+        wgpuRenderPassEncoderEnd(rp);
+        wgpuRenderPassEncoderRelease(rp);
+    }
+
+    // Depth pre-pass for non-discarding geometry so hardware early-Z rejects
+    // occluded fragments before the heavy surface/lacquer fragment shader runs.
+    {
+        WGPURenderPassDepthStencilAttachment da = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        da.view = depthMSV3d;
+        da.depthLoadOp = WGPULoadOp_Clear; da.depthStoreOp = WGPUStoreOp_Store;
+        da.depthClearValue = 1.f;
+        WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        rpd.colorAttachmentCount = 0; rpd.colorAttachments = NULL;
+        rpd.depthStencilAttachment = &da;
+        WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
+        wgpuRenderPassEncoderSetPipeline(rp, depthPre3d);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, sceneBG, 0, NULL);
+        if (visible) drawOpaqueBatches3d(rp, camItems3d, visible);
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
     }
@@ -615,43 +796,43 @@ static int encodeScene3d(bool ink, const float *vertices, size_t n, const float 
         WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         ca.view = colorMSV3d ? colorMSV3d : hdrV3d;
         ca.resolveTarget = colorMSV3d ? hdrV3d : NULL;
-        ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Store;
+        ca.loadOp = WGPULoadOp_Clear;
+        ca.storeOp = colorMSV3d ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
         WGPURenderPassDepthStencilAttachment da = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         da.view = depthMSV3d;
-        da.depthLoadOp = WGPULoadOp_Clear; da.depthStoreOp = WGPUStoreOp_Store;
-        da.depthClearValue = 1.f;
+        da.depthLoadOp = WGPULoadOp_Load; da.depthStoreOp = WGPUStoreOp_Store;
         WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
         rpd.depthStencilAttachment = &da;
         WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
         wgpuRenderPassEncoderSetPipeline(rp, focus ? lacquer3d : surface3d);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, sceneBG, 0, NULL);
-        if (visible) drawBatches3d(rp, camItems, visible, false);
+        if (visible) drawBatches3d(rp, camItems3d, visible, 0, false);
         wgpuRenderPassEncoderSetPipeline(rp, sky3d);
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
     }
-    free(camItems);
 
     // Resolve MSAA depth -> depthV3d (R32Float)
     {
-        WGPUBindGroupEntry e = WGPU_BIND_GROUP_ENTRY_INIT;
-        e.binding = 0; e.textureView = depthMSV3d;
-        WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        bgd.layout = depthResBGL3d; bgd.entryCount = 1; bgd.entries = &e;
-        WGPUBindGroup dbg = wgpuDeviceCreateBindGroup(wgpuDev, &bgd);
+        if (!depthResBG3d) {
+            WGPUBindGroupEntry e = WGPU_BIND_GROUP_ENTRY_INIT;
+            e.binding = 0; e.textureView = depthMSV3d;
+            WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+            bgd.layout = depthResBGL3d; bgd.entryCount = 1; bgd.entries = &e;
+            depthResBG3d = wgpuDeviceCreateBindGroup(wgpuDev, &bgd);
+        }
         WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         ca.view = depthV3d; ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Store;
         WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
         WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
         wgpuRenderPassEncoderSetPipeline(rp, depthRes3d);
-        wgpuRenderPassEncoderSetBindGroup(rp, 0, dbg, 0, NULL);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, depthResBG3d, 0, NULL);
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
-        wgpuBindGroupRelease(dbg);
     }
 
     // Post-processing chain: resolve -> bloomDown -> blurH -> blurV -> film + HUD
@@ -663,7 +844,9 @@ static int encodeScene3d(bool ink, const float *vertices, size_t n, const float 
                                                    currentV3d, hdrV3d, pingV3d, NULL, true);
     wgpuRenderPassEncoderSetPipeline(filmRP, hud3d);
     wgpuRenderPassEncoderSetBindGroup(filmRP, 0, shadowBG, 0, NULL);
-    if (m) drawBatches3d(filmRP, instances, m / 20, true);
+    if (hudCount)
+        drawBatches3d(filmRP, shadowItems3d + (nearShadowCount + farShadowCount) * 20,
+                      hudCount, nearShadowCount + farShadowCount, true);
     wgpuRenderPassEncoderEnd(filmRP);
     wgpuRenderPassEncoderRelease(filmRP);
 

@@ -14,9 +14,8 @@ static TerrainRange3d *terrainRange3d(size_t first, size_t count) {
     return NULL;
 }
 
-static void reduceTerrain3d(TerrainRange3d *range, g2_v4 *bank) {
-    const g2_v4 *src = bank + 2 * range->first;
-    g2_v4 *dst = bank + 2 * range->reducedFirst;
+static void reduceTerrain3d(TerrainRange3d *range, const g2_v4 *srcBank, g2_v4 *dst) {
+    const g2_v4 *src = srcBank + 2 * range->first;
     g2_v3 lo = v3_make(INFINITY, INFINITY, INFINITY);
     g2_v3 hi = v3_make(-INFINITY, -INFINITY, -INFINITY);
     for (size_t i = 0; i < range->count; i++) {
@@ -62,34 +61,183 @@ static void reduceTerrain3d(TerrainRange3d *range, g2_v4 *bank) {
 }
 
 static float *meshCPU3d;
+static size_t meshCPUCap3d;
 static size_t meshBytes3d;
+static size_t meshCap3d;
+static size_t lastDiffByte3d;
+static size_t lastUnchangedVerts3d;
+static float *terrainCPU3d;
+static size_t terrainCPUCap3d;
+static size_t terrainBaseVert3d;
+static size_t terrainTotalVerts3d;
+static bool terrainInitialized3d;
 
-static WGPUBuffer meshBank3d(const float *vertices, size_t n, const float *items, size_t count) {
-    terrainRangeCount3d = 0;
-    originalSize3d = n * sizeof(float);
-    size_t capacity = n / 8;
-    if (terrainEnabled3d) for (size_t i = 0; i < count && terrainRangeCount3d < 128; i++) {
-        const float *r = items + 20 * i;
-        if ((r[18] != 2.f && r[18] != 3.f) || r[17] < 60.f) continue;
-        size_t first = (size_t)r[16], size = (size_t)r[17];
-        if (capacity + size > n / 4 || terrainRange3d(first, size)) continue;
-        terrainRanges3d[terrainRangeCount3d++] = (TerrainRange3d){first, size, capacity, 0, {0, 0, 0}};
-        capacity += size;
+static void closeTerrain3d(void) {
+    free(meshCPU3d); meshCPU3d = NULL;
+    free(terrainCPU3d); terrainCPU3d = NULL;
+    meshCPUCap3d = meshBytes3d = meshCap3d = originalSize3d = 0;
+    lastDiffByte3d = lastUnchangedVerts3d = 0;
+    terrainRangeCount3d = terrainCPUCap3d = terrainBaseVert3d = terrainTotalVerts3d = 0;
+    terrainInitialized3d = false;
+}
+
+static size_t firstDiffByte3d(const uint8_t *a, const uint8_t *b, size_t len, size_t hint) {
+    size_t off = 0;
+    // Fast path: check the previously-unchanged static prefix in one SIMD memcmp.
+    if (hint > 0 && hint <= len && memcmp(a, b, hint) == 0) {
+        off = hint;
     }
-    size_t totalBytes = capacity * 8 * sizeof(float);
-    float *staging = (float *)malloc(totalBytes);
-    if (!staging) return NULL;
-    memcpy(staging, vertices, originalSize3d);
-    for (size_t i = 0; i < terrainRangeCount3d; i++) reduceTerrain3d(terrainRanges3d + i, (g2_v4 *)staging);
-    free(meshCPU3d);
-    meshCPU3d = (float *)malloc(originalSize3d);
-    if (meshCPU3d) memcpy(meshCPU3d, vertices, originalSize3d);
-    meshBytes3d = totalBytes;
-    WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
-    bd.size = totalBytes;
-    bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
-    WGPUBuffer buf = wgpuDeviceCreateBuffer(wgpuDev, &bd);
-    if (buf) wgpuQueueWriteBuffer(wgpuQueue, buf, 0, staging, totalBytes);
-    free(staging);
-    return buf;
+    const size_t chunk = 4096;
+    while (off + chunk <= len) {
+        if (memcmp(a + off, b + off, chunk) != 0) break;
+        off += chunk;
+    }
+    while (off < len && a[off] == b[off]) ++off;
+    return off & ~(size_t)3;
+}
+
+static bool updateMeshBank3d(WGPUBuffer *buf, const float *vertices, size_t n,
+                             const float *items, size_t count) {
+    size_t origBytes = n * sizeof(float);
+    size_t origVerts = n / 8;
+    size_t commonBytes = (meshCPU3d && originalSize3d < origBytes) ? originalSize3d : (meshCPU3d ? origBytes : 0);
+    size_t diffByte = (*buf && meshCPU3d)
+        ? firstDiffByte3d((const uint8_t *)meshCPU3d, (const uint8_t *)vertices, commonBytes, lastDiffByte3d)
+        : 0;
+    lastUnchangedVerts3d = diffByte / (8 * sizeof(float));
+
+    if (*buf && meshCPU3d && origBytes == originalSize3d && diffByte == origBytes) {
+        return true;
+    }
+    lastDiffByte3d = diffByte;
+
+    typedef struct { size_t first, count; } TerrainCand3d;
+    TerrainCand3d cands[128];
+    size_t candCount = 0;
+    size_t candTotalVerts = 0;
+    if (terrainEnabled3d && items && count > 0) {
+        for (size_t i = 0; i < count && candCount < 128; i++) {
+            const float *r = items + 20 * i;
+            if ((r[18] != 2.f && r[18] != 3.f) || r[17] < 60.f) continue;
+            size_t first = (size_t)r[16], size = (size_t)r[17];
+            if (origVerts + candTotalVerts + size > n / 4) continue;
+            bool dup = false;
+            for (size_t j = 0; j < candCount; j++) {
+                if (cands[j].first == first && cands[j].count == size) { dup = true; break; }
+            }
+            if (dup) continue;
+            cands[candCount++] = (TerrainCand3d){first, size};
+            candTotalVerts += size;
+        }
+    }
+
+    size_t unchangedVerts = diffByte / (8 * sizeof(float));
+    bool terrainSame = (*buf != NULL) && terrainInitialized3d && (candCount == terrainRangeCount3d);
+    if (terrainSame) {
+        for (size_t i = 0; i < candCount; i++) {
+            if (cands[i].first != terrainRanges3d[i].first ||
+                cands[i].count != terrainRanges3d[i].count ||
+                cands[i].first + cands[i].count > unchangedVerts) {
+                terrainSame = false;
+                break;
+            }
+        }
+    }
+
+    bool needTerrainUpload = false;
+    if (!terrainSame) {
+        terrainRangeCount3d = candCount;
+        terrainTotalVerts3d = candTotalVerts;
+        // Leave headroom between dynamic vertices and cached coarse terrain so small
+        // tail growth does not relocate or re-upload the static coarse terrain block.
+        terrainBaseVert3d = candTotalVerts ? (origVerts + 8192) : origVerts;
+        size_t tBytes = candTotalVerts * 8 * sizeof(float);
+        if (tBytes > terrainCPUCap3d) {
+            free(terrainCPU3d);
+            terrainCPU3d = (float *)malloc(tBytes);
+            if (!terrainCPU3d) { terrainCPUCap3d = 0; terrainRangeCount3d = 0; return false; }
+            terrainCPUCap3d = tBytes;
+        }
+        if (tBytes) memset(terrainCPU3d, 0, tBytes);
+        size_t off = 0;
+        for (size_t i = 0; i < candCount; i++) {
+            terrainRanges3d[i] = (TerrainRange3d){
+                cands[i].first, cands[i].count, terrainBaseVert3d + off, 0, {0, 0, 0}
+            };
+            reduceTerrain3d(terrainRanges3d + i, (const g2_v4 *)vertices,
+                            (g2_v4 *)(terrainCPU3d + off * 8));
+            off += cands[i].count;
+        }
+        terrainInitialized3d = true;
+        needTerrainUpload = (candTotalVerts > 0);
+    } else if (terrainTotalVerts3d > 0 && origVerts > terrainBaseVert3d) {
+        size_t newBase = origVerts + 8192;
+        size_t off = 0;
+        for (size_t i = 0; i < terrainRangeCount3d; i++) {
+            terrainRanges3d[i].reducedFirst = newBase + off;
+            off += terrainRanges3d[i].count;
+        }
+        terrainBaseVert3d = newBase;
+        needTerrainUpload = true;
+    }
+
+    size_t endVerts = origVerts;
+    if (terrainTotalVerts3d > 0 && terrainBaseVert3d + terrainTotalVerts3d > endVerts) {
+        endVerts = terrainBaseVert3d + terrainTotalVerts3d;
+    }
+    size_t neededBytes = endVerts * 8 * sizeof(float);
+    bool recreated = false;
+    if (!*buf || neededBytes > meshCap3d) {
+        if (*buf) wgpuBufferRelease(*buf);
+        size_t newCap = neededBytes + (neededBytes >> 2);
+        if (meshCap3d > 0 && newCap < meshCap3d + (meshCap3d >> 1)) {
+            newCap = meshCap3d + (meshCap3d >> 1);
+        }
+        newCap = (newCap + 31u) & ~(size_t)31u;
+        WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
+        bd.size = newCap;
+        bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+        *buf = wgpuDeviceCreateBuffer(wgpuDev, &bd);
+        if (!*buf) { meshCap3d = 0; meshBytes3d = 0; return false; }
+        meshCap3d = newCap;
+        recreated = true;
+    }
+    meshBytes3d = neededBytes;
+
+    if (recreated) {
+        wgpuQueueWriteBuffer(wgpuQueue, *buf, 0, vertices, origBytes);
+        if (terrainTotalVerts3d > 0) {
+            wgpuQueueWriteBuffer(wgpuQueue, *buf, terrainBaseVert3d * 8 * sizeof(float),
+                                 terrainCPU3d, terrainTotalVerts3d * 8 * sizeof(float));
+        }
+    } else {
+        if (diffByte < origBytes) {
+            wgpuQueueWriteBuffer(wgpuQueue, *buf, diffByte,
+                                 (const uint8_t *)vertices + diffByte, origBytes - diffByte);
+        }
+        if (needTerrainUpload && terrainTotalVerts3d > 0) {
+            wgpuQueueWriteBuffer(wgpuQueue, *buf, terrainBaseVert3d * 8 * sizeof(float),
+                                 terrainCPU3d, terrainTotalVerts3d * 8 * sizeof(float));
+        }
+    }
+
+    if (origBytes > meshCPUCap3d) {
+        size_t newCap = origBytes + (origBytes >> 2);
+        float *next = (float *)realloc(meshCPU3d, newCap);
+        if (!next) {
+            free(meshCPU3d);
+            meshCPU3d = NULL;
+            meshCPUCap3d = 0;
+            originalSize3d = 0;
+            return true;
+        }
+        meshCPU3d = next;
+        meshCPUCap3d = newCap;
+        if (diffByte > originalSize3d) diffByte = 0;
+    }
+    if (diffByte < origBytes) {
+        memcpy((uint8_t *)meshCPU3d + diffByte, (const uint8_t *)vertices + diffByte, origBytes - diffByte);
+    }
+    originalSize3d = origBytes;
+    return true;
 }

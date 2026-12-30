@@ -24,8 +24,10 @@ static uint32_t surfW, surfH;
 static char *capturePath;
 static WGPUTexture outputTex;
 static WGPUTextureView outputView;
-static WGPUBuffer readbackBuf;
-static size_t readbackCap;
+static WGPUBuffer readbackBuf[2];
+static size_t readbackCap[2];
+static bool readbackPending[2];
+static uint32_t readbackIdx;
 #if !defined(__APPLE__) || defined(G2_TEST_PRESENT_BLIT)
 #define G2_USE_PRESENT_BLIT 1
 static WGPURenderPipeline presentPipe;
@@ -233,7 +235,10 @@ static int mapBufferSync(WGPUBuffer buf, size_t size) {
     cb.callback = onMapDone;
     cb.userdata1 = &req;
     wgpuBufferMapAsync(buf, WGPUMapMode_Read, 0, size, cb);
-    while (!req.done) wgpuDevicePoll(wgpuDev, true, NULL);
+    while (!req.done) {
+        wgpuDevicePoll(wgpuDev, false, NULL);
+        if (!req.done) SDL_DelayPrecise(200000);
+    }
     return req.status == WGPUMapAsyncStatus_Success ? 0 : 1;
 }
 
@@ -320,70 +325,116 @@ static int finishWgpuFrame(WGPUCommandEncoder enc, WGPUTextureView targetView, W
 #include "wgpu_2d.inc"
 #include "wgpu_render3d.inc"
 
-static int saveCaptureFrame(void) {
+static MapReq readbackReq[2];
+
+static int writeCaptureStreamSlot(uint32_t slot) {
     uint32_t w = g2Width, h = g2Height;
     uint32_t rawRow = w * 4;
     uint32_t alignedRow = (rawRow + 255u) & ~255u;
     size_t bufSize = (size_t)alignedRow * h;
-    if (mapBufferSync(readbackBuf, bufSize) != 0) return report("capture map failed");
-    const uint8_t *mapped = (const uint8_t *)wgpuBufferGetConstMappedRange(readbackBuf, 0, bufSize);
-    if (!mapped) { wgpuBufferUnmap(readbackBuf); return report("capture read failed"); }
-
+    while (!readbackReq[slot].done) {
+        wgpuDevicePoll(wgpuDev, false, NULL);
+        if (!readbackReq[slot].done) SDL_DelayPrecise(200000);
+    }
+    readbackPending[slot] = false;
+    if (readbackReq[slot].status != WGPUMapAsyncStatus_Success) return report("capture map failed");
+    const uint8_t *mapped = (const uint8_t *)wgpuBufferGetConstMappedRange(readbackBuf[slot], 0, bufSize);
+    if (!mapped) { wgpuBufferUnmap(readbackBuf[slot]); return report("capture read failed"); }
     int rc = 0;
-    if (strcmp(capturePath, "-") == 0) {
-        if (alignedRow == rawRow) {
-            if (fwrite(mapped, (size_t)rawRow * h, 1, stdout) != 1) rc = report("stream write failed");
-        } else {
-            for (uint32_t y = 0; y < h; ++y) {
-                if (fwrite(mapped + (size_t)y * alignedRow, rawRow, 1, stdout) != 1) {
-                    rc = report("stream write failed");
-                    break;
-                }
-            }
-        }
+    if (alignedRow == rawRow) {
+        if (fwrite(mapped, (size_t)rawRow * h, 1, stdout) != 1) rc = report("stream write failed");
     } else {
-        uint8_t *rgba = (uint8_t *)malloc((size_t)rawRow * h);
-        if (!rgba) rc = report("PNG buffer allocation failed");
-        else {
-            bool isBGRA = (g2SurfaceFormat == WGPUTextureFormat_BGRA8Unorm);
-            for (uint32_t y = 0; y < h; ++y) {
-                const uint8_t *src = mapped + (size_t)y * alignedRow;
-                uint8_t *dst = rgba + (size_t)y * rawRow;
-                if (isBGRA) {
-                    for (uint32_t x = 0; x < w; ++x) {
-                        dst[x * 4 + 0] = src[x * 4 + 2];
-                        dst[x * 4 + 1] = src[x * 4 + 1];
-                        dst[x * 4 + 2] = src[x * 4 + 0];
-                        dst[x * 4 + 3] = src[x * 4 + 3];
-                    }
-                } else {
-                    memcpy(dst, src, rawRow);
-                }
+        for (uint32_t y = 0; y < h; ++y) {
+            if (fwrite(mapped + (size_t)y * alignedRow, rawRow, 1, stdout) != 1) {
+                rc = report("stream write failed");
+                break;
             }
-            if (g2_write_png_rgba(capturePath, w, h, rgba) != 0) rc = report("PNG write failed");
-            free(rgba);
         }
     }
-    wgpuBufferUnmap(readbackBuf);
+    wgpuBufferUnmap(readbackBuf[slot]);
+    return rc;
+}
+
+static void flushCaptureStream(void) {
+    if (!wgpuDev) return;
+    uint32_t first = readbackIdx & 1u;
+    if (readbackPending[first]) (void)writeCaptureStreamSlot(first);
+    if (readbackPending[first ^ 1u]) (void)writeCaptureStreamSlot(first ^ 1u);
+}
+
+static int saveCaptureFrame(uint32_t slot) {
+    uint32_t w = g2Width, h = g2Height;
+    uint32_t rawRow = w * 4;
+    uint32_t alignedRow = (rawRow + 255u) & ~255u;
+    size_t bufSize = (size_t)alignedRow * h;
+    if (strcmp(capturePath, "-") == 0) {
+        readbackReq[slot] = (MapReq){ false, WGPUMapAsyncStatus_Error };
+        WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+        cb.mode = WGPUCallbackMode_AllowSpontaneous;
+        cb.callback = onMapDone;
+        cb.userdata1 = &readbackReq[slot];
+        wgpuBufferMapAsync(readbackBuf[slot], WGPUMapMode_Read, 0, bufSize, cb);
+        readbackPending[slot] = true;
+        readbackIdx++;
+        uint32_t prev = readbackIdx & 1u;
+        if (readbackPending[prev]) return writeCaptureStreamSlot(prev);
+        return 0;
+    }
+    if (mapBufferSync(readbackBuf[slot], bufSize) != 0) return report("capture map failed");
+    const uint8_t *mapped = (const uint8_t *)wgpuBufferGetConstMappedRange(readbackBuf[slot], 0, bufSize);
+    if (!mapped) { wgpuBufferUnmap(readbackBuf[slot]); return report("capture read failed"); }
+
+    int rc = 0;
+    uint8_t *rgba = (uint8_t *)malloc((size_t)rawRow * h);
+    if (!rgba) rc = report("PNG buffer allocation failed");
+    else {
+        bool isBGRA = (g2SurfaceFormat == WGPUTextureFormat_BGRA8Unorm);
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t *src = mapped + (size_t)y * alignedRow;
+            uint8_t *dst = rgba + (size_t)y * rawRow;
+            if (isBGRA) {
+                for (uint32_t x = 0; x < w; ++x) {
+                    dst[x * 4 + 0] = src[x * 4 + 2];
+                    dst[x * 4 + 1] = src[x * 4 + 1];
+                    dst[x * 4 + 2] = src[x * 4 + 0];
+                    dst[x * 4 + 3] = src[x * 4 + 3];
+                }
+            } else {
+                memcpy(dst, src, rawRow);
+            }
+        }
+        if (g2_write_png_rgba(capturePath, w, h, rgba) != 0) rc = report("PNG write failed");
+        free(rgba);
+    }
+    wgpuBufferUnmap(readbackBuf[slot]);
     return rc;
 }
 
 static int finishWgpuFrame(WGPUCommandEncoder enc, WGPUTextureView targetView, WGPUTexture surfTex) {
+    uint32_t captureSlot = 0;
     if (capturePath) {
+        bool isStream = (strcmp(capturePath, "-") == 0);
+        captureSlot = isStream ? (readbackIdx & 1u) : 0u;
+        if (isStream && readbackPending[captureSlot]) {
+            if (writeCaptureStreamSlot(captureSlot) != 0) {
+                wgpuCommandEncoderRelease(enc);
+                return 1;
+            }
+        }
         uint32_t alignedRow = ((g2Width * 4) + 255u) & ~255u;
         size_t bufSize = (size_t)alignedRow * g2Height;
-        if (bufSize > readbackCap) {
-            if (readbackBuf) wgpuBufferRelease(readbackBuf);
+        if (bufSize > readbackCap[captureSlot]) {
+            if (readbackBuf[captureSlot]) wgpuBufferRelease(readbackBuf[captureSlot]);
             WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
             bd.size = bufSize;
             bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
-            readbackBuf = wgpuDeviceCreateBuffer(wgpuDev, &bd);
-            readbackCap = bufSize;
+            readbackBuf[captureSlot] = wgpuDeviceCreateBuffer(wgpuDev, &bd);
+            readbackCap[captureSlot] = bufSize;
         }
         WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         src.texture = outputTex;
         WGPUTexelCopyBufferInfo dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
-        dst.buffer = readbackBuf;
+        dst.buffer = readbackBuf[captureSlot];
         dst.layout.bytesPerRow = alignedRow;
         dst.layout.rowsPerImage = g2Height;
         WGPUExtent3D ext = { g2Width, g2Height, 1 };
@@ -425,7 +476,7 @@ static int finishWgpuFrame(WGPUCommandEncoder enc, WGPUTextureView targetView, W
     wgpuCommandEncoderRelease(enc);
     wgpuQueueSubmit(wgpuQueue, 1, &cmd);
     wgpuCommandBufferRelease(cmd);
-    if (capturePath) return saveCaptureFrame();
+    if (capturePath) return saveCaptureFrame(captureSlot);
     wgpuSurfacePresent(wgpuSurface);
 #ifndef G2_USE_PRESENT_BLIT
     if (targetView) wgpuTextureViewRelease(targetView);
@@ -457,6 +508,8 @@ void g2_close(void) {
     rendererOpen = false;
     windowOpen = false;
     windowFocused = false;
+    nextFrameTime = 0.0;
+    flushCaptureStream();
     stopAudio();
     close3d();
     close2d();
@@ -468,8 +521,12 @@ void g2_close(void) {
 #endif
     if (outputView) { wgpuTextureViewRelease(outputView); outputView = NULL; }
     if (outputTex) { wgpuTextureRelease(outputTex); outputTex = NULL; }
-    if (readbackBuf) { wgpuBufferRelease(readbackBuf); readbackBuf = NULL; }
-    readbackCap = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (readbackBuf[i]) { wgpuBufferRelease(readbackBuf[i]); readbackBuf[i] = NULL; }
+        readbackCap[i] = 0;
+        readbackPending[i] = false;
+    }
+    readbackIdx = 0;
     if (wgpuSurface) { wgpuSurfaceUnconfigure(wgpuSurface); wgpuSurfaceRelease(wgpuSurface); wgpuSurface = NULL; }
     platformDestroySurfaceResources();
     if (sdlWindow) { SDL_DestroyWindow(sdlWindow); sdlWindow = NULL; }
@@ -624,7 +681,7 @@ static int setupRenderer(uint64_t w, uint64_t h, const char *shader, const char 
     updateLetterboxRect(resizable);
     windowOpen = true;
     windowFocused = true;
-    nextFrameTime = nowSeconds();
+    nextFrameTime = 0.0;
     return 0;
 }
 
@@ -680,10 +737,26 @@ static unsigned pollSurface(bool combat) {
     bool resizable = hasSprites2d || depth3d != NULL;
     updateLetterboxRect(resizable);
 
-    double delay = nextFrameTime - nowSeconds();
-    if (delay > 0.0) SDL_DelayNS((Uint64)(delay * 1e9));
+    const double framePeriod = 1.0 / 60.0;
     double now = nowSeconds();
-    nextFrameTime = fmax(nextFrameTime + 1.0 / 60.0, now);
+    if (nextFrameTime <= 0.0) {
+        nextFrameTime = now + framePeriod;
+    } else {
+        double delay = nextFrameTime - now;
+        if (delay > 0.0) {
+            if (delay > framePeriod * 2.0) delay = framePeriod;
+            SDL_DelayPrecise((Uint64)(delay * 1e9));
+            now = nowSeconds();
+        }
+        // Keep steady 60 Hz cadence across normal jitter, but reset cleanly if
+        // stalled by more than one frame (e.g. pause, window drag, VSync phase)
+        // so we neither accumulate drift nor burst-run frames back-to-back.
+        if (now - nextFrameTime > framePeriod) {
+            nextFrameTime = now + framePeriod;
+        } else {
+            nextFrameTime += framePeriod;
+        }
+    }
 
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {

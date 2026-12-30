@@ -57,9 +57,61 @@ static void closeSkin3d(void) {
     skinSrcCap = skinRowCap = skinOutCap = 0;
 }
 
+static int skin3dCPU(const float *src, size_t faces, const float *rows, uint32_t joints, float *dst) {
+    for (size_t id = 0; id < faces; ++id) {
+        const float *fsrc = src + 39 * id;
+        float vx[3], vy[3], vz[3];
+        for (size_t j = 0; j < 3; ++j) {
+            const float *vsrc = fsrc + 13 * j;
+            float px = vsrc[0], py = vsrc[1], pz = vsrc[2];
+            float qx = 0.f, qy = 0.f, qz = 0.f;
+            for (size_t k = 0; k < 4; ++k) {
+                float jf = vsrc[5 + k];
+                if (!(jf >= 0.f) || jf >= (float)joints) return -1;
+                uint32_t ji = (uint32_t)jf;
+                if (ji >= joints) return -1;
+                float w = vsrc[9 + k];
+                const float *rm = rows + (size_t)ji * 12;
+                qx += (rm[0] * px + rm[1] * py + rm[2] * pz + rm[3]) * w;
+                qy += (rm[4] * px + rm[5] * py + rm[6] * pz + rm[7]) * w;
+                qz += (rm[8] * px + rm[9] * py + rm[10] * pz + rm[11]) * w;
+            }
+            vx[j] = qx; vy[j] = qy; vz[j] = qz;
+        }
+        float e1x = vx[1] - vx[0], e1y = vy[1] - vy[0], e1z = vz[1] - vz[0];
+        float e2x = vx[2] - vx[0], e2y = vy[2] - vy[0], e2z = vz[2] - vz[0];
+        float cx = e1y * e2z - e1z * e2y;
+        float cy = e1z * e2x - e1x * e2z;
+        float cz = e1x * e2y - e1y * e2x;
+        float len2 = cx * cx + cy * cy + cz * cz;
+        if (!(len2 > 1e-24f) || !isfinite(len2)) return -1;
+        float invLen = 1.f / sqrtf(len2);
+        float nx = cx * invLen, ny = cy * invLen, nz = cz * invLen;
+        if (!isfinite(nx) || !isfinite(ny) || !isfinite(nz)) return -1;
+        float *fdst = dst + 24 * id;
+        for (size_t j = 0; j < 3; ++j) {
+            float u = fsrc[13 * j + 3];
+            float v = fsrc[13 * j + 4];
+            if (!isfinite(vx[j]) || !isfinite(vy[j]) || !isfinite(vz[j]) ||
+                !isfinite(u) || !isfinite(v)) return -1;
+            float *vdst = fdst + 8 * j;
+            vdst[0] = vx[j]; vdst[1] = vy[j]; vdst[2] = vz[j]; vdst[3] = u;
+            vdst[4] = nx;    vdst[5] = ny;    vdst[6] = nz;    vdst[7] = v;
+        }
+    }
+    return 0;
+}
+
 int g2_skin3d(const float *src, size_t n, const float *rows, size_t r, float *dst, size_t m) {
     if (!src || !rows || !dst || !n || n % 39 || n > UINT32_MAX || m != (n / 39) * 24 ||
         !r || r % 12 || r > 65536 * 12) return -1;
+    size_t faces = n / 39;
+    uint32_t joints = (uint32_t)(r / 12);
+    const char *gpuEnv = getenv("G3_GPU_SKIN");
+    bool forceGpu = gpuEnv && atoi(gpuEnv) != 0;
+    if (!forceGpu && faces <= 16384) {
+        return skin3dCPU(src, faces, rows, joints, dst);
+    }
     if (ensureWgpuDevice() != 0) return -1;
     if (!skinPipe) {
         WGPUShaderModule mod = makeShaderWGSL(skinWGSL, "skin3d");
