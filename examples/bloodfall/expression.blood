@@ -41,11 +41,12 @@ fn Blade.expression(b: Blade, tick: u64, end: u64) -> Expression {
     let open = (0.948-0.272*tense+0.28*shock)*(1.0-0.92*hurt)*(1.0-blink)*(1.0-defeated)
     open = std.f64.clamp(open,0.0,1.04)
     let jaw = std.f64.max(hurt*0.89,std.f64.max(shock*0.64,std.f64.max(strain*0.36,effort*(if b.heavy { 1.0 } else { 0.54 }))))*(1.0-defeated)
+    let roll_sway = if b.motion.legacy { 0.0 } else { 0.14*b.motion.head_roll }
     Expression {
         tense, open, jaw, pain: std.f64.max(hurt,strain*0.42)
         glance: std.f64.clamp(-b.motion.gaze*0.031+0.009*b.motion.key.torso.x,-0.013,0.013)
         elevation: std.f64.clamp(b.motion.glance-0.63*b.motion.incline,-0.375,0.375)
-        sway: b.motion.hair+0.008*sin(tick.to_f64()*0.13)+0.031*b.motion.key.torso.z-0.101*b.velocity.dot(b.facing().x)
+        sway: b.motion.hair+0.008*sin(tick.to_f64()*0.13)+0.031*b.motion.key.torso.z-0.101*b.velocity.dot(b.facing().x)-roll_sway
     }
 }
 

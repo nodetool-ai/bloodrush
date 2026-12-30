@@ -175,6 +175,14 @@ fn Blade.cut_pose(b: Blade, rest: Key) -> Key {
         k.shift = mix3(b.motion.from.shift,c.coil.shift,ease(1.45*u))
         if b.hop>0 { k.shift = mix3(b.jump_key(rest).shift,k.shift,ease(1.0-b.windup.to_f64()/9.0)) }
         k.pelvis = k.pelvis+(c.contact.pelvis-k.pelvis)*0.37*ease(1.0-b.windup.to_f64()/5.0)
+        if !b.motion.legacy {
+            // Hips begin opening before the shoulders while the chest holds
+            // a brief counter-coil to load the waist.
+            let unwind = ease(1.0-b.windup.to_f64()/5.2)
+            k.pelvis = k.pelvis+(c.contact.pelvis-k.pelvis)*0.14*unwind
+            let twist_dir = if c.contact.torso.x>=c.coil.torso.x { 1.0 } else { -1.0 }
+            k.torso.x = k.torso.x-0.075*twist_dir*sin(3.14159*unwind)
+        }
         if b.art==.Thrust || b.art==.IceFang {
             let drive = ease(1.0-b.windup.to_f64()/4.6)
             k.torso.x = k.torso.x+0.37*drive
@@ -201,12 +209,26 @@ fn Blade.cut_pose(b: Blade, rest: Key) -> Key {
             k.torso = mix3(c.coil.torso,c.contact.torso,ease(0.34+0.66*u))
             k.shift = mix3(c.coil.shift,c.contact.shift,ease(0.398+0.602*u))
             k.reach = k.reach.add(v(-0.164,0.063,0.0).scale(sin(3.14159*u)))
+        } else if !b.motion.legacy {
+            // Hip-before-shoulder counter-rotation: pelvis leads through the
+            // waist while shoulders lag briefly and whip into contact at u == 1.
+            let hip_u = ease(0.58+0.52*u)
+            let hip_lead = ease((u-0.45)/0.55)
+            k.pelvis = c.coil.pelvis+(c.contact.pelvis-c.coil.pelvis)*hip_u
+                +(c.finish.pelvis-c.contact.pelvis)*0.12*hip_lead
+            let chest_u = u*u*(2.2-1.2*u)
+            k.torso.x = c.coil.torso.x+(c.contact.torso.x-c.coil.torso.x)*chest_u
         }
     } else {
         let extent = if b.art==.Thrust || b.art==.IceFang { if b.motion.passed { 3.0 } else { 2.0 } }
             else if b.art==.Moon || b.art==.Sweep || b.art.powered() { 6.0 } else { 4.0 }
         let u = std.f64.min(1.0,t/extent)
         k = c.contact.blend(c.finish,ease(u))
+        if !b.motion.legacy {
+            let hip_done = ease(std.f64.min(1.0,t/(extent*0.8)))
+            k.pelvis = c.contact.pelvis+(c.finish.pelvis-c.contact.pelvis)*hip_done
+            k.torso.x = k.torso.x+(c.finish.torso.x-c.contact.torso.x)*0.055*sin(3.14159*u)
+        }
         k.steel = mix3(c.contact.steel,c.finish.steel,u*(1.701-0.701*u))
         k.steel = k.steel.add(b.motion.correction.scale((1.0-u)*(1.0-u)))
         k.hands = mix3(c.contact.hands,c.finish.hands,u*(1.62-0.62*u))
@@ -219,17 +241,18 @@ fn Blade.cut_pose(b: Blade, rest: Key) -> Key {
         let relax = ease(progress)
         if b.motion.following {
             // Keep long holds alive with a slight overshoot, sinking settle,
-            // and breath before pushing through the rear leg into recovery.
+            // and breath that carries smoothly into early recovery.
             if !b.motion.legacy && t>extent && hold>extent {
                 let s = std.f64.clamp((t-extent)/(hold-extent),0.0,1.0)
+                let carry = 1.0-ease(progress*1.35)
                 let over = sin(3.14159*std.f64.clamp(s*1.45,0.0,1.0))*(1.0-s)
-                let breath = sin(3.14159*s)
-                let sink = ease(s)*(1.0-ease(progress*1.15))
-                k.shift.y = k.shift.y-0.052*breath-0.032*sink
-                k.torso.x = k.torso.x+0.105*over
-                k.torso.y = k.torso.y+0.092*breath+0.058*over
-                k.hands.y = k.hands.y-0.044*over-0.036*sink
-                k.steel.y = k.steel.y-0.105*over-0.068*sink
+                let breath = sin(3.14159*s)*carry
+                let sink = ease(s)*carry
+                k.shift.y = k.shift.y-0.088*breath-0.056*sink
+                k.torso.x = k.torso.x+0.17*over
+                k.torso.y = k.torso.y+0.155*breath+0.095*over
+                k.hands.y = k.hands.y-0.078*over-0.064*sink
+                k.steel.y = k.steel.y-0.185*over-0.118*sink
             }
             // Push through the rear leg, unwind the trunk, then collect
             // the blade. Keep the point moving until just before control.
@@ -272,6 +295,10 @@ struct Motion {
     heading: f64 = 0.0
     hair: f64 = 0.0
     flutter: f64 = 0.0
+    head_pitch: f64 = 0.0
+    head_pitch_v: f64 = 0.0
+    head_roll: f64 = 0.0
+    head_roll_v: f64 = 0.0
     gaze: f64 = 0.0
     incline: f64 = 0.0
     glance: f64 = 0.0
@@ -351,6 +378,13 @@ fn Blade.relaxed(b: Blade, time: f64) -> Key {
         ready.steel = v(-0.745,0.099+0.062*breath,-0.36)
         ready.hands = v(-0.245,-0.247,-0.471)
         ready.shift.y = ready.shift.y-0.068
+    }
+    if !b.motion.legacy {
+        // Subtle living weight settle and hand breathing across all stances.
+        let sway = sin(t*0.52-0.4)
+        ready.shift.x = ready.shift.x+0.011*sway
+        ready.torso.z = ready.torso.z-0.016*sway+0.01*sin(t-0.35)
+        if b.style!=0 { ready.hands.y = ready.hands.y+0.009*inhale }
     }
     let pace = b.motion.pace
     if pace>0.001 {
@@ -461,14 +495,15 @@ fn Blade.reaction_pose(b: Blade, rest: Key) -> Key {
         // clear of the helmet, then let the body straighten before the hands.
         let slack = b.reaction_span().to_f64()
         let sag = ease((age-6.0)/12.0)
-        let drift = sin(std.f64.max(0.0,age-6.0)*0.22)*sag*(1.0-ease((age-(slack-15.0))/7.0))
-        shocked.shift = v(-0.088,-0.072-0.138*sag-0.046*drift,0.148+0.092*sag)
-        shocked.pelvis = -0.18-0.09*sag
-        shocked.torso = v(-0.64+0.12*sag,-0.32+0.25*sag+0.095*drift,0.22-0.07*sag)
-        shocked.hands = v(0.36-0.14*sag,0.14-0.42*sag-0.048*drift,-0.34-0.05*sag)
-        shocked.steel = v(1.22-0.54*sag,0.98-1.36*sag-0.12*drift,1.08-0.36*sag)
+        let phase = std.f64.max(0.0,age-5.0)
+        let drift = (sin(phase*0.33)+0.32*sin(phase*0.61-0.4))*sag*(1.0-ease((age-(slack-11.0))/7.0))
+        shocked.shift = v(-0.088-0.028*drift,-0.072-0.138*sag-0.105*drift,0.148+0.092*sag+0.042*drift)
+        shocked.pelvis = -0.18-0.09*sag+0.065*drift
+        shocked.torso = v(-0.54+0.15*sag+0.135*drift,-0.32+0.25*sag+0.225*drift,0.22-0.07*sag-0.068*drift)
+        shocked.hands = v(0.36-0.14*sag-0.058*drift,0.14-0.42*sag-0.108*drift,-0.34-0.05*sag-0.032*drift)
+        shocked.steel = v(1.22-0.54*sag-0.18*drift,0.98-1.36*sag-0.25*drift,1.08-0.36*sag-0.12*drift)
         shocked.loosen = 1.0
-        shocked.reach = v(-0.48,-0.04-0.16*sag,-0.22-0.08*sag)
+        shocked.reach = v(-0.48-0.04*drift,-0.04-0.16*sag-0.06*drift,-0.22-0.08*sag)
         let k = b.motion.from.blend(shocked,ease((age+0.39)/recoil))
         let hand_lag = ease((age-0.4)/5.5)
         k.hands = mix3(b.motion.from.hands,shocked.hands,hand_lag)
@@ -537,7 +572,20 @@ fn Blade.pose_key(b: Blade, tick: u64, end: u64) -> Key {
     let rest = b.relaxed(time)
     let k = rest.clone()
     if b.motion.wheel>0 {
-        return if b.motion.tumbling { b.tumble_key() } else { b.pivot_key() }
+        if b.motion.tumbling { return b.tumble_key() }
+        let k = b.pivot_key()
+        if !b.motion.legacy {
+            // Counter-lean upright and back during the cast (f621-f626) so the
+            // hero's head and face open cleanly behind the passing victim
+            // without touching foe.pos or the belt grip (wheel.age <= 16).
+            let wt = b.motion.wheel.to_f64()
+            let open = ease((wt-16.3)/3.8)*ease((29.5-wt)/5.0)
+            k.shift.y = k.shift.y+0.16*open
+            k.shift.z = k.shift.z+0.22*open
+            k.torso.y = k.torso.y-0.96*open
+            k.torso.z = k.torso.z-0.16*open
+        }
+        return k
     } else if b.motion.bound {
         return b.caught_key()
     } else if b.down>0 {

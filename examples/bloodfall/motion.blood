@@ -13,9 +13,12 @@ struct Edge {
 struct Form {
     hips: game2d.render3d.Pose
     pelvis: game2d.render3d.Pose
+    waist: game2d.render3d.Pose
     chest: game2d.render3d.Pose
     build: f64
     look: game2d.render3d.Pose
+    clavicle_l: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    clavicle_r: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
     grip: game2d.math3d.Vec3
     direction: game2d.math3d.Vec3
     bend: game2d.math3d.Vec3
@@ -197,11 +200,75 @@ fn Form.hand(f: Form, side: f64) -> game2d.math3d.Vec3 {
     palm
 }
 
-fn Form.shoulder(f: Form, side: f64) -> game2d.math3d.Vec3 {
+// Chest-local displacement of the shoulder socket driven by arm reach,
+// elevation, protraction, and breathing. side < 0 is left, side > 0 is right.
+fn Form.clavicle(f: Form, side: f64) -> game2d.math3d.Vec3 {
+    if side<0.0 { f.clavicle_l } else { f.clavicle_r }
+}
+
+// World-space pose of the left (side < 0) or right (side > 0) clavicle,
+// pivoted at the sternoclavicular joint and aimed toward Form.shoulder(side).
+fn Form.clavicle_pose(f: Form, side: f64) -> game2d.render3d.Pose {
+    let pivot_local = v(side*0.06*f.build,SHOULDER_Y,-0.019)
+    let pivot = f.chest.point(pivot_local)
+    let off = f.clavicle(side)
+    let vec = v(side*0.246*f.build+off.x,off.y,off.z)
+    let horiz = std.f64.sqrt(vec.x*vec.x+vec.z*vec.z)
+    let elev = std.f64.atan2(vec.y,std.f64.max(0.05,horiz))*side
+    let protract = std.f64.atan2(-vec.z,std.f64.max(0.05,side*vec.x))*side
+    let pose = f.chest.child(game2d.render3d.Pose.at(pivot_local,protract,0.0,elev))
+    pose.pos = pivot
+    pose
+}
+
+priv fn Form.solve_clavicle(f: Form, side: f64, legacy: bool, breath_y: f64, breath_z: f64) -> game2d.math3d.Vec3 {
     let base = f.socket(side)
-    let reach = f.hand(side).sub(base)
-    let lift = ease((std.f64.sqrt(reach.len_sq())-0.541)/0.28)
-    base.add(reach.normalized().scale(0.083*lift))
+    let hand = f.hand(side)
+    let reach = hand.sub(base)
+    let dist = std.f64.sqrt(reach.len_sq())
+    let lift = ease((dist-0.541)/0.28)
+    let slide = reach.normalized().scale(0.083*lift)
+    let local_slide = v(slide.dot(f.chest.x),slide.dot(f.chest.y),slide.dot(f.chest.z))
+    if legacy { return local_slide }
+    let lx = reach.dot(f.chest.x)
+    let ly = reach.dot(f.chest.y)
+    let lz = reach.dot(f.chest.z)
+    let alive = 1.0-f.dead
+    // Elevate and draw slightly inward on overhead cuts and high guards.
+    let raise = ease((ly+0.14)/0.56)
+    let drop = ease((-0.34-ly)/0.28)
+    let elev = (0.048*raise-0.014*drop)*alive
+    // Protract forward on thrusts, extended guards, and cross-body cuts.
+    let fwd = ease((-lz-0.2)/0.48)
+    let cross = ease((-side*lx-0.04)/0.42)
+    let back = ease((lz-0.04)/0.35)
+    let protract = (0.036*fwd+0.028*cross-0.022*back)*alive
+    let inward = (0.022*raise+0.02*cross+0.012*fwd)*alive
+    let organic = v(-side*inward,elev+breath_y,-protract+breath_z)
+    let off = local_slide.add(organic.scale(1.0-0.55*lift))
+    let max_off = 0.098
+    if off.len_sq()>max_off*max_off { off = off.normalized().scale(max_off) }
+    let limit = HUMERUS+FOREARM-0.008
+    if hand.sub(base.add(f.chest.direction(off))).len_sq()>limit*limit {
+        if hand.sub(base.add(slide)).len_sq()<=limit*limit {
+            let lo: f64 = 0.0
+            let hi: f64 = 1.0
+            for _ in 0..6 {
+                let mid = 0.5*(lo+hi)
+                let probe = mix3(off,local_slide,mid)
+                if hand.sub(base.add(f.chest.direction(probe))).len_sq()>limit*limit { lo = mid }
+                else { hi = mid }
+            }
+            off = mix3(off,local_slide,hi)
+        } else {
+            off = local_slide
+        }
+    }
+    off
+}
+
+fn Form.shoulder(f: Form, side: f64) -> game2d.math3d.Vec3 {
+    f.socket(side).add(f.chest.direction(f.clavicle(side)))
 }
 
 fn Form.elbow(f: Form, side: f64) -> game2d.math3d.Vec3 {
@@ -298,8 +365,24 @@ fn Blade.form(b: Blade, time: f64, end: u64) -> Form {
         let up = std.f64.sqrt(std.f64.max(0.0,limit*limit-dx.x*dx.x-dx.z*dx.z))
         if dx.y>up { pelvis.pos.y = pelvis.pos.y-(dx.y-up) }
     }
+    let waist_yaw = k.pelvis+wrap_angle(torso.x-k.pelvis)*0.48
+    let waist = hips.child(game2d.render3d.Pose.at(pos,waist_yaw,-0.58*torso.y,0.62*torso.z))
+    waist.pos = pelvis.pos
     let chest = hips.child(game2d.render3d.Pose.at(pos,torso.x,-torso.y,torso.z))
     chest.pos = pelvis.pos
+    // Living idle breathing: subtle ribcage rise/fall and shoulder settle.
+    let quiet = if b.motion.legacy || b.slip>0 || b.motion.wheel>0 || b.down>0 || b.air>0 || b.motion.tumbling { 0.0 }
+        else { (1.0-dead)*(1.0-ease(b.motion.pace/0.6))*(1.0-load)*(1.0-dodge) }
+    let tb = time*2.85+b.style.to_f64()*0.887
+    let fatigue = 1.0-b.health.to_f64()/b.maximum.to_f64()
+    let inhale = sin(tb)+0.18*sin(2.0*tb-0.55)
+    let breath = (1.0+0.65*fatigue)*inhale*quiet
+    let breath_y = 0.008*breath
+    let breath_z = 0.003*sin(tb-0.6)*quiet
+    if quiet>0.0 {
+        waist.pos = pelvis.pos.add(waist.y.scale(0.005*breath))
+        chest.pos = pelvis.pos.add(chest.y.scale(0.011*breath))
+    }
     // Neck counter-rotation holds the opponent in view through the wind-up.
     let lag = if b.motion.reaction>0 { sin(0.368*b.motion.reaction.to_f64())*ease(1.0-b.motion.reaction.to_f64()/13.0) } else { 0.0 }
     let hit_snap = if !b.motion.legacy && b.motion.reaction>0 && !b.motion.deflected &&
@@ -324,11 +407,13 @@ fn Blade.form(b: Blade, time: f64, end: u64) -> Form {
         ease((23.0-age)/7.0)
     } else { 0.0 }
     let head_hold = 0.778-0.52*hit_snap-0.28*deflect_daze-0.58*flat_land
+    let head_follow_p = if b.motion.legacy || b.slip>0 || tuck_head { 0.0 } else { b.motion.head_pitch*(1.0-dead) }
+    let head_follow_r = if b.motion.legacy || b.slip>0 || tuck_head { 0.0 } else { b.motion.head_roll*(1.0-dead) }
     let look = game2d.render3d.Pose.at(v(0.0,0.736,-0.061),
         turn*(if tuck_head { 0.254 } else { 0.89 })*(1.0-dead)*(1.0-0.58*hit_snap-0.42*deflect_daze)
             +lag*b.motion.side*0.229+hit_snap*b.motion.side*0.28-deflect_daze*0.26,
-        (head_hold*torso.y-0.09+0.239*lag+0.26*hit_snap+0.14*deflect_daze+0.634*b.motion.incline-(if tuck_head { 0.16 } else { 0.0 }))*(1.0-dead)-0.25*dead,
-        -0.74*torso.z+0.18*dead-0.16*hit_snap*b.motion.side+0.14*deflect_daze)
+        (head_hold*torso.y-0.09+0.239*lag+0.26*hit_snap+0.14*deflect_daze+0.634*b.motion.incline-(if tuck_head { 0.16 } else { 0.0 }))*(1.0-dead)-0.25*dead+head_follow_p,
+        -0.74*torso.z+0.18*dead-0.16*hit_snap*b.motion.side+0.14*deflect_daze+head_follow_r)
     let tuck = ease((k.hands.y+0.022)/0.274)
     look.pos = look.pos.add(v(-0.027*tuck,-0.026*tuck,0.046*tuck))
     // Keep the brim below the lifted knee and let the incoming shoulder
@@ -348,7 +433,7 @@ fn Blade.form(b: Blade, time: f64, end: u64) -> Form {
     let spread = ease(b.motion.spread)
     let offhand = std.f64.max(std.f64.max(loose,spread),k.loosen)
     let gesture = if k.loosen>0.0 { k.reach } else { uniform(0.0) }
-    let f = Form { hips, pelvis, chest, look, build: b.build_scale(), grip: wrist,
+    let f = Form { hips, pelvis, waist, chest, look, build: b.build_scale(), grip: wrist,
         direction: hips.direction(axis), bend: hips.direction(edge), twist: torso.x, load, drive, dodge, dead, offhand, gesture, spread, release, impact: b.motion.side }
     if b.down>0 { f.brace_hand(b.motion.support,DOWN_TIME-b.down) }
     let hat = f.chest.child(f.look).child(hat_pose())
@@ -384,6 +469,8 @@ fn Blade.form(b: Blade, time: f64, end: u64) -> Form {
             f.bend = f.direction.cross(f.bend).cross(f.direction).normalized()
         }
     }
+    f.clavicle_l = f.solve_clavicle(-1.0,b.motion.legacy,breath_y,breath_z)
+    f.clavicle_r = f.solve_clavicle(1.0,b.motion.legacy,breath_y,breath_z)
     f
 }
 
@@ -414,6 +501,7 @@ fn Blade.pose(mut b: Blade, previous: game2d.math3d.Vec3, target: game2d.math3d.
     if b.motion.drag.len_sq()<0.00000001 { b.motion.drag = uniform(0.0) }
     if b.walking { b.motion.stride = mix3(b.motion.stride,delta,0.47) }
     else { b.motion.stride = b.motion.stride.scale(0.74) }
+    let prev_vel = b.velocity
     b.velocity = b.velocity.scale(0.58).add(delta.scale(0.42))
     if !b.motion.active {
         b.motion.heading = b.yaw
@@ -437,8 +525,23 @@ fn Blade.pose(mut b: Blade, previous: game2d.math3d.Vec3, target: game2d.math3d.
         b.motion.gait.transfer(b.feet[0],b.feet[1],frame.z,b.motion.stride)
     }
     b.motion.land = dec(b.motion.land)
-    if b.motion.above>0.02 && b.height()<=0.02 { b.motion.land = 16 }
+    let prev_above = b.motion.above
+    let landed = prev_above>0.02 && b.height()<=0.02
+    if landed { b.motion.land = 16 }
     b.motion.above = b.height()
+    if !b.motion.legacy {
+        let frame = b.facing()
+        let accel = b.velocity.sub(prev_vel)
+        let pitch_imp = std.f64.clamp(-accel.dot(frame.z)*2.1,-0.08,0.08)
+        let roll_imp = std.f64.clamp(accel.dot(frame.x)*1.8,-0.07,0.07)
+        let land_imp = if landed && !b.motion.slammed {
+            -std.f64.clamp(0.055+0.035*prev_above,0.055,0.11)
+        } else { 0.0 }
+        b.motion.head_pitch_v = b.motion.head_pitch_v*0.72-0.24*b.motion.head_pitch+pitch_imp+land_imp
+        b.motion.head_pitch = std.f64.clamp(b.motion.head_pitch+b.motion.head_pitch_v,-0.18,0.16)
+        b.motion.head_roll_v = b.motion.head_roll_v*0.72-0.24*b.motion.head_roll+roll_imp
+        b.motion.head_roll = std.f64.clamp(b.motion.head_roll+b.motion.head_roll_v,-0.15,0.15)
+    }
     b.motion.thrown = if b.air>0 && !b.vault { b.motion.thrown+1 } else { 0u64 }
     if b.motion.thrown>1 && (b.air>6 || b.health==0) {
         b.motion.spread = std.f64.min(b.motion.spread+0.143,1.0)

@@ -316,8 +316,9 @@ fn Blade.footwork(mut b: Blade, tick: u64, end: u64) {
                 let deflect_catch = b.motion.deflected && !b.motion.legacy && b.motion.reaction>0
                 if deflect_catch && side<0.0 {
                     let t = b.motion.reaction.to_f64()
-                    let brace = ease(t/4.0)*ease((b.stagger.to_f64()-t)/11.0)
-                    target = target.add(frame.z.scale(0.32*brace)).sub(frame.x.scale(0.08*brace))
+                    let brace = ease((t+1.5)/3.5)*ease((b.stagger.to_f64()-t)/10.0)
+                    target = target.add(frame.z.scale(0.46*brace)).sub(frame.x.scale(0.13*brace))
+                    yaw = yaw+0.24*brace
                 }
                 let offset = target.sub(ankle)
                 let pivot = std.f64.abs(wrap_angle(yaw-s.yaw))
@@ -328,9 +329,10 @@ fn Blade.footwork(mut b: Blade, tick: u64, end: u64) {
                     target = frame.point(v(side*0.19,0.092,base_z))
                 }
                 let locked = hold || (side>0.0 && b.swing>5 && b.motion.reaction==0) ||
-                    (deflect_catch && side>0.0 && b.motion.reaction<9)
-                if s.planted && safe && !locked && (offset.len_sq()>0.024 || pivot>0.53) {
-                    s.swing(if b.motion.reaction>0 { 6u64 } else { 9u64 })
+                    (deflect_catch && side>0.0 && b.motion.reaction<14)
+                let need = if deflect_catch && side<0.0 { 0.012 } else { 0.024 }
+                if s.planted && safe && !locked && (offset.len_sq()>need || pivot>0.53) {
+                    s.swing(if deflect_catch && side<0.0 { 5u64 } else if b.motion.reaction>0 { 6u64 } else { 9u64 })
                 }
                 if b.motion.reaction>0 { target = target.add(b.velocity.scale(1.83)) }
                 if b.swing>5 && side>0.0 && !(hold && !b.motion.legacy && !b.art.blunt()) {
@@ -356,6 +358,7 @@ fn Blade.footwork(mut b: Blade, tick: u64, end: u64) {
             else if b.health==0 { 0.711+0.241*ease((end.to_f64()-6.0)/13.0) }
             else if b.down>0 { 0.952 }
             else if !b.motion.legacy && !b.art.blunt() && (approach || (b.motion.following && b.recovery>0)) { 0.79 }
+            else if !b.motion.legacy && b.motion.deflected && b.motion.reaction>0 && side<0.0 { 0.78 }
             else { 0.711 }
         if offset.len_sq()>radius*radius {
             if s.planted {
