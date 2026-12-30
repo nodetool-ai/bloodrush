@@ -184,8 +184,7 @@
         BOOL cmd=(e.modifierFlags & NSEventModifierFlagCommand)!=0;
         BOOL shift=(e.modifierFlags & NSEventModifierFlagShift)!=0;
         if (e.type==NSEventTypeKeyUp) {
-            if (writing) [NSApp sendEvent:e];
-            return YES;
+            return !writing;
         }
         if (cmd && (e.keyCode==12 || e.keyCode==13)) {
             if (![self allowClose]) return YES;
@@ -198,7 +197,7 @@
             else if (cmd && e.keyCode==7) [input cut:nil];
             else if (cmd && e.keyCode==0) [input selectAll:nil];
             else if (cmd && e.keyCode==6) { if (shift) [input.undoManager redo]; else [input.undoManager undo]; }
-            else [NSApp sendEvent:e];
+            else return NO;
             return YES;
         }
         if (e.isARepeat && e.keyCode!=123 && e.keyCode!=124) return YES;
@@ -228,7 +227,7 @@
     BOOL up=e.type==NSEventTypeLeftMouseUp;
     BOOL wheel=e.type==NSEventTypeScrollWheel;
     if (!(click || up || move || wheel) || rect.size.width<=0 || rect.size.height<=0) return NO;
-    if (writing && NSPointInRect(e.locationInWindow,box.frame)) { [NSApp sendEvent:e]; return YES; }
+    if (writing && NSPointInRect(e.locationInWindow,box.frame)) return NO;
     if (!NSPointInRect(e.locationInWindow,rect) && !pointerDown) return NO;
     CGPoint p=CGPointMake((e.locationInWindow.x-rect.origin.x)*1600/rect.size.width,
                          (CGRectGetMaxY(rect)-e.locationInWindow.y)*900/rect.size.height);
