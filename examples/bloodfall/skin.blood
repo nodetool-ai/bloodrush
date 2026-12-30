@@ -443,9 +443,9 @@ fn build_upper_skin() -> SkinMesh {
     // Extrude continuous left & right sleeves directly from the 24 shared armhole vertices.
     // 18 rings give smooth resolution for joint-driven elbow compression folds.
     let s_ts = [0.00f64,0.07,0.14,0.22,0.30,0.38,0.46,0.53,0.60,0.67,0.73,0.79,0.84,0.89,0.94,0.98,1.01,0.96]
-    let s_rs = [0.144f64,0.146,0.147,0.148,0.149,0.150,0.150,0.149,0.146,0.142,0.139,0.135,0.131,0.126,0.121,0.117,0.114,0.082]
-    let s_ds = [0.004f64,0.007,0.010,0.013,0.015,0.017,0.018,0.018,0.017,0.015,0.014,0.013,0.011,0.010,0.008,0.006,0.004,0.000]
-    let s_sags = [0.000f64,0.003,0.007,0.011,0.014,0.017,0.018,0.018,0.016,0.013,0.010,0.008,0.005,0.003,0.001,0.000,0.000,0.000]
+    let s_rs = [0.140f64,0.140,0.139,0.138,0.137,0.136,0.135,0.133,0.130,0.128,0.125,0.123,0.120,0.118,0.116,0.114,0.112,0.082]
+    let s_ds = [0.004f64,0.006,0.009,0.011,0.013,0.014,0.015,0.014,0.013,0.012,0.011,0.010,0.009,0.008,0.006,0.004,0.003,0.000]
+    let s_sags = [0.000f64,0.001,0.002,0.003,0.004,0.005,0.005,0.005,0.004,0.003,0.002,0.001,0.000,0.000,0.000,0.000,0.000,0.000]
     let s_rings = s_ts.len()
 
     for side_idx in 0u64..2u64 {
@@ -929,7 +929,6 @@ fn apply_upper_folds(skin: SkinMesh, f: Form, mut output: Vec<f32>) {
     let sh_l: Vec<game2d.math3d.Vec3> = []
     let hum_l: Vec<game2d.math3d.Vec3> = []
     let in_l: Vec<game2d.math3d.Vec3> = []
-    let side_l: Vec<game2d.math3d.Vec3> = []
     let eb_l: Vec<f64> = []
     let rc_l: Vec<f64> = []
     for side in [-1.0f64,1.0f64] {
@@ -938,17 +937,16 @@ fn apply_upper_folds(skin: SkinMesh, f: Form, mut output: Vec<f32>) {
         let ha = ch_inv.point(f.hand(side))
         let hum = el.sub(sh).normalized()
         let fore = ha.sub(el).normalized()
-        let eb = ease((-hum.dot(fore)+0.90)/1.55)
+        let half_sin = std.f64.sqrt(std.f64.max(0.0,0.5*(1.0-hum.dot(fore))))
+        let eb = ease((half_sin-0.08)/0.48)
         let raw_in = fore.sub(hum.scale(fore.dot(hum)))
         let ind = if raw_in.len_sq() > 0.000001 { raw_in.normalized() } else { v(0.0,0.0,-1.0) }
-        let sd = hum.cross(ind).normalized()
         let fwd = -hum.z
         let inward = std.f64.max(0.0,0.55-side*hum.x)
         let rc = ease((fwd-0.30)/0.52+inward*0.42)
         sh_l.push(sh)
         hum_l.push(hum)
         in_l.push(ind)
-        side_l.push(sd)
         eb_l.push(eb)
         rc_l.push(rc)
     }
@@ -976,24 +974,27 @@ fn apply_upper_folds(skin: SkinMesh, f: Form, mut output: Vec<f32>) {
                 let rad_len = std.f64.sqrt(rad_v.len_sq())
                 let rad_dir = if rad_len > 0.001 { rad_v.scale(1.0/rad_len) } else { in_l[si] }
                 let eb = eb_l[si]
-                if eb > 0.001 && t >= 0.24 {
+                if eb > 0.001 && t >= 0.14 {
                     let in_dot = rad_dir.dot(in_l[si])
-                    let s_dot = std.f64.abs(rad_dir.dot(side_l[si]))
-                    let near_el = ease((t-0.24)/0.44)*(1.0-ease((t-0.97)/0.06))
-                    let inside = ease((in_dot+0.42)/0.88)
-                    let deep_in = ease((in_dot+0.05)/0.65)
-                    let outside = ease((-in_dot-0.15)/0.62)
-                    let pinch = eb*near_el*inside
-                    let crook = eb*near_el*deep_in
-                    let stretch = eb*near_el*outside
-                    let wave = cos((t-0.88)*19.0-0.24*in_dot+1.2*s_dot)
-                    let pleat_cancel = -skin.v_pleat[vid]*std.f64.min(1.0,0.55*pinch+0.90*stretch)
-                    let dr_in = -0.026*crook+0.019*pinch*wave
-                    let bellows = 0.010*eb*near_el*s_dot*(1.0-0.5*std.f64.abs(in_dot))
-                    let dr_out = -0.010*stretch
-                    let dh = 0.012*pinch*(0.5-0.5*wave)
-                    disp = disp.add(rad_dir.scale(pleat_cancel+dr_in+bellows+dr_out)).add(hum_l[si].scale(dh))
-                    fold = fold+pinch*(0.95*wave-0.28)-0.18*crook+0.15*stretch
+                    let el_zone = ease((t-0.14)/0.22)*(1.0-ease((t-0.95)/0.07))
+                    let cap_clear = 1.0-ease((t-0.64)/0.20)*ease((-in_dot-0.38)/0.44)
+                    let gather_m = eb*el_zone*ease((in_dot+0.86)/0.94)*cap_clear
+                    let diag = (t-0.88)-0.34*in_dot
+                    let phase = diag*26.5
+                    let wave = std.f64.clamp(cos(phase)-0.20*cos(2.0*phase),-1.0,1.0)
+                    let crook = eb*ease((t-0.44)/0.28)*(1.0-ease((t-0.95)/0.07))*ease((in_dot+0.06)/0.60)
+                    let stretch_zone = ease((t-0.26)/0.28)*(1.0-ease((t-0.98)/0.05))
+                    let outer_side = ease((-in_dot+0.16)/0.72)
+                    let outer_bone = ease((-in_dot-0.18)/0.50)
+                    let deflate = eb*stretch_zone*outer_side
+                    let stretch = eb*stretch_zone*outer_bone
+                    let pleat_cancel = -skin.v_pleat[vid]*std.f64.min(1.0,0.80*gather_m+0.96*stretch+0.55*deflate)
+                    let dr_raw = pleat_cancel-0.034*crook+0.022*gather_m*(wave-0.14)-0.015*deflate-0.021*stretch
+                    let min_r = (0.105-0.016*ease((0.84-t)/0.28))*f.build
+                    let dr = if rad_len+dr_raw < min_r { std.f64.min(0.0,min_r-rad_len) } else { dr_raw }
+                    let dh = 0.014*crook*(0.5-0.5*wave)
+                    disp = disp.add(rad_dir.scale(dr)).add(hum_l[si].scale(dh))
+                    fold = fold+gather_m*(1.08*wave-0.26)-0.32*crook+0.18*stretch
                 }
                 let rc = rc_l[si]
                 if rc > 0.001 && t < 0.44 {
@@ -1217,15 +1218,29 @@ test "joint-angle fold compression encodes elbow, knee and underarm creases whil
     for _ in 0u64..120u64 { g.play_input(g.pilot(),false) }
     let f = g.hero.form(g.tick.to_f64()/60.0,g.end)
     provide { game2d.metal.Metal } {
-        let up_out = upper.skin_raw(upper_palette(upper,f))
+        let up_raw = upper.skin_raw(upper_palette(upper,f))
+        let up_out = up_raw.clone()
         apply_upper_folds(upper,f,mut up_out)
         let lo_out = lower.skin_raw(lower_palette(lower,g.hero,f))
         apply_lower_folds(lower,g.hero,f,mut lo_out)
+        let ch_inv = pose_inverse(f.chest)
+        let sh_r = ch_inv.point(f.shoulder(1.0))
+        let el_r = ch_inv.point(f.elbow(1.0))
+        let ha_r = ch_inv.point(f.hand(1.0))
+        let hum_r = el_r.sub(sh_r).normalized()
+        let fore_r = ha_r.sub(el_r).normalized()
+        let in_r = fore_r.sub(hum_r.scale(fore_r.dot(hum_r))).normalized()
+        let sx = 0.704*f.build
+        let sy = 0.787
+        let sz = 0.494*f.build
+        let outer_count: u64 = 0
+        let outer_delta: f64 = 0.0
         let up_valleys: u64 = 0
         let up_ridges: u64 = 0
         let cuff_uvs: u64 = 0
         let crest_clean: u64 = 0
         for i in 0u64..upper.vert_ids.len() {
+            let vid = upper.vert_ids[i]
             let k = i*8u64
             let x = up_out[k].to_f64()
             let y = up_out[k+1].to_f64()
@@ -1237,12 +1252,25 @@ test "joint-angle fold compression encodes elbow, knee and underarm creases whil
             if len < 0.92 { up_valleys = up_valleys+1 }
             if len > 1.06 { up_ridges = up_ridges+1 }
             if i >= upper.split_verts && tv >= 0.104 && tv <= 0.224 { cuff_uvs = cuff_uvs+1 }
+            if upper.v_zone[vid] == 2u64 && upper.v_t[vid] >= 0.50 && upper.v_t[vid] <= 0.94 {
+                let p0 = v(up_raw[k].to_f64()*sx,up_raw[k+1].to_f64()*sy+0.363,up_raw[k+2].to_f64()*sz).sub(sh_r)
+                let p1 = v(x*sx,y*sy+0.363,z*sz).sub(sh_r)
+                let r0 = p0.sub(hum_r.scale(p0.dot(hum_r)))
+                let r1 = p1.sub(hum_r.scale(p1.dot(hum_r)))
+                let r0_len = std.f64.sqrt(r0.len_sq())
+                let r1_len = std.f64.sqrt(r1.len_sq())
+                if r0_len > 0.001 && r0.dot(in_r)/r0_len < -0.35 {
+                    outer_delta = outer_delta+(r1_len-r0_len)
+                    outer_count = outer_count+1
+                }
+            }
             if i < upper.split_verts && z > 0.25 && std.f64.abs(x) < 0.2 && std.f64.abs(y-0.085) < 0.18 {
                 assert len > 0.99 && len < 1.01
                 crest_clean = crest_clean+1
             }
         }
         assert up_valleys > 20 && up_ridges > 10 && cuff_uvs > 40 && crest_clean > 10
+        assert outer_count > 10 && outer_delta < 0.0
         let lo_valleys: u64 = 0
         let lo_ridges: u64 = 0
         for i in 0u64..lower.vert_ids.len() {
