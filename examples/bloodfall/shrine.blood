@@ -49,7 +49,7 @@ fn Painter.lantern(mut p: Painter, pos: game2d.math3d.Vec3, size: f64) {
     p.draw(p.s.hat,v(0.0,1.26,0.0),v(0.91,1.23,0.91),INK)
     p.draw(p.s.gem,v(0.0,1.52,0.0),v(0.11,0.23,0.11),INK)
     p.material = 0u32
-    p.glow(p.s.box,v(0.0,1.0,0.0),v(0.32,0.41,0.32),0xff8a30u32,3.4)
+    p.glow(p.s.box,v(0.0,1.0,0.0),v(0.32,0.41,0.32),0xff8a30u32,2.2)
     for x in [-0.16f64,0.16] {
         for z in [-0.16f64,0.16] { p.draw(p.s.box,v(x,1.0,z),v(0.044,0.5,0.044),INK) }
     }

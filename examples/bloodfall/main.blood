@@ -211,7 +211,8 @@ priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel
     if portrait!="foe" { p.swordsman(mut bank,g.hero,true,g) }
     if !display.roster && portrait!="hero" { p.swordsman(mut bank,g.foe,false,g) }
     p.weather(time,center)
-    if p.review && (!g.bursts.is_empty() || !g.spills.is_empty()) {
+    let screen_spray = !g.bursts.is_empty() || !g.spills.is_empty()
+    if screen_spray {
         p.eye = camera.eye
         for i in 0..2 {
             let actor = if i==0 { g.hero } else { g.foe }
@@ -220,10 +221,10 @@ priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel
             p.anchors.push(chest.point(v(0.0,0.39,-0.04)).sub(p.eye))
         }
     }
-    p.screening = p.review
+    p.screening = screen_spray
     for spill in g.spills { p.spill(spill,g.tick) }
     for burst in g.bursts {
-        p.screening = p.review && !burst.sparks
+        p.screening = screen_spray && !burst.sparks
         p.burst(burst,g.frame,camera.eye)
         p.screening = false
         p.shock(burst,g.freeze,g.frame,camera.eye)
