@@ -1,9 +1,53 @@
 namespace game2d.bloodfall
 
 // Articulated hinged hip armor (kusazuri). Eight overlapping lamellar tasset
-// panels hang around the pelvis belt, flaring cleanly over raised thighs and
-// wide stances while swinging subtly under gravity and fighter inertia.
+// panels hang around the pelvis belt with independent damped hinge inertia,
+// flaring immediately over raised thighs and settling under gravity over 5-9
+// frames with a delayed cascade down the 4 armor lame rows.
 const TASSET_PANELS: u64 = 8
+
+@derive(Copy)
+struct TassetCapsule {
+    top: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    bottom: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    ra: f64 = 0.0
+    rb: f64 = 0.0
+    out: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+@derive(Copy)
+struct TassetRig {
+    p0: TassetCapsule = TassetCapsule {}
+    p1: TassetCapsule = TassetCapsule {}
+    p2: TassetCapsule = TassetCapsule {}
+    p3: TassetCapsule = TassetCapsule {}
+    p4: TassetCapsule = TassetCapsule {}
+    p5: TassetCapsule = TassetCapsule {}
+    p6: TassetCapsule = TassetCapsule {}
+    p7: TassetCapsule = TassetCapsule {}
+}
+
+fn TassetRig.at(rig: TassetRig, i: u64) -> TassetCapsule {
+    if i == 0 { rig.p0 }
+    else if i == 1 { rig.p1 }
+    else if i == 2 { rig.p2 }
+    else if i == 3 { rig.p3 }
+    else if i == 4 { rig.p4 }
+    else if i == 5 { rig.p5 }
+    else if i == 6 { rig.p6 }
+    else { rig.p7 }
+}
+
+priv fn TassetRig.set(mut rig: TassetRig, i: u64, cap: TassetCapsule) {
+    if i == 0 { rig.p0 = cap }
+    else if i == 1 { rig.p1 = cap }
+    else if i == 2 { rig.p2 = cap }
+    else if i == 3 { rig.p3 = cap }
+    else if i == 4 { rig.p4 = cap }
+    else if i == 5 { rig.p5 = cap }
+    else if i == 6 { rig.p6 = cap }
+    else { rig.p7 = cap }
+}
 
 priv fn pelvis_local(f: Form, world: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
     let d = world.sub(f.pelvis.pos)
@@ -47,12 +91,138 @@ priv fn tasset_flare(hinge: game2d.math3d.Vec3, ca: f64, sa: f64,
     best
 }
 
-fn Painter.kusazuri(mut p: Painter, b: Blade, f: Form, plate: u32, trim: u32, accent: u32) {
+// Deterministic per-panel variation in [-0.5, 0.5] so adjacent panels have
+// distinct weight and settling rhythm instead of moving as a rigid skirt.
+priv fn panel_variation(index: u64) -> f64 {
+    ((index * 5 + 3) % TASSET_PANELS).to_f64() / (TASSET_PANELS - 1).to_f64() - 0.5
+}
+
+// Compute the instantaneous gravity/velocity/thigh targets for panel `i`.
+priv fn panel_targets(i: u64, build: f64, rx: f64, rz: f64,
+    hip_l: game2d.math3d.Vec3, knee_l: game2d.math3d.Vec3,
+    hip_r: game2d.math3d.Vec3, knee_r: game2d.math3d.Vec3,
+    grav: game2d.math3d.Vec3, vel: game2d.math3d.Vec3, accel: game2d.math3d.Vec3,
+    lag: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let a = TAU * (i.to_f64() + 0.5) / TASSET_PANELS.to_f64()
+    let ca = cos(a)
+    let sa = sin(a)
+    let hinge = v(rx * ca, 0.106, rz * sa)
+    let push_l = tasset_flare(hinge, ca, sa, hip_l, knee_l, build)
+    let push_r = tasset_flare(hinge, ca, sa, hip_r, knee_r, build)
+    let thigh_push = std.f64.max(push_l, push_r)
+    let g_out = grav.x * ca + grav.z * sa
+    let g_tan = -grav.x * sa + grav.z * ca
+    let v_out = -(vel.x * ca + vel.z * sa)
+    let v_tan = -(-vel.x * sa + vel.z * ca)
+    let a_out = -(accel.x * ca + accel.z * sa)
+    let a_tan = -(-accel.x * sa + accel.z * ca)
+    let var_i = panel_variation(i)
+    let rest_bias = 0.155 + 0.018 * var_i
+    let dyn_flare = 0.24 * g_out + 0.85 * std.f64.clamp(v_out, -0.18, 0.30) +
+        1.35 * std.f64.clamp(a_out, -0.20, 0.32) + 0.22 * (lag.y * sa - lag.x * ca)
+    let rest_flare = std.f64.clamp(rest_bias + dyn_flare, 0.06, 1.24)
+    let min_flare = std.f64.clamp(thigh_push + 0.05, 0.06, 1.32)
+    let target_sway = std.f64.clamp(
+        0.18 * g_tan + 0.62 * std.f64.clamp(v_tan, -0.22, 0.22) +
+        0.85 * std.f64.clamp(a_tan, -0.18, 0.18) + 0.18 * (lag.x * sa + lag.y * ca),
+        -0.24, 0.24
+    )
+    // Pack (rest_flare, min_flare, target_sway).
+    v(rest_flare, min_flare, target_sway)
+}
+
+// Step one panel's independent damped hinge and 4-row lamellar cascade.
+fn TassetPanel.step(mut panel: TassetPanel, index: u64, rest_flare: f64, min_flare: f64, target_sway: f64) {
+    let init_angle = std.f64.max(rest_flare, min_flare)
+    if !panel.awake {
+        panel.angle = init_angle
+        panel.vel = 0.0
+        panel.sway = target_sway
+        panel.sway_vel = 0.0
+        panel.lag1 = init_angle
+        panel.lag2 = init_angle
+        panel.lag3 = init_angle
+        panel.awake = true
+        return
+    }
+    let var_i = panel_variation(index)
+    // Gravity return stiffness & angular damping tuned to settle over 5-9 frames
+    // with subtle panel-to-panel weight variation.
+    let k = 0.155 + 0.028 * var_i
+    let damp = 0.56 + 0.045 * var_i
+    let prev = panel.angle
+    panel.vel = panel.vel * damp + (rest_flare - panel.angle) * k
+    panel.angle = panel.angle + panel.vel
+    // A rising thigh kicks the panel open immediately and imparts outward momentum.
+    if panel.angle < min_flare {
+        let kick = (min_flare - prev) * 0.52
+        panel.angle = min_flare
+        if kick > panel.vel {
+            panel.vel = std.f64.min(0.20, kick)
+        } else if panel.vel < 0.0 {
+            panel.vel = -panel.vel * 0.12
+        }
+    }
+    panel.angle = std.f64.clamp(panel.angle, std.f64.max(0.06, min_flare), 1.34)
+    // Independent tangential sway oscillator.
+    let sk = 0.145 + 0.022 * var_i
+    let sd = 0.60 + 0.04 * var_i
+    panel.sway_vel = panel.sway_vel * sd + (target_sway - panel.sway) * sk
+    panel.sway = std.f64.clamp(panel.sway + panel.sway_vel, -0.26, 0.26)
+    // Delayed cascade down the 4 armor lame rows (row 0 = panel.angle -> lag1 -> lag2 -> lag3).
+    // Lower rows trail with inertia while still clearing a raised thigh immediately.
+    let c1 = 0.44 + 0.04 * var_i
+    let c2 = 0.36 + 0.04 * var_i
+    let c3 = 0.30 + 0.04 * var_i
+    let thigh_floor = min_flare * 0.96
+    panel.lag1 = std.f64.clamp(std.f64.max(thigh_floor, panel.lag1 + (panel.angle - panel.lag1) * c1), 0.06, 1.38)
+    panel.lag2 = std.f64.clamp(std.f64.max(thigh_floor, panel.lag2 + (panel.lag1 - panel.lag2) * c2), 0.06, 1.40)
+    panel.lag3 = std.f64.clamp(std.f64.max(thigh_floor, panel.lag3 + (panel.lag2 - panel.lag3) * c3), 0.06, 1.42)
+}
+
+fn Blade.step_tassets(mut b: Blade, f: Form) {
     let build = f.build
     let scale_w = 0.55 + 0.45 * build
     let rx = 0.224 * scale_w
     let rz = 0.180 * scale_w
-    let hinge_y = 0.106
+    let sole_l = if b.feet.len() >= 2 { b.feet[0].clone() } else { b.home(-1.0) }
+    let sole_r = if b.feet.len() >= 2 { b.feet[1].clone() } else { b.home(1.0) }
+    let hip_l = pelvis_local(f, f.hip(-1.0))
+    let hip_r = pelvis_local(f, f.hip(1.0))
+    let knee_l = pelvis_local(f, f.knee(-1.0, sole_l))
+    let knee_r = pelvis_local(f, f.knee(1.0, sole_r))
+    let grav = pelvis_dir(f, v(0.0, -1.0, 0.0))
+    let dash_vel = if b.dash > 0 { b.dodge.scale(0.055 + 0.235 * sin(0.2244 * b.dash.to_f64())) } else { uniform(0.0) }
+    let world_vel = b.velocity.add(b.recoil).add(dash_vel)
+    let world_accel = world_vel.sub(b.gear.last_vel)
+    b.gear.last_vel = world_vel
+    let vel = pelvis_dir(f, world_vel)
+    let accel = pelvis_dir(f, world_accel)
+    let lag = b.gear.sheath.angle
+    while b.gear.tassets.len() < TASSET_PANELS {
+        b.gear.tassets.push(TassetPanel {})
+    }
+    for i in 0u64..TASSET_PANELS {
+        let tgt = panel_targets(i, build, rx, rz, hip_l, knee_l, hip_r, knee_r, grav, vel, accel, lag)
+        b.gear.tassets[i].step(i, tgt.x, tgt.y, tgt.z)
+    }
+}
+
+priv fn panel_row_flare(panel: TassetPanel, row: u64) -> f64 {
+    if row == 0 { panel.angle }
+    else if row == 1 { panel.lag1 }
+    else if row == 2 { panel.lag2 }
+    else { panel.lag3 }
+}
+
+priv fn resolved_panel(b: Blade, f: Form, i: u64) -> TassetPanel {
+    if i < b.gear.tassets.len() && b.gear.tassets[i].awake {
+        return b.gear.tassets[i]
+    }
+    let build = f.build
+    let scale_w = 0.55 + 0.45 * build
+    let rx = 0.224 * scale_w
+    let rz = 0.180 * scale_w
     let sole_l = if b.feet.len() >= 2 { b.feet[0].clone() } else { b.home(-1.0) }
     let sole_r = if b.feet.len() >= 2 { b.feet[1].clone() } else { b.home(1.0) }
     let hip_l = pelvis_local(f, f.hip(-1.0))
@@ -62,28 +232,121 @@ fn Painter.kusazuri(mut p: Painter, b: Blade, f: Form, plate: u32, trim: u32, ac
     let grav = pelvis_dir(f, v(0.0, -1.0, 0.0))
     let dash_vel = if b.dash > 0 { b.dodge.scale(0.055 + 0.235 * sin(0.2244 * b.dash.to_f64())) } else { uniform(0.0) }
     let vel = pelvis_dir(f, b.velocity.add(b.recoil).add(dash_vel))
-    let lag = b.gear.sheath.angle
+    let tgt = panel_targets(i, build, rx, rz, hip_l, knee_l, hip_r, knee_r, grav, vel, uniform(0.0), b.gear.sheath.angle)
+    let ang = std.f64.max(tgt.x, tgt.y)
+    TassetPanel { angle: ang, sway: tgt.z, lag1: ang, lag2: ang, lag3: ang, awake: true }
+}
+
+// Compute world-space collision capsules matching the exact 4-lame articulated
+// geometry of all 8 hip tasset panels (stack-allocated, zero heap churn).
+fn tasset_rig(b: Blade, f: Form) -> TassetRig {
+    let build = f.build
+    let scale_w = 0.55 + 0.45 * build
+    let rx = 0.224 * scale_w
+    let rz = 0.180 * scale_w
+    let rig = TassetRig {}
     for i in 0u64..TASSET_PANELS {
         let a = TAU * (i.to_f64() + 0.5) / TASSET_PANELS.to_f64()
         let ca = cos(a)
         let sa = sin(a)
-        let hinge = v(rx * ca, hinge_y, rz * sa)
-        let push_l = tasset_flare(hinge, ca, sa, hip_l, knee_l, build)
-        let push_r = tasset_flare(hinge, ca, sa, hip_r, knee_r, build)
-        let thigh_push = std.f64.max(push_l, push_r)
-        let g_out = grav.x * ca + grav.z * sa
-        let g_tan = -grav.x * sa + grav.z * ca
-        let v_out = -(vel.x * ca + vel.z * sa)
-        let v_tan = -(-vel.x * sa + vel.z * ca)
-        let dyn_flare = 0.24 * g_out + 0.95 * std.f64.clamp(v_out, -0.18, 0.32) + 0.35 * (lag.y * sa - lag.x * ca)
-        let base_flare = std.f64.clamp(std.f64.max(0.155 + dyn_flare, thigh_push + 0.05), 0.06, 1.28)
-        let base_sway = std.f64.clamp(0.18 * g_tan + 0.65 * std.f64.clamp(v_tan, -0.22, 0.22) + 0.25 * (lag.x * sa + lag.y * ca), -0.22, 0.22)
-        // Step down along a gently curving 4-lame chain from the waist hinge.
-        let cur = hinge
-        for j in 0..4 {
+        let panel = resolved_panel(b, f, i)
+        let cur = v(rx * ca, 0.106, rz * sa)
+        let top_local = cur
+        let bot_local = cur
+        let out_dir = f.pelvis.direction(v(ca, 0.0, sa)).normalized()
+        for j in 0u64..4u64 {
             let t = j.to_f64()
-            let ang = std.f64.clamp(base_flare * (0.76 + 0.105 * t) + 0.022 * t, 0.06, 1.38)
-            let sway = base_sway * (0.55 + 0.16 * t)
+            let row_flare = panel_row_flare(panel, j)
+            let ang = std.f64.clamp(row_flare * (0.76 + 0.105 * t) + 0.022 * t, 0.06, 1.38)
+            let sway = panel.sway * (0.55 + 0.16 * t)
+            let pose = game2d.render3d.Pose.at(cur, -a, sway, ang)
+            let drop = if j == 0 { 0.042 } else { 0.063 }
+            let at = cur.add(pose.direction(v(0.010, -drop, 0.0)))
+            let world_at = f.pelvis.point(at)
+            if world_at.y < 0.048 {
+                let lift = std.f64.min(0.65, (0.048 - world_at.y) * 5.2)
+                ang = std.f64.clamp(ang + lift, 0.06, 1.44)
+                pose = game2d.render3d.Pose.at(cur, -a, sway, ang)
+                at = cur.add(pose.direction(v(0.010, -drop, 0.0)))
+            }
+            if j == 0 { top_local = at }
+            if j == 3 {
+                bot_local = at.add(pose.direction(v(0.0, -0.024, 0.0)))
+                out_dir = f.pelvis.direction(pose.x).normalized()
+            }
+            cur = at
+        }
+        // Shift capsule axis slightly inward (-0.020) so its outer shell sits
+        // cleanly outside the curved plates/rivets while sealing the waist gap.
+        let top_w = f.pelvis.point(top_local).sub(out_dir.scale(0.020))
+        let bot_w = f.pelvis.point(bot_local).sub(out_dir.scale(0.016))
+        rig.set(i, TassetCapsule {
+            top: top_w
+            bottom: bot_w
+            ra: 0.068 * scale_w
+            rb: 0.076 * scale_w
+            out: out_dir
+        })
+    }
+    rig
+}
+
+fn default_tasset_rig(f: Form) -> TassetRig {
+    let build = f.build
+    let scale_w = 0.55 + 0.45 * build
+    let rx = 0.224 * scale_w
+    let rz = 0.180 * scale_w
+    let rig = TassetRig {}
+    for i in 0u64..TASSET_PANELS {
+        let a = TAU * (i.to_f64() + 0.5) / TASSET_PANELS.to_f64()
+        let ca = cos(a)
+        let sa = sin(a)
+        let cur = v(rx * ca, 0.106, rz * sa)
+        let top_local = cur
+        let bot_local = cur
+        let out_dir = f.pelvis.direction(v(ca, 0.0, sa)).normalized()
+        for j in 0u64..4u64 {
+            let t = j.to_f64()
+            let ang = std.f64.clamp(0.18 * (0.76 + 0.105 * t) + 0.022 * t, 0.06, 1.38)
+            let pose = game2d.render3d.Pose.at(cur, -a, 0.0, ang)
+            let drop = if j == 0 { 0.042 } else { 0.063 }
+            let at = cur.add(pose.direction(v(0.010, -drop, 0.0)))
+            if j == 0 { top_local = at }
+            if j == 3 {
+                bot_local = at.add(pose.direction(v(0.0, -0.024, 0.0)))
+                out_dir = f.pelvis.direction(pose.x).normalized()
+            }
+            cur = at
+        }
+        rig.set(i, TassetCapsule {
+            top: f.pelvis.point(top_local).sub(out_dir.scale(0.020))
+            bottom: f.pelvis.point(bot_local).sub(out_dir.scale(0.016))
+            ra: 0.068 * scale_w
+            rb: 0.076 * scale_w
+            out: out_dir
+        })
+    }
+    rig
+}
+
+fn Painter.kusazuri(mut p: Painter, b: Blade, f: Form, plate: u32, trim: u32, accent: u32) {
+    let build = f.build
+    let scale_w = 0.55 + 0.45 * build
+    let rx = 0.224 * scale_w
+    let rz = 0.180 * scale_w
+    let hinge_y = 0.106
+    for i in 0u64..TASSET_PANELS {
+        let a = TAU * (i.to_f64() + 0.5) / TASSET_PANELS.to_f64()
+        let ca = cos(a)
+        let sa = sin(a)
+        let panel = resolved_panel(b, f, i)
+        // Step down along a gently curving 4-lame chain with row-by-row lag.
+        let cur = v(rx * ca, hinge_y, rz * sa)
+        for j in 0u64..4u64 {
+            let t = j.to_f64()
+            let row_flare = panel_row_flare(panel, j)
+            let ang = std.f64.clamp(row_flare * (0.76 + 0.105 * t) + 0.022 * t, 0.06, 1.38)
+            let sway = panel.sway * (0.55 + 0.16 * t)
             let pose = game2d.render3d.Pose.at(cur, -a, sway, ang)
             let drop = if j == 0 { 0.042 } else { 0.063 }
             let step = pose.direction(v(0.010, -drop, 0.0))

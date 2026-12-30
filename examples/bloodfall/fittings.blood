@@ -13,11 +13,25 @@ fn Hanger.swing(mut h: Hanger, target: game2d.math3d.Vec3) {
     h.angle = h.angle.add(h.speed)
 }
 
+@derive(Copy)
+struct TassetPanel {
+    angle: f64 = 0.18
+    vel: f64 = 0.0
+    sway: f64 = 0.0
+    sway_vel: f64 = 0.0
+    lag1: f64 = 0.18
+    lag2: f64 = 0.18
+    lag3: f64 = 0.18
+    awake: bool = false
+}
+
 struct Harness {
     left: Hanger = Hanger {}
     right: Hanger = Hanger {}
     sheath: Hanger = Hanger {}
     last: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    last_vel: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    tassets: Vec<TassetPanel> = []
 }
 
 fn Form.panel(f: Form, side: f64) -> game2d.math3d.Vec3 {

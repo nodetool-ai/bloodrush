@@ -404,3 +404,165 @@ test "reversing a sidestep leaves room for both boots and knees" {
     }
     assert left && right
 }
+
+priv fn capsule_gap(point: game2d.math3d.Vec3, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    ra: f64, rb: f64) -> f64 {
+    let ab = b.sub(a)
+    let len2 = ab.len_sq()
+    let t = if len2>1e-9 { std.f64.clamp(point.sub(a).dot(ab)/len2,0.0,1.0) } else { 0.0 }
+    let closest = mix3(a,b,t)
+    let radius = ra+(rb-ra)*t
+    std.f64.sqrt(point.sub(closest).len_sq())-radius
+}
+
+test "all three cloth columns stay outside thighs, shins, scabbard and tassets through violent combat" {
+    let g = Duel.new()
+    for step_idx in 0..140 {
+        g.step(g.pilot())
+        // Check every frame through deflect (f0060), riposte (f0070-0072), Sky Break (f0098), and crouching finish (f0117).
+        if step_idx<50 { continue }
+        let time = g.tick.to_f64()/60.0
+        let f = g.hero.form(time,g.end)
+        let body = cloth_body(g.hero,f)
+        let build = body.build
+        for i in 0u64..4u64 {
+            let nodes = g.hero.strips[i].knots
+            let scarf = i>=2
+            // Minimum bend radius prevents sharp paper spikes and tight spirals on coat tails
+            // while still permitting natural horizontal lay-out on the stone floor during crouches.
+            let min_dot = if scarf { 0.35 } else { 0.50 }
+            for j in 2u64..nodes.len() {
+                let d0 = nodes[j-1].point.sub(nodes[j-2].point).normalized()
+                let d1 = nodes[j].point.sub(nodes[j-1].point).normalized()
+                assert d0.dot(d1)>min_dot
+            }
+            let rows = cloth_ribbon(g.hero,f,body,i,time)
+            assert rows.len()==LINKS+1
+            for j in 1u64..(LINKS+1) {
+                let cols = [rows[j].left, rows[j].center, rows[j].right]
+                for pt in cols {
+                    assert pt.y>=0.023
+                    assert capsule_gap(pt,body.hip_l,body.knee_l,0.200*build,0.156*build)>= -0.008
+                    assert capsule_gap(pt,body.hip_r,body.knee_r,0.200*build,0.156*build)>= -0.008
+                    assert capsule_gap(pt,body.knee_l,body.ankle_l,0.140*build,0.108)>= -0.008
+                    assert capsule_gap(pt,body.knee_r,body.ankle_r,0.140*build,0.108)>= -0.008
+                    assert capsule_gap(pt,body.saya_a,body.saya_m,0.068,0.060)>= -0.008
+                    assert capsule_gap(pt,body.saya_m,body.saya_b,0.060,0.052)>= -0.008
+                    for ti in 0u64..TASSET_PANELS {
+                        let cap = body.tassets.at(ti)
+                        assert capsule_gap(pt,cap.top,cap.bottom,cap.ra,cap.rb)>= -0.008
+                    }
+                }
+            }
+        }
+    }
+    // Also test a high kicking leg (Heel Strike) to verify zero leg-tube wrapping or thigh piercing.
+    let k = Duel.new()
+    k.wait = 200
+    for step_idx in 0..45 {
+        let cmd = if step_idx==6 { Command { kick: true } } else { Command {} }
+        k.step(cmd)
+        if step_idx<8 { continue }
+        let time = k.tick.to_f64()/60.0
+        let f = k.hero.form(time,k.end)
+        let body = cloth_body(k.hero,f)
+        let build = body.build
+        for i in 0u64..2u64 {
+            let rows = cloth_ribbon(k.hero,f,body,i,time)
+            for j in 1u64..(LINKS+1) {
+                for pt in [rows[j].left, rows[j].center, rows[j].right] {
+                    assert capsule_gap(pt,body.hip_l,body.knee_l,0.200*build,0.156*build)>= -0.008
+                    assert capsule_gap(pt,body.hip_r,body.knee_r,0.200*build,0.156*build)>= -0.008
+                    assert capsule_gap(pt,body.saya_a,body.saya_m,0.068,0.060)>= -0.008
+                    assert capsule_gap(pt,body.saya_m,body.saya_b,0.060,0.052)>= -0.008
+                }
+            }
+        }
+    }
+}
+
+test "cloth_smooth appends welded smooth-normal 3-column strip geometry into MeshBank" {
+    let g = Duel.new()
+    for _ in 0..60 { g.step(g.pilot()) }
+    let time = g.tick.to_f64()/60.0
+    let f = g.hero.form(time,g.end)
+    let bank = game2d.render3d.MeshBank {}
+    let s = Shapes.build(mut bank)
+    let before_verts = bank.start()
+    let p = Painter { s: move s }
+    let look = fighter(g.hero.style)
+    p.cloth_smooth(mut bank,g.hero,f,time,look.cloth,look.sash)
+    assert p.layer==1.0
+    assert p.scene.objects.len()==4
+    let per_strip = LINKS*4*3
+    assert bank.start()-before_verts==4*per_strip
+    for si in 0u64..4u64 {
+        let obj = p.scene.objects[si]
+        assert obj.mesh.count==per_strip
+        assert obj.fade_near<= -5.0 && obj.fade_near> -6.0
+        for vi in obj.mesh.first..(obj.mesh.first+obj.mesh.count) {
+            let k = vi*8
+            let n = v(bank.vertices[k+4].to_f64(),bank.vertices[k+5].to_f64(),bank.vertices[k+6].to_f64())
+            assert n.len_sq()>0.99 && n.len_sq()<1.01
+        }
+        // Center spine vertex at row j=4 is shared between segment 4 (left tri vert 2) and segment 5 (left tri vert 1).
+        let seg4_c = (obj.mesh.first+3*12+2)*8
+        let seg5_c = (obj.mesh.first+4*12+1)*8
+        let seg5_rc = (obj.mesh.first+4*12+6)*8
+        let n4 = v(bank.vertices[seg4_c+4].to_f64(),bank.vertices[seg4_c+5].to_f64(),bank.vertices[seg4_c+6].to_f64())
+        let n5 = v(bank.vertices[seg5_c+4].to_f64(),bank.vertices[seg5_c+5].to_f64(),bank.vertices[seg5_c+6].to_f64())
+        let n5r = v(bank.vertices[seg5_rc+4].to_f64(),bank.vertices[seg5_rc+5].to_f64(),bank.vertices[seg5_rc+6].to_f64())
+        assert n4.dot(n5)>0.99999
+        assert n5.dot(n5r)>0.99999
+    }
+}
+
+test "kusazuri panels kick open immediately and settle over 5 to 9 frames with row cascade" {
+    // Direct unit check of damped hinge + 4-row cascade + adjacent panel variation.
+    let p0 = TassetPanel {}
+    let p1 = TassetPanel {}
+    p0.step(0,0.18,0.06,0.0)
+    p1.step(1,0.18,0.06,0.0)
+    assert p0.awake && p1.awake && std.f64.abs(p0.angle-0.18)<1e-9
+    // Rising thigh kicks both panels open immediately to 1.05 rad.
+    p0.step(0,0.18,1.05,0.0)
+    p1.step(1,0.18,1.05,0.0)
+    assert p0.angle>=1.05 && p1.angle>=1.05 && p0.vel>0.0
+    // Drop thigh back to rest and verify damped settle over 5-9 frames + row cascade + variation.
+    let a2 = 0.0
+    let a4 = 0.0
+    let a9 = 0.0
+    let cascaded = false
+    let varied = false
+    for frame in 1u64..10u64 {
+        p0.step(0,0.18,0.06,0.0)
+        p1.step(1,0.18,0.06,0.0)
+        if frame==2 { a2 = p0.angle }
+        if frame==4 {
+            a4 = p0.angle
+            // Lower armor lame rows lag behind the top hinge while settling down.
+            if p0.lag3>p0.lag2 && p0.lag2>p0.lag1 && p0.lag1>p0.angle { cascaded = true }
+            if std.f64.abs(p0.angle-p1.angle)>0.005 { varied = true }
+        }
+        if frame==9 { a9 = p0.angle }
+    }
+    assert a2>0.55 && a4<a2 && a4>0.22
+    assert std.f64.abs(a9-0.18)<0.12
+    assert cascaded && varied
+    // Verify live Duel ticks populate all 8 panels and respond dynamically during a kick.
+    let g = Duel.new()
+    g.wait = 200
+    let saw_motion = false
+    for step_idx in 0..35 {
+        g.step(if step_idx==5 { Command { kick: true } } else { Command {} })
+        assert g.hero.gear.tassets.len()==TASSET_PANELS
+        for i in 0u64..TASSET_PANELS {
+            let panel = g.hero.gear.tassets[i]
+            assert panel.awake && panel.angle>=0.06 && panel.angle<=1.35
+            if std.f64.abs(panel.vel)>0.02 && std.f64.abs(panel.lag3-panel.angle)>0.02 {
+                saw_motion = true
+            }
+        }
+    }
+    assert saw_motion
+}
