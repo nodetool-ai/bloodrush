@@ -94,7 +94,7 @@ fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blad
     p.turn(p.s.cowl,v(0.0,0.709,-0.02),v(0.95,0.9,0.95),if style>=WOLF { plate } else { accent },0.0,0.07,0.085)
     p.material = 0u32
     if style>=WOLF { p.mantle(style,build,time) }
-    p.cloth(b,f,time,cloth,accent)
+    p.cloth_smooth(mut bank,b,f,time,cloth,accent)
     // Two hands share one hilt. Both elbows follow the moving guard via IK.
     p.root = game2d.render3d.Pose {}
     for side in [-1.0f64,1.0f64] {

@@ -462,6 +462,7 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
             let along = if scarf { back.scale(0.88).sub(f.chest.y.scale(0.46)).normalized() }
                 else { back.scale(0.46).sub(f.pelvis.y.scale(0.88)).normalized() }
             for j in 1u64..(LINKS+1) {
+                let prev_seg = along
                 let u = j.to_f64()/LINKS.to_f64()
                 let root_hold = 1.0-ease(u/(if scarf { 0.25 } else { 0.30 }))
                 let start = strip.knots[j-1].point
@@ -492,6 +493,18 @@ priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody,
                     if d2.len_sq()>1e-12 {
                         along = if iter==0 { d2.normalized() } else { along.add(disp.normalized().scale(0.38)).normalized() }
                         q = start.add(along.scale(length))
+                    }
+                }
+                // Prevent a wide collision margin push from creating a sharp kink when
+                // the inner safety margin still keeps the segment clear of every collider.
+                let post_cos = if scarf { 0.42 } else { 0.58 }
+                if j>=2 && along.dot(prev_seg)<post_cos {
+                    let softened = clamp_bend(along,prev_seg,post_cos,back)
+                    let q_soft = start.add(softened.scale(length))
+                    let inner = collide_body(q_soft,body,scarf,sub_anchor,back,j,0.006)
+                    if inner.sub(q_soft).len_sq()<=1e-10 {
+                        along = softened
+                        q = q_soft
                     }
                 }
                 if q.y<0.052 {
