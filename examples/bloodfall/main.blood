@@ -122,7 +122,83 @@ fn controls(keys: u32) -> Command {
     }
 }
 
-priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel, portrait: str, display: Display) -> bool needs { game2d.metal.Metal } {
+struct FrameScratch {
+    bank: game2d.render3d.MeshBank
+    static_verts: u64
+    data: Vec<f32>
+    world_len: u64
+    painter: Painter
+    skin: SkinScratch
+    cloth: ClothScratch
+    order: Vec<u64>
+    focus: Vec<f32>
+}
+
+priv fn FrameScratch.new(move bank: game2d.render3d.MeshBank, move s: Shapes, move world: Vec<f32>) -> FrameScratch {
+    let static_verts = bank.vertices.len()
+    bank.vertices.reserve(524288u64)
+    let world_len = world.len()
+    world.reserve(131072u64)
+    let skin = SkinScratch.new(s.upper_skin,s.lower_skin)
+    let painter = Painter { s: move s }
+    painter.scene.objects.reserve(4096u64)
+    FrameScratch {
+        bank: move bank
+        static_verts
+        data: move world
+        world_len
+        painter: move painter
+        skin: move skin
+        cloth: ClothScratch.new()
+        order: Vec.with_capacity<u64>(4096u64)
+        focus: Vec.filled<f32>(4u64,0.0f32)
+    }
+}
+
+priv fn push_instance(i: game2d.render3d.Instance, inv255: f64, mut data: Vec<f32>) {
+    data.push(i.pose.x.x.to_f32())
+    data.push(i.pose.y.x.to_f32())
+    data.push(i.pose.z.x.to_f32())
+    data.push(i.pose.pos.x.to_f32())
+    data.push(i.pose.x.y.to_f32())
+    data.push(i.pose.y.y.to_f32())
+    data.push(i.pose.z.y.to_f32())
+    data.push(i.pose.pos.y.to_f32())
+    data.push(i.pose.x.z.to_f32())
+    data.push(i.pose.y.z.to_f32())
+    data.push(i.pose.z.z.to_f32())
+    data.push(i.pose.pos.z.to_f32())
+    let c = i.color
+    data.push((((c >> 16u32) & 255u32).to_f64()*inv255).to_f32())
+    data.push((((c >> 8u32) & 255u32).to_f64()*inv255).to_f32())
+    data.push(((c & 255u32).to_f64()*inv255).to_f32())
+    data.push(i.emissive.to_f32())
+    data.push(i.mesh.first.to_f64().to_f32())
+    data.push(i.mesh.count.to_f64().to_f32())
+    data.push((if i.material == 0u32 { 0.0 } else { 1.0+i.material.to_f64() }).to_f32())
+    data.push(i.fade_near.to_f32())
+}
+
+priv fn pack_scene_into(mut scene: game2d.render3d.Scene, mut order: Vec<u64>, mut data: Vec<f32>) {
+    let count = scene.objects.len()
+    let inv255 = 1.0/255.0
+    data.reserve(count*20u64)
+    if count < 65536u64 {
+        order.clear()
+        for idx in 0u64..count {
+            order.push((scene.objects[idx].mesh.first << 16u64) | idx)
+        }
+        order.sort()
+        for key in order {
+            push_instance(scene.objects[key & 65535u64],inv255,mut data)
+        }
+    } else {
+        scene.objects.sort_by { a,b => a.mesh.first.cmp(b.mesh.first) }
+        for i in scene.objects { push_instance(i,inv255,mut data) }
+    }
+}
+
+priv fn present_into(mut fs: FrameScratch, g: Duel, portrait: str, display: Display) -> bool needs { game2d.metal.Metal } {
     let time = g.frame.to_f64()/60.0
     let center = g.hero.pos.add(g.foe.pos).scale(0.5)
     let square_view = display.square || display.review.square_preview!=0
@@ -157,16 +233,21 @@ priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel
     let aspect = if square_view { 1.0 } else { 16.0/9.0 }
     let uniforms = camera.uniforms(aspect,sun,time)
     // Roll the projection, leaving the two shadow projections untouched.
+    let cr = cos(shot.roll)
+    let sr = sin(shot.roll)
+    let sr_over = sr/aspect
+    let sr_mul = sr*aspect
     for i in 0u64..4u64 {
         let x = uniforms[i*4].to_f64()
         let y = uniforms[i*4+1].to_f64()
-        uniforms[i*4] = (x*cos(shot.roll)-y*sin(shot.roll)/aspect).to_f32()
-        uniforms[i*4+1] = (y*cos(shot.roll)+x*sin(shot.roll)*aspect).to_f32()
+        uniforms[i*4] = (x*cr-y*sr_over).to_f32()
+        uniforms[i*4+1] = (y*cr+x*sr_mul).to_f32()
     }
-    for x in [-3.25f64,3.25] {
-        let light = game2d.render3d.Light { position: v(x,1.14,-4.3), radius: 6.0, color: v(1.0,0.24,0.037), intensity: 22.0+sin(time*8.0) }
-        let _ = light.append(mut uniforms)
-    }
+    let lantern_int = 22.0+sin(time*8.0)
+    let l0 = game2d.render3d.Light { position: v(-3.25,1.14,-4.3), radius: 6.0, color: v(1.0,0.24,0.037), intensity: lantern_int }
+    let _ = l0.append(mut uniforms)
+    let l1 = game2d.render3d.Light { position: v(3.25,1.14,-4.3), radius: 6.0, color: v(1.0,0.24,0.037), intensity: lantern_int }
+    let _ = l1.append(mut uniforms)
     let lane = game2d.render3d.Pose.at(center,g.orbit,0.0,0.0)
     let key = game2d.render3d.Light { position: lane.point(v(-0.3,3.35,2.4)), radius: 8.0, color: v(0.97,0.85,0.74), intensity: 14.0 }
     let _ = key.append(mut uniforms)
@@ -205,33 +286,56 @@ priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel
             let _ = shine.append(mut uniforms)
         }
     }
-    let data = world.clone()
-    let bank = b.clone()
-    let p = Painter { s: s.clone(), review: display.review.frame>0 }
-    if portrait!="foe" { p.swordsman(mut bank,g.hero,true,g) }
-    if !display.roster && portrait!="hero" { p.swordsman(mut bank,g.foe,false,g) }
-    p.weather(time,center)
+    fs.bank.vertices.truncate(fs.static_verts)
+    fs.data.truncate(fs.world_len)
+    fs.painter.screening = false
+    fs.painter.review = display.review.frame>0
+    fs.painter.eye = game2d.math3d.Vec3 {}
+    fs.painter.anchors.clear()
+    fs.painter.clearance = 0.0
+    fs.painter.layer = 0.0
+    fs.painter.stain = 0.0
+    fs.painter.material = 0u32
+    fs.painter.scene.objects.clear()
+    fs.painter.root = game2d.render3d.Pose {}
+    fs.painter.wake_patches.clear()
+    fs.painter.wake_cores.clear()
+    fs.painter.wake_screened = false
+
+    let hero_chest = game2d.render3d.Pose {}
+    let foe_chest = game2d.render3d.Pose {}
+    let have_hero = false
+    let have_foe = false
+    if portrait!="foe" {
+        hero_chest = fs.painter.swordsman_with(mut fs.bank,mut fs.skin,mut fs.cloth,g.hero,true,g)
+        have_hero = true
+    }
+    if !display.roster && portrait!="hero" {
+        foe_chest = fs.painter.swordsman_with(mut fs.bank,mut fs.skin,mut fs.cloth,g.foe,false,g)
+        have_foe = true
+    }
+    fs.painter.weather(time,center)
     let screen_spray = !g.bursts.is_empty() || !g.spills.is_empty()
     if screen_spray {
-        p.eye = camera.eye
-        for i in 0..2 {
-            let actor = if i==0 { g.hero } else { g.foe }
-            let chest = actor.form(g.tick.to_f64()/60.0,g.end).chest
-            p.anchors.push(chest.point(v(0.0,0.89,-0.09)).sub(p.eye))
-            p.anchors.push(chest.point(v(0.0,0.39,-0.04)).sub(p.eye))
-        }
+        fs.painter.eye = camera.eye
+        let hc = if have_hero { hero_chest } else { g.hero.form(g.tick.to_f64()/60.0,g.end).chest }
+        fs.painter.anchors.push(hc.point(v(0.0,0.89,-0.09)).sub(fs.painter.eye))
+        fs.painter.anchors.push(hc.point(v(0.0,0.39,-0.04)).sub(fs.painter.eye))
+        let fc = if have_foe { foe_chest } else { g.foe.form(g.tick.to_f64()/60.0,g.end).chest }
+        fs.painter.anchors.push(fc.point(v(0.0,0.89,-0.09)).sub(fs.painter.eye))
+        fs.painter.anchors.push(fc.point(v(0.0,0.39,-0.04)).sub(fs.painter.eye))
     }
-    p.screening = screen_spray
-    for spill in g.spills { p.spill(spill,g.tick) }
+    fs.painter.screening = screen_spray
+    for spill in g.spills { fs.painter.spill(spill,g.tick) }
     for burst in g.bursts {
-        p.screening = screen_spray && !burst.sparks
-        p.burst(burst,g.frame,camera.eye)
-        p.screening = false
-        p.shock(burst,g.freeze,g.frame,camera.eye)
-        p.power_impact(burst,g,camera.eye)
+        fs.painter.screening = screen_spray && !burst.sparks
+        fs.painter.burst(burst,g.frame,camera.eye)
+        fs.painter.screening = false
+        fs.painter.shock(burst,g.freeze,g.frame,camera.eye)
+        fs.painter.power_impact(burst,g,camera.eye)
     }
-    data.append_copy(p.scene.batch())
-    if portrait.is_empty() && display.review.frame==0 { hud(mut data,s.square,g,display) }
+    pack_scene_into(mut fs.painter.scene,mut fs.order,mut fs.data)
+    if portrait.is_empty() && display.review.frame==0 { hud(mut fs.data,fs.painter.s.square,g,display) }
     // Spend the near shadow map on the performers. The far map still covers
     // the courtyard. Whole half-unit steps keep the texels from crawling.
     let reach = 1.75+0.5*std.f64.sqrt(g.hero.pos.sub(g.foe.pos).len_sq())+0.5*std.f64.max(g.hero.height(),g.foe.height())
@@ -242,8 +346,19 @@ priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel
         subject = if portrait=="foe" { g.foe.pos } else { g.hero.pos }
         subject.y = subject.y+1.05
     }
-    let focus: Vec<f32> = [subject.x.to_f32(),subject.y.to_f32(),subject.z.to_f32(),radius.to_f32()]
-    game2d.metal.Metal.lacquer3d(bank.vertices,data,uniforms,focus) == 0
+    fs.focus[0u64] = subject.x.to_f32()
+    fs.focus[1u64] = subject.y.to_f32()
+    fs.focus[2u64] = subject.z.to_f32()
+    fs.focus[3u64] = radius.to_f32()
+    let ok = game2d.metal.Metal.lacquer3d(fs.bank.vertices,fs.data,uniforms,fs.focus) == 0
+    fs.bank.vertices.truncate(fs.static_verts)
+    fs.data.truncate(fs.world_len)
+    ok
+}
+
+priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Duel, portrait: str, display: Display) -> bool needs { game2d.metal.Metal } {
+    let fs = FrameScratch.new(b.clone(),s.clone(),world.clone())
+    present_into(mut fs,g,portrait,display)
 }
 
 fn run(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, Studio } {
@@ -290,6 +405,7 @@ fn run(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, 
         let status = review(o,o.studio,false,b,s,world)
         return if status<0 { 1u8 } else { 0u8 }
     }
+    let fs = FrameScratch.new(move b,move s,move world)
     let book = Recorder {tape: Tape.new(g.matchup())}
     let buffer = InputBuffer {}
     let n: u64 = 0
@@ -298,7 +414,7 @@ fn run(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, 
         if keys & 1u32 != 0u32 { break }
         let request = if offline { 0u32 } else { Studio.request() }
         if request!=0u32 && !guide {
-            let state = book.open(request,!lineup.shown,o.mute || muted,b,s,world)
+            let state = book.open(request,!lineup.shown,o.mute || muted,fs.bank,fs.painter.s,fs.data)
             if state==1 { break }
             if state<0 { Studio.alert("Could not open that replay. Check the file and recording folder.") }
             if !ready && !g.finished() { paused = true }
@@ -388,7 +504,7 @@ fn run(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, 
             let screen = Display { paused, ready, guide, card: dojo.card, reel: offline,
                 roster: lineup.shown && !dojo.card.active, preview: lineup.direct }
             let stage = if dojo.card.active { dojo.stage } else if lineup.shown { lineup.stage } else { g }
-            if !present(b,s,world,stage,o.portrait,screen) { return 1u8 }
+            if !present_into(mut fs,stage,o.portrait,screen) { return 1u8 }
         }
         if (offline || limit>0) && n>=limit { break }
         if o.headless && o.ticks==0 {

@@ -1,6 +1,7 @@
 namespace game2d.bloodfall
 
-fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blade, hero: bool, g: Duel) needs { game2d.metal.Metal } {
+fn Painter.swordsman_with(mut p: Painter, mut bank: game2d.render3d.MeshBank,
+    mut skin: SkinScratch, mut cloth_sc: ClothScratch, b: Blade, hero: bool, g: Duel) -> game2d.render3d.Pose needs { game2d.metal.Metal } {
     let time = g.tick.to_f64()/60.0
     let f = b.form(time,g.end)
     let build = f.build
@@ -16,14 +17,15 @@ fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blad
     let accent = look.sash
     let draped = look.draped
     p.root = game2d.render3d.Pose {}
-    p.skin_lower(mut bank,b,f,plate)
+    p.skin_lower_with(mut bank,mut skin,b,f,plate)
     for i in 0u64..2u64 { p.leg(b,f,i,draped,plate) }
-    p.skin_upper(mut bank,f,style,cloth)
+    p.skin_upper_with(mut bank,mut skin,f,style,cloth)
     p.root = f.chest.clone()
     p.material = 8u32
     p.layer = 1.0
-    for side in [-1.0f64,1.0f64] {
-        if draped {
+    if draped {
+        for si in 0u64..2u64 {
+            let side = if si==0u64 { -1.0 } else { 1.0 }
             let collar = v(side*0.152,0.606,-0.232)
             let cross = v(0.0,0.424,-0.274)
             let end = v(-side*0.146,0.195,-0.139)
@@ -33,8 +35,6 @@ fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blad
             p.link(p.s.cuff,collar.add(piping),cross.add(piping),0.012,0.012,BRASS)
             p.link(p.s.cuff,cross.add(piping),end.add(piping),0.012,0.012,BRASS)
         }
-    }
-    if draped {
         p.material = 3u32
         p.turn(p.s.sole,v(0.0,0.418,-0.296),v(0.123,0.035,0.123),BRASS,0.0,1.57,0.0)
         p.turn(p.s.sole,v(0.0,0.418,-0.307),v(0.097,0.029,0.097),INK,0.0,1.57,0.0)
@@ -47,25 +47,22 @@ fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blad
     }
     p.material = 3u32
     p.saya(b,f,trim)
-    for j in 0..5 {
-        let y = j.to_f64()*0.066
-        let w = (0.523+y*0.96)*build
-        let depth = (0.418+y*0.497)*build
+    if !draped {
         p.root = f.chest.clone()
-        if !draped {
+        for j in 0..5 {
+            let y = j.to_f64()*0.066
+            let w = (0.523+y*0.96)*build
+            let depth = (0.418+y*0.497)*build
             p.draw(p.s.cuff,v(0.0,0.262+y,0.0),v(w,0.088,depth),plate)
             p.draw(p.s.ring,v(0.0,0.298+y,0.0),v(w*1.03,0.013,depth*1.03),if j==4 { trim } else { accent })
-        }
-        for i in 0..10 {
-            let a = TAU*i.to_f64()/10.0
-            p.root = f.chest.clone()
-            if !draped {
+            for i in 0..10 {
+                let a = TAU*i.to_f64()/10.0
                 p.draw(p.s.stud,v(0.515*w*cos(a),0.297+y,0.515*depth*sin(a)),uniform(0.023),trim)
                 p.material = 8u32
-                for q in [0.278f64,0.35f64] {
-                    let out = v(cos(a+q),0.0,sin(a+q))
-                    p.lace(v(0.5*w*out.x,0.266+y,0.5*depth*out.z),out,v(0.012,0.052,0.012),accent)
-                }
+                let out0 = v(cos(a+0.278),0.0,sin(a+0.278))
+                p.lace(v(0.5*w*out0.x,0.266+y,0.5*depth*out0.z),out0,v(0.012,0.052,0.012),accent)
+                let out1 = v(cos(a+0.35),0.0,sin(a+0.35))
+                p.lace(v(0.5*w*out1.x,0.266+y,0.5*depth*out1.z),out1,v(0.012,0.052,0.012),accent)
                 p.material = 3u32
             }
         }
@@ -94,10 +91,11 @@ fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blad
     p.turn(p.s.cowl,v(0.0,0.709,-0.02),v(0.95,0.9,0.95),if style>=WOLF { plate } else { accent },0.0,0.07,0.085)
     p.material = 0u32
     if style>=WOLF { p.mantle(style,build,time) }
-    p.cloth_smooth(mut bank,b,f,time,cloth,accent)
+    p.cloth_smooth_with(mut bank,mut cloth_sc,b,f,time,cloth,accent)
     // Two hands share one hilt. Both elbows follow the moving guard via IK.
     p.root = game2d.render3d.Pose {}
-    for side in [-1.0f64,1.0f64] {
+    for si in 0u64..2u64 {
+        let side = if si==0u64 { -1.0 } else { 1.0 }
         let shoulder = f.shoulder(side)
         p.arm(f,side,cloth,plate)
         // The shoulder plates hang from the moving socket. Let the
@@ -118,7 +116,7 @@ fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blad
     let guard_pos = grip.add(dir.scale(0.21))
     let tangent = dir.cross(bend).normalized()
     let tip = guard_pos.add(dir.scale(1.24)).add(bend.scale(0.09))
-    let katana = game2d.render3d.Pose { pos: guard_pos, x: dir.cross(bend).normalized(), y: dir, z: bend }
+    let katana = game2d.render3d.Pose { pos: guard_pos, x: tangent, y: dir, z: bend }
     p.hilt(katana,if style>=WOLF { accent } else { CORD })
     // An iron disc with a brass rim and petals inlaid on both faces.
     p.fitting(p.s.sole,katana,0.009,v(0.17,0.022,0.17),IRON)
@@ -127,10 +125,12 @@ fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blad
     else { for i in 0..8 {
         let a = TAU*i.to_f64()/8.0
         let petal = tangent.scale(cos(a)).add(bend.scale(sin(a)))
-        for face in [-0.003f64,0.019f64] {
-            let center = guard_pos.add(dir.scale(face))
-            p.link(p.s.gem,center.add(petal.scale(0.026)),center.add(petal.scale(0.077)),0.022,0.014,BRASS)
-        }
+        let p_in = petal.scale(0.026)
+        let p_out = petal.scale(0.077)
+        let c0 = guard_pos.add(dir.scale(-0.003))
+        p.link(p.s.gem,c0.add(p_in),c0.add(p_out),0.022,0.014,BRASS)
+        let c1 = guard_pos.add(dir.scale(0.019))
+        p.link(p.s.gem,c1.add(p_in),c1.add(p_out),0.022,0.014,BRASS)
     }
     }
     p.material = 3u32
@@ -156,6 +156,13 @@ fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blad
         }
     }
     p.root = game2d.render3d.Pose {}
+    f.chest
+}
+
+fn Painter.swordsman(mut p: Painter, mut bank: game2d.render3d.MeshBank, b: Blade, hero: bool, g: Duel) needs { game2d.metal.Metal } {
+    let skin = SkinScratch {}
+    let cloth_sc = ClothScratch.new()
+    let _ = p.swordsman_with(mut bank,mut skin,mut cloth_sc,b,hero,g)
 }
 
 fn Painter.hip_armor(mut p: Painter, b: Blade, f: Form, plate: u32, trim: u32, accent: u32) {

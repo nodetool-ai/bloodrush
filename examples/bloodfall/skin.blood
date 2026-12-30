@@ -16,6 +16,72 @@ struct SkinMesh {
     v_zone: Vec<u64>
     v_t: Vec<f64>
     v_pleat: Vec<f64>
+    first_corner: Vec<u64>
+    region_a: u64
+    region_b: u64
+    static_faces: u64
+}
+
+@derive(Copy)
+struct Vert6 {
+    px: f32 = 0.0f32
+    py: f32 = 0.0f32
+    pz: f32 = 0.0f32
+    nx: f32 = 0.0f32
+    ny: f32 = 1.0f32
+    nz: f32 = 0.0f32
+}
+
+struct SkinWork {
+    pos: Vec<game2d.math3d.Vec3> = []
+    nrm: Vec<game2d.math3d.Vec3> = []
+    vfold: Vec<f64> = []
+    v6: Vec<Vert6> = []
+}
+
+struct SkinScratch {
+    palette: Vec<f32> = []
+    up_out: Vec<f32> = []
+    lo_out: Vec<f32> = []
+    work: SkinWork = SkinWork {}
+}
+
+fn SkinScratch.new(upper: SkinMesh, lower: SkinMesh) -> SkinScratch {
+    let up_len = (upper.source.len()/13u64)*8u64
+    let lo_len = (lower.source.len()/13u64)*8u64
+    let max_vc = std.num.max(upper.vert_count,lower.vert_count)
+    SkinScratch {
+        palette: Vec.with_capacity<f32>(120u64)
+        up_out: Vec.filled<f32>(up_len,0.0f32)
+        lo_out: Vec.filled<f32>(lo_len,0.0f32)
+        work: SkinWork {
+            pos: Vec.filled<game2d.math3d.Vec3>(max_vc,game2d.math3d.Vec3 {})
+            nrm: Vec.filled<game2d.math3d.Vec3>(max_vc,game2d.math3d.Vec3 {})
+            vfold: Vec.filled<f64>(max_vc,0.0)
+            v6: Vec.filled<Vert6>(max_vc,Vert6 {})
+        }
+    }
+}
+
+priv fn SkinWork.ensure_verts(mut sc: SkinWork, vc: u64) {
+    if sc.pos.len() >= vc { return }
+    let add = vc-sc.pos.len()
+    for _ in 0u64..add {
+        sc.pos.push(game2d.math3d.Vec3 {})
+        sc.nrm.push(game2d.math3d.Vec3 {})
+        sc.vfold.push(0.0)
+        sc.v6.push(Vert6 {})
+    }
+}
+
+priv fn build_first_corner(vert_ids: Vec<u64>, vert_count: u64) -> Vec<u64> {
+    let sentinel = vert_ids.len()*8u64
+    let fc = Vec.filled<u64>(vert_count,sentinel)
+    for i in 0u64..vert_ids.len() {
+        let vid = vert_ids[i]
+        if fc[vid] == sentinel { fc[vid] = i*8u64 }
+    }
+    fc
 }
 
 @derive(Copy)
@@ -269,6 +335,19 @@ fn smooth_folded_normals(mut output: Vec<f32>, vert_ids: Vec<u64>, vert_count: u
     }
 }
 
+fn SkinMesh.skin_raw_into(skin: SkinMesh, palette: Vec<f32>, mut output: Vec<f32>) needs { game2d.metal.Metal } {
+    let size = (skin.source.len()/13u64)*8u64
+    if output.len() != size {
+        output.clear()
+        output.reserve(size)
+        for _ in 0u64..size { output.push(0.0f32) }
+    }
+    if size > 0 {
+        let rc = game2d.metal.Metal.skin3d(skin.source,palette,mut output.items.slice_mut(0,size))
+        if rc != 0 { cpu_skin_fallback(skin.source,palette,mut output) }
+    }
+}
+
 fn SkinMesh.skin_raw(skin: SkinMesh, palette: Vec<f32>) -> Vec<f32> needs { game2d.metal.Metal } {
     let verts = skin.source.len()/13
     let output = Vec.filled<f32>(verts*8,0.0f32)
@@ -448,6 +527,9 @@ fn build_upper_skin() -> SkinMesh {
     let s_sags = [0.000f64,0.001,0.002,0.003,0.004,0.005,0.005,0.005,0.004,0.003,0.002,0.001,0.000,0.000,0.000,0.000,0.000,0.000]
     let s_rings = s_ts.len()
 
+    let region_a = vert_count
+    let region_b = vert_count
+
     for side_idx in 0u64..2u64 {
         let side: f64 = if side_idx==0 { -1.0 } else { 1.0 }
         let clav_j = if side < 0.0 { 4u64 } else { 5u64 }
@@ -574,6 +656,7 @@ fn build_upper_skin() -> SkinMesh {
                     ring_verts[i10],ring_ids[i10],ua,vb)
             }
         }
+        if side_idx == 0u64 { region_b = vert_count }
     }
 
     // Build canonical inverse bind poses for the 10 upper-body joints.
@@ -590,9 +673,11 @@ fn build_upper_skin() -> SkinMesh {
         inv_bind.push(pose_inverse(game2d.render3d.Pose { pos: elbow }))
     }
 
+    let first_corner = build_first_corner(vert_ids,vert_count)
     SkinMesh {
         source: move source, inv_bind: move inv_bind, vert_ids: move vert_ids,
-        vert_count, split_verts, v_zone: move v_zone, v_t: move v_t, v_pleat: move v_pleat
+        vert_count, split_verts, v_zone: move v_zone, v_t: move v_t, v_pleat: move v_pleat,
+        first_corner: move first_corner, region_a, region_b, static_faces: 0u64
     }
 }
 
@@ -690,6 +775,10 @@ fn build_lower_skin() -> SkinMesh {
         }
     }
 
+    let static_faces = vert_ids.len()/3u64
+    let region_a = vert_count
+    let region_b = vert_count
+
     // Part 2: Continuous divided pleated hakama trouser legs (waist -> hip -> knee cuff).
     // 48 columns around 11 deep vertical pleats keep crisp Japanese hakama ridges,
     // and 18 vertical rings give smooth resolution for diagonal knee gathers.
@@ -776,6 +865,7 @@ fn build_lower_skin() -> SkinMesh {
                     leg_grid[id11],leg_ids[id11],u1,vb)
             }
         }
+        if side_idx == 0u64 { region_b = vert_count }
     }
 
     let inv_bind: Vec<game2d.render3d.Pose> = [game2d.render3d.Pose {}]
@@ -787,9 +877,11 @@ fn build_lower_skin() -> SkinMesh {
         inv_bind.push(pose_inverse(game2d.render3d.Pose { pos: knee }))
     }
     let split_verts = vert_ids.len()
+    let first_corner = build_first_corner(vert_ids,vert_count)
     SkinMesh {
         source: move source, inv_bind: move inv_bind, vert_ids: move vert_ids,
-        vert_count, split_verts, v_zone: move v_zone, v_t: move v_t, v_pleat: move v_pleat
+        vert_count, split_verts, v_zone: move v_zone, v_t: move v_t, v_pleat: move v_pleat,
+        first_corner: move first_corner, region_a, region_b, static_faces
     }
 }
 
@@ -812,332 +904,462 @@ fn upper_robe_pose(f: Form) -> game2d.render3d.Pose {
     f.chest.child(game2d.render3d.Pose { pos: v(0.0,0.363,0.0) }.scaled(v(0.704*build,0.787,0.494*build)))
 }
 
-fn upper_palette(skin: SkinMesh, f: Form) -> Vec<f32> {
+priv fn upper_palette_into(skin: SkinMesh, f: Form, robe_pose: game2d.render3d.Pose, mut palette: Vec<f32>) {
+    palette.clear()
     let build = f.build
     let torso_scale = v(build,1.0,build)
-    let robe_inv = pose_inverse(upper_robe_pose(f))
+    let robe_inv = pose_inverse(robe_pose)
     let waist = skin_waist(f)
     let head = f.chest.child(f.look)
     let neck = pose_blend(f.chest,head,0.35)
     neck.pos = f.chest.pos
 
-    let joints: Vec<game2d.render3d.Pose> = [
-        f.pelvis.scaled(torso_scale)
-        waist.scaled(torso_scale)
-        f.chest.scaled(torso_scale)
-        neck.scaled(torso_scale)
-    ]
-    for side in [-1.0f64,1.0f64] {
-        joints.push(skin_clavicle_pose(f,side).scaled(torso_scale))
-    }
-    let arm_frames: Vec<game2d.render3d.Pose> = []
-    for side in [-1.0f64,1.0f64] {
-        let sh = f.shoulder(side)
-        let el = f.elbow(side)
-        let dir = el.sub(sh).normalized()
-        let frame = swing_pose(f.chest,sh,bind_arm_dir(side),dir)
-        arm_frames.push(frame.clone())
-        // Scale sleeve girth with fighter build while keeping exact HUMERUS length.
-        let bdir = bind_arm_dir(side)
-        let s = v(build+(1.0-build)*bdir.x*bdir.x,build+(1.0-build)*bdir.y*bdir.y,build+(1.0-build)*bdir.z*bdir.z)
-        joints.push(frame.scaled(s))
-    }
-    for side_idx in 0u64..2u64 {
-        let side: f64 = if side_idx==0 { -1.0 } else { 1.0 }
-        let sh = f.shoulder(side)
-        let el = f.elbow(side)
-        let ha = f.hand(side)
-        let humerus = el.sub(sh).normalized()
-        let forearm = ha.sub(el).normalized()
-        let bend_dir = mix3(humerus,forearm,0.38).normalized()
-        let eframe = swing_pose(arm_frames[side_idx],el,bind_arm_dir(side),bend_dir)
-        let bdir = bind_arm_dir(side)
-        let s = v(build+(1.0-build)*bdir.x*bdir.x,build+(1.0-build)*bdir.y*bdir.y,build+(1.0-build)*bdir.z*bdir.z)
-        joints.push(eframe.scaled(s))
-    }
+    pack_joint(mut palette,robe_inv.child(f.pelvis.scaled(torso_scale)).child(skin.inv_bind[0u64]))
+    pack_joint(mut palette,robe_inv.child(waist.scaled(torso_scale)).child(skin.inv_bind[1u64]))
+    pack_joint(mut palette,robe_inv.child(f.chest.scaled(torso_scale)).child(skin.inv_bind[2u64]))
+    pack_joint(mut palette,robe_inv.child(neck.scaled(torso_scale)).child(skin.inv_bind[3u64]))
+    pack_joint(mut palette,robe_inv.child(skin_clavicle_pose(f,-1.0).scaled(torso_scale)).child(skin.inv_bind[4u64]))
+    pack_joint(mut palette,robe_inv.child(skin_clavicle_pose(f,1.0).scaled(torso_scale)).child(skin.inv_bind[5u64]))
 
-    let palette = Vec.with_capacity<f32>(joints.len()*12)
-    for i in 0u64..joints.len() {
-        let m = robe_inv.child(joints[i]).child(skin.inv_bind[i])
-        pack_joint(mut palette,m)
-    }
+    let sh_l = f.shoulder(-1.0)
+    let el_l = f.elbow(-1.0)
+    let hum_l = el_l.sub(sh_l).normalized()
+    let bdir_l = bind_arm_dir(-1.0)
+    let arm_l = swing_pose(f.chest,sh_l,bdir_l,hum_l)
+    let s_l = v(build+(1.0-build)*bdir_l.x*bdir_l.x,build+(1.0-build)*bdir_l.y*bdir_l.y,build+(1.0-build)*bdir_l.z*bdir_l.z)
+    pack_joint(mut palette,robe_inv.child(arm_l.scaled(s_l)).child(skin.inv_bind[6u64]))
+
+    let sh_r = f.shoulder(1.0)
+    let el_r = f.elbow(1.0)
+    let hum_r = el_r.sub(sh_r).normalized()
+    let bdir_r = bind_arm_dir(1.0)
+    let arm_r = swing_pose(f.chest,sh_r,bdir_r,hum_r)
+    let s_r = v(build+(1.0-build)*bdir_r.x*bdir_r.x,build+(1.0-build)*bdir_r.y*bdir_r.y,build+(1.0-build)*bdir_r.z*bdir_r.z)
+    pack_joint(mut palette,robe_inv.child(arm_r.scaled(s_r)).child(skin.inv_bind[7u64]))
+
+    let fore_l = f.hand(-1.0).sub(el_l).normalized()
+    let bend_l = mix3(hum_l,fore_l,0.38).normalized()
+    let eframe_l = swing_pose(arm_l,el_l,bdir_l,bend_l)
+    pack_joint(mut palette,robe_inv.child(eframe_l.scaled(s_l)).child(skin.inv_bind[8u64]))
+
+    let fore_r = f.hand(1.0).sub(el_r).normalized()
+    let bend_r = mix3(hum_r,fore_r,0.38).normalized()
+    let eframe_r = swing_pose(arm_r,el_r,bdir_r,bend_r)
+    pack_joint(mut palette,robe_inv.child(eframe_r.scaled(s_r)).child(skin.inv_bind[9u64]))
+}
+
+fn upper_palette(skin: SkinMesh, f: Form) -> Vec<f32> {
+    let palette = Vec.with_capacity<f32>(120u64)
+    upper_palette_into(skin,f,upper_robe_pose(f),mut palette)
     palette
 }
 
-fn lower_palette(skin: SkinMesh, b: Blade, f: Form) -> Vec<f32> {
+priv fn lower_palette_into(skin: SkinMesh, b: Blade, f: Form, mut palette: Vec<f32>) {
+    palette.clear()
     let build = f.build
     let pelv_inv = pose_inverse(f.pelvis)
     let thigh_scale = v(build,1.0,build)
-    let joints: Vec<game2d.render3d.Pose> = [f.pelvis.clone()]
-    let thigh_frames: Vec<game2d.render3d.Pose> = []
-    let knees: Vec<game2d.math3d.Vec3> = []
-    let feet: Vec<game2d.math3d.Vec3> = []
-    for i in 0u64..2u64 {
-        let side = 2.0*i.to_f64()-1.0
-        let hip = f.hip(side)
-        let sole = if b.feet.is_empty() { b.home(side) } else { b.feet[i].clone() }
-        let knee = f.knee(side,sole)
-        knees.push(knee)
-        feet.push(sole.ankle)
-        let dir = knee.sub(hip).normalized()
-        let frame = swing_pose(f.pelvis,hip,bind_thigh_dir(side),dir)
-        thigh_frames.push(frame.clone())
-        joints.push(frame.scaled(thigh_scale))
+    pack_joint(mut palette,pelv_inv.child(f.pelvis).child(skin.inv_bind[0u64]))
+
+    let hip_l = f.hip(-1.0)
+    let sole_l = if b.feet.is_empty() { b.home(-1.0) } else { b.feet[0u64].clone() }
+    let knee_l = f.knee(-1.0,sole_l)
+    let thigh_l_dir = knee_l.sub(hip_l).normalized()
+    let bdir_l = bind_thigh_dir(-1.0)
+    let frame_l = swing_pose(f.pelvis,hip_l,bdir_l,thigh_l_dir)
+    pack_joint(mut palette,pelv_inv.child(frame_l.scaled(thigh_scale)).child(skin.inv_bind[1u64]))
+
+    let hip_r = f.hip(1.0)
+    let sole_r = if b.feet.is_empty() { b.home(1.0) } else { b.feet[1u64].clone() }
+    let knee_r = f.knee(1.0,sole_r)
+    let thigh_r_dir = knee_r.sub(hip_r).normalized()
+    let bdir_r = bind_thigh_dir(1.0)
+    let frame_r = swing_pose(f.pelvis,hip_r,bdir_r,thigh_r_dir)
+    pack_joint(mut palette,pelv_inv.child(frame_r.scaled(thigh_scale)).child(skin.inv_bind[2u64]))
+
+    let shin_l = sole_l.ankle.sub(knee_l).normalized()
+    let bend_l = mix3(thigh_l_dir,shin_l,0.35).normalized()
+    let kframe_l = swing_pose(frame_l,knee_l,bdir_l,bend_l)
+    pack_joint(mut palette,pelv_inv.child(kframe_l.scaled(thigh_scale)).child(skin.inv_bind[3u64]))
+
+    let shin_r = sole_r.ankle.sub(knee_r).normalized()
+    let bend_r = mix3(thigh_r_dir,shin_r,0.35).normalized()
+    let kframe_r = swing_pose(frame_r,knee_r,bdir_r,bend_r)
+    pack_joint(mut palette,pelv_inv.child(kframe_r.scaled(thigh_scale)).child(skin.inv_bind[4u64]))
+}
+
+fn lower_palette(skin: SkinMesh, b: Blade, f: Form) -> Vec<f32> {
+    let palette = Vec.with_capacity<f32>(60u64)
+    lower_palette_into(skin,b,f,mut palette)
+    palette
+}
+
+priv fn sculpt_sleeve(skin: SkinMesh, start: u64, end: u64, side: f64, build: f64,
+    sx: f64, sy: f64, sz: f64, inv_sx: f64, inv_sy: f64, inv_sz: f64,
+    sh: game2d.math3d.Vec3, hum: game2d.math3d.Vec3, ind: game2d.math3d.Vec3, eb: f64, rc: f64,
+    mut pos: Vec<game2d.math3d.Vec3>, mut vfold: Vec<f64>) {
+    if eb <= 0.001 && rc <= 0.001 { return }
+    for vid in start..end {
+        let t = skin.v_t[vid]
+        if t > 1.02 { continue }
+        let p0 = pos[vid]
+        let p_ch_x = p0.x*sx
+        let p_ch_y = p0.y*sy+0.363
+        let p_ch_z = p0.z*sz
+        let rx = p_ch_x-sh.x
+        let ry = p_ch_y-sh.y
+        let rz = p_ch_z-sh.z
+        let proj = rx*hum.x+ry*hum.y+rz*hum.z
+        let rvx = rx-hum.x*proj
+        let rvy = ry-hum.y*proj
+        let rvz = rz-hum.z*proj
+        let rad_len = std.f64.sqrt(rvx*rvx+rvy*rvy+rvz*rvz)
+        let rdx = if rad_len > 0.001 { rvx/rad_len } else { ind.x }
+        let rdy = if rad_len > 0.001 { rvy/rad_len } else { ind.y }
+        let rdz = if rad_len > 0.001 { rvz/rad_len } else { ind.z }
+        let dx = 0.0
+        let dy = 0.0
+        let dz = 0.0
+        let fold = 0.0
+        if eb > 0.001 && t >= 0.14 {
+            let in_dot = rdx*ind.x+rdy*ind.y+rdz*ind.z
+            let el_zone = ease((t-0.14)/0.22)*(1.0-ease((t-0.95)/0.07))
+            let cap_clear = 1.0-ease((t-0.64)/0.20)*ease((-in_dot-0.38)/0.44)
+            let gather_m = eb*el_zone*ease((in_dot+0.86)/0.94)*cap_clear
+            let crook = eb*ease((t-0.44)/0.28)*(1.0-ease((t-0.95)/0.07))*ease((in_dot+0.06)/0.60)
+            let wave = if gather_m > 0.0 || crook > 0.0 {
+                let diag = (t-0.88)-0.34*in_dot
+                let c = cos(diag*26.5)
+                std.f64.clamp(c-0.20*(2.0*c*c-1.0),-1.0,1.0)
+            } else { 0.0 }
+            let stretch_zone = ease((t-0.26)/0.28)*(1.0-ease((t-0.98)/0.05))
+            let outer_side = ease((-in_dot+0.16)/0.72)
+            let outer_bone = ease((-in_dot-0.18)/0.50)
+            let deflate = eb*stretch_zone*outer_side
+            let stretch = eb*stretch_zone*outer_bone
+            let pleat_cancel = -skin.v_pleat[vid]*std.f64.min(1.0,0.80*gather_m+0.96*stretch+0.55*deflate)
+            let dr_raw = pleat_cancel-0.034*crook+0.022*gather_m*(wave-0.14)-0.015*deflate-0.021*stretch
+            let min_r = (0.105-0.016*ease((0.84-t)/0.28))*build
+            let dr = if rad_len+dr_raw < min_r { std.f64.min(0.0,min_r-rad_len) } else { dr_raw }
+            let dh = 0.014*crook*(0.5-0.5*wave)
+            dx = rdx*dr+hum.x*dh
+            dy = rdy*dr+hum.y*dh
+            dz = rdz*dr+hum.z*dh
+            fold = gather_m*(1.08*wave-0.26)-0.32*crook+0.18*stretch
+        }
+        if rc > 0.001 && t < 0.44 {
+            let prox = 1.0-ease((t-0.04)/0.38)
+            let front_arm = ease((-rdz-0.06)/0.70)*ease((-rdy+0.55)/0.90)
+            let uf = rc*prox*front_arm
+            if uf > 0.0 {
+                let u_wave = cos(p_ch_y*28.0-side*p_ch_x*22.0+p_ch_z*12.0)
+                let s = -0.007*uf+0.0075*uf*u_wave
+                dx = dx+rdx*s
+                dy = dy+rdy*s
+                dz = dz+rdz*s
+                fold = fold+uf*(0.65*u_wave-0.22)
+            }
+            let back_arm = ease((rdz-0.12)/0.65)*rc*prox
+            if back_arm > 0.0 {
+                let s = -0.65*skin.v_pleat[vid]*back_arm
+                dx = dx+rdx*s
+                dy = dy+rdy*s
+                dz = dz+rdz*s
+            }
+        }
+        pos[vid] = v(p0.x+dx*inv_sx,p0.y+dy*inv_sy,p0.z+dz*inv_sz)
+        vfold[vid] = std.f64.clamp(fold,-1.0,1.0)
     }
-    for i in 0u64..2u64 {
-        let side = 2.0*i.to_f64()-1.0
-        let hip = f.hip(side)
-        let knee = knees[i]
-        let foot = feet[i]
-        let thigh = knee.sub(hip).normalized()
-        let shin = foot.sub(knee).normalized()
-        let bend_dir = mix3(thigh,shin,0.35).normalized()
-        let kframe = swing_pose(thigh_frames[i],knee,bind_thigh_dir(side),bend_dir)
-        joints.push(kframe.scaled(thigh_scale))
+}
+
+priv fn sculpt_leg(skin: SkinMesh, start: u64, end: u64,
+    hip: game2d.math3d.Vec3, th: game2d.math3d.Vec3, ind: game2d.math3d.Vec3, kb: f64,
+    mut pos: Vec<game2d.math3d.Vec3>, mut vfold: Vec<f64>) {
+    if kb <= 0.001 { return }
+    for vid in start..end {
+        let t = skin.v_t[vid]
+        if t < 0.08 || t > 1.02 { continue }
+        let p0 = pos[vid]
+        let rx = p0.x-hip.x
+        let ry = p0.y-hip.y
+        let rz = p0.z-hip.z
+        let proj = rx*th.x+ry*th.y+rz*th.z
+        let rvx = rx-th.x*proj
+        let rvy = ry-th.y*proj
+        let rvz = rz-th.z*proj
+        let rad_len = std.f64.sqrt(rvx*rvx+rvy*rvy+rvz*rvz)
+        let rdx = if rad_len > 0.001 { rvx/rad_len } else { ind.x }
+        let rdy = if rad_len > 0.001 { rvy/rad_len } else { ind.y }
+        let rdz = if rad_len > 0.001 { rvz/rad_len } else { ind.z }
+        let in_dot = rdx*ind.x+rdy*ind.y+rdz*ind.z
+        let knee_zone = ease((t-0.14)/0.24)*(1.0-ease((t-0.96)/0.07))
+        let cap_clear = 1.0-ease((t-0.66)/0.20)*ease((-in_dot-0.22)/0.48)
+        let gather_m = kb*knee_zone*ease((in_dot+0.74)/0.92)*cap_clear
+        let back_pinch = kb*ease((t-0.54)/0.30)*(1.0-ease((t-0.97)/0.06))*ease((in_dot-0.02)/0.65)
+        let wave = if gather_m > 0.0 || back_pinch > 0.0 { cos((t-0.30*in_dot)*24.0) } else { 0.0 }
+        let stretch = kb*ease((t-0.50)/0.26)*(1.0-ease((t-0.99)/0.05))*ease((-in_dot-0.18)/0.54)
+        let pleat_cancel = -skin.v_pleat[vid]*std.f64.min(1.0,0.68*gather_m+0.92*stretch)
+        let dr = pleat_cancel-0.024*back_pinch+0.024*gather_m*wave-0.012*stretch
+        let dt_shift = 0.011*back_pinch*(0.5-0.5*wave)
+        pos[vid] = v(p0.x+rdx*dr+th.x*dt_shift,p0.y+rdy*dr+th.y*dt_shift,p0.z+rdz*dr+th.z*dt_shift)
+        vfold[vid] = std.f64.clamp(gather_m*(0.96*wave-0.24)-0.24*back_pinch+0.16*stretch,-1.0,1.0)
+    }
+}
+
+priv fn finalize_folded(skin: SkinMesh, mut output: Vec<f32>, mut sc: SkinWork) {
+    let vc = skin.vert_count
+    let count = skin.vert_ids.len()
+    let faces = count/3u64
+    let sf = skin.static_faces
+    let sc_corners = sf*3u64
+
+    // Static untouched region (hakama skirt): reuse exact unit face normals from skin3d.
+    for f in 0u64..sf {
+        let i0 = f*3u64
+        let k0 = i0*8u64
+        let fn_v = v(output[k0+4u64].to_f64(),output[k0+5u64].to_f64(),output[k0+6u64].to_f64())
+        let v0 = skin.vert_ids[i0]
+        let v1 = skin.vert_ids[i0+1u64]
+        let v2 = skin.vert_ids[i0+2u64]
+        sc.nrm[v0] = sc.nrm[v0].add(fn_v)
+        sc.nrm[v1] = sc.nrm[v1].add(fn_v)
+        sc.nrm[v2] = sc.nrm[v2].add(fn_v)
+    }
+    // Folded region: compute face normals directly from logical f64 positions.
+    for f in sf..faces {
+        let i0 = f*3u64
+        let v0 = skin.vert_ids[i0]
+        let v1 = skin.vert_ids[i0+1u64]
+        let v2 = skin.vert_ids[i0+2u64]
+        let p0 = sc.pos[v0]
+        let p1 = sc.pos[v1]
+        let p2 = sc.pos[v2]
+        let dx1 = p1.x-p0.x; let dy1 = p1.y-p0.y; let dz1 = p1.z-p0.z
+        let dx2 = p2.x-p0.x; let dy2 = p2.y-p0.y; let dz2 = p2.z-p0.z
+        let cx = dy1*dz2-dz1*dy2
+        let cy = dz1*dx2-dx1*dz2
+        let cz = dx1*dy2-dy1*dx2
+        let len2 = cx*cx+cy*cy+cz*cz
+        if len2 > 0.0000000000000001 {
+            let inv = 1.0/std.f64.sqrt(len2)
+            let fn_v = v(cx*inv,cy*inv,cz*inv)
+            sc.nrm[v0] = sc.nrm[v0].add(fn_v)
+            sc.nrm[v1] = sc.nrm[v1].add(fn_v)
+            sc.nrm[v2] = sc.nrm[v2].add(fn_v)
+        }
     }
 
-    let palette = Vec.with_capacity<f32>(joints.len()*12)
-    for i in 0u64..joints.len() {
-        let m = pelv_inv.child(joints[i]).child(skin.inv_bind[i])
-        pack_joint(mut palette,m)
+    // Normalize once per logical vertex and pack f32 Vert6 for cache-friendly scatter.
+    let dyn_v_start = if sf > 0u64 { skin.region_a } else { 0u64 }
+    for vid in 0u64..dyn_v_start {
+        let nv = sc.nrm[vid]
+        let len2 = nv.x*nv.x+nv.y*nv.y+nv.z*nv.z
+        if len2 > 0.000000000001 {
+            let inv = 1.0/std.f64.sqrt(len2)
+            sc.v6[vid] = Vert6 { nx: (nv.x*inv).to_f32(), ny: (nv.y*inv).to_f32(), nz: (nv.z*inv).to_f32() }
+        } else {
+            sc.v6[vid] = Vert6 {}
+        }
     }
-    palette
+    for vid in dyn_v_start..vc {
+        let pv = sc.pos[vid]
+        let nv = sc.nrm[vid]
+        let len2 = nv.x*nv.x+nv.y*nv.y+nv.z*nv.z
+        let scale = 1.0+0.45*std.f64.clamp(sc.vfold[vid],-1.0,1.0)
+        if len2 > 0.000000000001 {
+            let inv = scale/std.f64.sqrt(len2)
+            sc.v6[vid] = Vert6 {
+                px: pv.x.to_f32(), py: pv.y.to_f32(), pz: pv.z.to_f32(),
+                nx: (nv.x*inv).to_f32(), ny: (nv.y*inv).to_f32(), nz: (nv.z*inv).to_f32()
+            }
+        } else {
+            sc.v6[vid] = Vert6 {
+                px: pv.x.to_f32(), py: pv.y.to_f32(), pz: pv.z.to_f32(),
+                nx: 0.0f32, ny: scale.to_f32(), nz: 0.0f32
+            }
+        }
+    }
+
+    // Single fused scatter pass into output.
+    for i in 0u64..sc_corners {
+        let vt = sc.v6[skin.vert_ids[i]]
+        let k = i*8u64
+        output[k+4u64] = vt.nx
+        output[k+5u64] = vt.ny
+        output[k+6u64] = vt.nz
+    }
+    for i in sc_corners..count {
+        let vt = sc.v6[skin.vert_ids[i]]
+        let k = i*8u64
+        output[k] = vt.px
+        output[k+1u64] = vt.py
+        output[k+2u64] = vt.pz
+        output[k+4u64] = vt.nx
+        output[k+5u64] = vt.ny
+        output[k+6u64] = vt.nz
+    }
 }
 
 // Sculpt joint-driven compression folds and stretch smoothing on the skinned
 // upper garment: broad folds inside bent elbows, taut outer elbows, and subtle
 // underarm folds during forward arm reach. Preserves Ronin's back crest zone.
-fn apply_upper_folds(skin: SkinMesh, f: Form, mut output: Vec<f32>) {
+priv fn apply_upper_folds_with(skin: SkinMesh, f: Form, mut output: Vec<f32>, mut sc: SkinWork) {
     let vc = skin.vert_count
     let count = skin.vert_ids.len()
     if count == 0 { return }
-    let px = Vec.filled<f64>(vc,0.0)
-    let py = Vec.filled<f64>(vc,0.0)
-    let pz = Vec.filled<f64>(vc,0.0)
-    let seen = Vec.filled<bool>(vc,false)
-    for i in 0u64..count {
-        let vid = skin.vert_ids[i]
-        if !seen[vid] {
-            let k = i*8u64
-            px[vid] = output[k].to_f64()
-            py[vid] = output[k+1].to_f64()
-            pz[vid] = output[k+2].to_f64()
-            seen[vid] = true
+    sc.ensure_verts(vc)
+    let out_len = count*8u64
+    let zero = game2d.math3d.Vec3 {}
+    for vid in 0u64..vc {
+        let fc = skin.first_corner[vid]
+        if fc < out_len {
+            sc.pos[vid] = v(output[fc].to_f64(),output[fc+1u64].to_f64(),output[fc+2u64].to_f64())
         }
+        sc.vfold[vid] = 0.0
+        sc.nrm[vid] = zero
     }
     let ch_inv = pose_inverse(f.chest)
-    let sh_l: Vec<game2d.math3d.Vec3> = []
-    let hum_l: Vec<game2d.math3d.Vec3> = []
-    let in_l: Vec<game2d.math3d.Vec3> = []
-    let eb_l: Vec<f64> = []
-    let rc_l: Vec<f64> = []
-    for side in [-1.0f64,1.0f64] {
-        let sh = ch_inv.point(f.shoulder(side))
-        let el = ch_inv.point(f.elbow(side))
-        let ha = ch_inv.point(f.hand(side))
-        let hum = el.sub(sh).normalized()
-        let fore = ha.sub(el).normalized()
-        let half_sin = std.f64.sqrt(std.f64.max(0.0,0.5*(1.0-hum.dot(fore))))
-        let eb = ease((half_sin-0.08)/0.48)
-        let raw_in = fore.sub(hum.scale(fore.dot(hum)))
-        let ind = if raw_in.len_sq() > 0.000001 { raw_in.normalized() } else { v(0.0,0.0,-1.0) }
-        let fwd = -hum.z
-        let inward = std.f64.max(0.0,0.55-side*hum.x)
-        let rc = ease((fwd-0.30)/0.52+inward*0.42)
-        sh_l.push(sh)
-        hum_l.push(hum)
-        in_l.push(ind)
-        eb_l.push(eb)
-        rc_l.push(rc)
-    }
+
+    let sh0 = ch_inv.point(f.shoulder(-1.0))
+    let el0 = ch_inv.point(f.elbow(-1.0))
+    let ha0 = ch_inv.point(f.hand(-1.0))
+    let hum0 = el0.sub(sh0).normalized()
+    let fore0 = ha0.sub(el0).normalized()
+    let eb0 = ease((std.f64.sqrt(std.f64.max(0.0,0.5*(1.0-hum0.dot(fore0))))-0.08)/0.48)
+    let raw_in0 = fore0.sub(hum0.scale(fore0.dot(hum0)))
+    let in0 = if raw_in0.len_sq() > 0.000001 { raw_in0.normalized() } else { v(0.0,0.0,-1.0) }
+    let rc0 = ease((-hum0.z-0.30)/0.52+std.f64.max(0.0,0.55+hum0.x)*0.42)
+
+    let sh1 = ch_inv.point(f.shoulder(1.0))
+    let el1 = ch_inv.point(f.elbow(1.0))
+    let ha1 = ch_inv.point(f.hand(1.0))
+    let hum1 = el1.sub(sh1).normalized()
+    let fore1 = ha1.sub(el1).normalized()
+    let eb1 = ease((std.f64.sqrt(std.f64.max(0.0,0.5*(1.0-hum1.dot(fore1))))-0.08)/0.48)
+    let raw_in1 = fore1.sub(hum1.scale(fore1.dot(hum1)))
+    let in1 = if raw_in1.len_sq() > 0.000001 { raw_in1.normalized() } else { v(0.0,0.0,-1.0) }
+    let rc1 = ease((-hum1.z-0.30)/0.52+std.f64.max(0.0,0.55-hum1.x)*0.42)
+
     let sx = 0.704*f.build
     let sy = 0.787
     let sz = 0.494*f.build
     let inv_sx = 1.0/sx
     let inv_sy = 1.0/sy
     let inv_sz = 1.0/sz
-    let vfold = Vec.filled<f64>(vc,0.0)
-    for vid in 0u64..vc {
-        let zone = skin.v_zone[vid]
-        if zone == 0u64 { continue }
-        let p_ch = v(px[vid]*sx,py[vid]*sy+0.363,pz[vid]*sz)
-        let disp = v(0.0,0.0,0.0)
-        let fold = 0.0
-        if zone == 1u64 || zone == 2u64 {
-            let si = zone-1u64
-            let side = if si==0u64 { -1.0 } else { 1.0 }
-            let t = skin.v_t[vid]
-            if t <= 1.02 {
-                let rel = p_ch.sub(sh_l[si])
-                let proj = rel.dot(hum_l[si])
-                let rad_v = rel.sub(hum_l[si].scale(proj))
-                let rad_len = std.f64.sqrt(rad_v.len_sq())
-                let rad_dir = if rad_len > 0.001 { rad_v.scale(1.0/rad_len) } else { in_l[si] }
-                let eb = eb_l[si]
-                if eb > 0.001 && t >= 0.14 {
-                    let in_dot = rad_dir.dot(in_l[si])
-                    let el_zone = ease((t-0.14)/0.22)*(1.0-ease((t-0.95)/0.07))
-                    let cap_clear = 1.0-ease((t-0.64)/0.20)*ease((-in_dot-0.38)/0.44)
-                    let gather_m = eb*el_zone*ease((in_dot+0.86)/0.94)*cap_clear
-                    let diag = (t-0.88)-0.34*in_dot
-                    let phase = diag*26.5
-                    let wave = std.f64.clamp(cos(phase)-0.20*cos(2.0*phase),-1.0,1.0)
-                    let crook = eb*ease((t-0.44)/0.28)*(1.0-ease((t-0.95)/0.07))*ease((in_dot+0.06)/0.60)
-                    let stretch_zone = ease((t-0.26)/0.28)*(1.0-ease((t-0.98)/0.05))
-                    let outer_side = ease((-in_dot+0.16)/0.72)
-                    let outer_bone = ease((-in_dot-0.18)/0.50)
-                    let deflate = eb*stretch_zone*outer_side
-                    let stretch = eb*stretch_zone*outer_bone
-                    let pleat_cancel = -skin.v_pleat[vid]*std.f64.min(1.0,0.80*gather_m+0.96*stretch+0.55*deflate)
-                    let dr_raw = pleat_cancel-0.034*crook+0.022*gather_m*(wave-0.14)-0.015*deflate-0.021*stretch
-                    let min_r = (0.105-0.016*ease((0.84-t)/0.28))*f.build
-                    let dr = if rad_len+dr_raw < min_r { std.f64.min(0.0,min_r-rad_len) } else { dr_raw }
-                    let dh = 0.014*crook*(0.5-0.5*wave)
-                    disp = disp.add(rad_dir.scale(dr)).add(hum_l[si].scale(dh))
-                    fold = fold+gather_m*(1.08*wave-0.26)-0.32*crook+0.18*stretch
-                }
-                let rc = rc_l[si]
-                if rc > 0.001 && t < 0.44 {
-                    let prox = 1.0-ease((t-0.04)/0.38)
-                    let front_arm = ease((-rad_dir.z-0.06)/0.70)*ease((-rad_dir.y+0.55)/0.90)
-                    let uf = rc*prox*front_arm
-                    let u_wave = cos(p_ch.y*28.0-side*p_ch.x*22.0+p_ch.z*12.0)
-                    disp = disp.add(rad_dir.scale(-0.007*uf+0.0075*uf*u_wave))
-                    fold = fold+uf*(0.65*u_wave-0.22)
-                    let back_arm = ease((rad_dir.z-0.12)/0.65)*rc*prox
-                    disp = disp.add(rad_dir.scale(-0.65*skin.v_pleat[vid]*back_arm))
-                }
+
+    if rc0 > 0.001 || rc1 > 0.001 {
+        for vid in 0u64..skin.region_a {
+            let zone = skin.v_zone[vid]
+            if zone != 3u64 && zone != 4u64 { continue }
+            let rc = if zone == 3u64 { rc0 } else { rc1 }
+            if rc <= 0.001 { continue }
+            let side = if zone == 3u64 { -1.0 } else { 1.0 }
+            let p0 = sc.pos[vid]
+            let p_ch_x = p0.x*sx
+            let p_ch_y = p0.y*sy+0.363
+            let p_ch_z = p0.z*sz
+            let front_m = ease((-p_ch_z-0.02)/0.14)*ease((p_ch_x*side-0.06)/0.16)
+                *ease((p_ch_y-0.26)/0.14)*(1.0-ease((p_ch_y-0.58)/0.10))
+            let uf = rc*front_m
+            // Gently smooth rear shoulder tension without touching Ronin's back crest.
+            let back_m = ease((p_ch_z-0.04)/0.14)*ease((p_ch_x*side-0.21)/0.12)
+                *ease((p_ch_y-0.34)/0.14)*(1.0-ease((p_ch_y-0.62)/0.10))
+            let bs = rc*back_m
+            if uf <= 0.0 && bs <= 0.0 { continue }
+            let t_len = std.f64.sqrt(p_ch_x*p_ch_x+p_ch_z*p_ch_z)
+            let tdx = if t_len > 0.001 { p_ch_x/t_len } else { side }
+            let tdz = if t_len > 0.001 { p_ch_z/t_len } else { 0.0 }
+            let s = -0.70*skin.v_pleat[vid]*bs
+            let fold = 0.0
+            if uf > 0.0 {
+                let u_wave = cos(p_ch_y*28.0-side*p_ch_x*22.0+p_ch_z*12.0)
+                s = s-0.007*uf+0.008*uf*u_wave
+                fold = uf*(0.65*u_wave-0.22)
             }
-        } else if zone == 3u64 || zone == 4u64 {
-            let si = zone-3u64
-            let side = if si==0u64 { -1.0 } else { 1.0 }
-            let rc = rc_l[si]
-            if rc > 0.001 {
-                let t_rad = v(p_ch.x,0.0,p_ch.z)
-                let t_len = std.f64.sqrt(t_rad.len_sq())
-                let t_dir = if t_len > 0.001 { t_rad.scale(1.0/t_len) } else { v(side,0.0,0.0) }
-                let front_m = ease((-p_ch.z-0.02)/0.14)*ease((p_ch.x*side-0.06)/0.16)
-                    *ease((p_ch.y-0.26)/0.14)*(1.0-ease((p_ch.y-0.58)/0.10))
-                let uf = rc*front_m
-                let u_wave = cos(p_ch.y*28.0-side*p_ch.x*22.0+p_ch.z*12.0)
-                disp = disp.add(t_dir.scale(-0.007*uf+0.008*uf*u_wave))
-                fold = fold+uf*(0.65*u_wave-0.22)
-                // Gently smooth rear shoulder tension without touching Ronin's back crest.
-                let back_m = ease((p_ch.z-0.04)/0.14)*ease((p_ch.x*side-0.21)/0.12)
-                    *ease((p_ch.y-0.34)/0.14)*(1.0-ease((p_ch.y-0.62)/0.10))
-                let bs = rc*back_m
-                disp = disp.add(t_dir.scale(-0.70*skin.v_pleat[vid]*bs))
-            }
+            sc.pos[vid] = v(p0.x+tdx*s*inv_sx,p0.y,p0.z+tdz*s*inv_sz)
+            sc.vfold[vid] = std.f64.clamp(fold,-1.0,1.0)
         }
-        px[vid] = px[vid]+disp.x*inv_sx
-        py[vid] = py[vid]+disp.y*inv_sy
-        pz[vid] = pz[vid]+disp.z*inv_sz
-        vfold[vid] = std.f64.clamp(fold,-1.0,1.0)
     }
-    for i in 0u64..count {
-        let vid = skin.vert_ids[i]
-        let k = i*8u64
-        output[k] = px[vid].to_f32()
-        output[k+1] = py[vid].to_f32()
-        output[k+2] = pz[vid].to_f32()
-    }
-    smooth_folded_normals(mut output,skin.vert_ids,vc,vfold,true)
+
+    sculpt_sleeve(skin,skin.region_a,skin.region_b,-1.0,f.build,sx,sy,sz,inv_sx,inv_sy,inv_sz,
+        sh0,hum0,in0,eb0,rc0,mut sc.pos,mut sc.vfold)
+    sculpt_sleeve(skin,skin.region_b,vc,1.0,f.build,sx,sy,sz,inv_sx,inv_sy,inv_sz,
+        sh1,hum1,in1,eb1,rc1,mut sc.pos,mut sc.vfold)
+
+    finalize_folded(skin,mut output,mut sc)
+}
+
+fn apply_upper_folds(skin: SkinMesh, f: Form, mut output: Vec<f32>) {
+    let sc = SkinWork {}
+    apply_upper_folds_with(skin,f,mut output,mut sc)
 }
 
 // Sculpt 2-3 diagonal gathers above bent knees and smooth stretched fabric
 // over the outer kneecap on the skinned hakama trousers.
-fn apply_lower_folds(skin: SkinMesh, b: Blade, f: Form, mut output: Vec<f32>) {
+priv fn apply_lower_folds_with(skin: SkinMesh, b: Blade, f: Form, mut output: Vec<f32>, mut sc: SkinWork) {
     let vc = skin.vert_count
     let count = skin.vert_ids.len()
     if count == 0 { return }
-    let px = Vec.filled<f64>(vc,0.0)
-    let py = Vec.filled<f64>(vc,0.0)
-    let pz = Vec.filled<f64>(vc,0.0)
-    let seen = Vec.filled<bool>(vc,false)
-    for i in 0u64..count {
-        let vid = skin.vert_ids[i]
-        if !seen[vid] {
-            let k = i*8u64
-            px[vid] = output[k].to_f64()
-            py[vid] = output[k+1].to_f64()
-            pz[vid] = output[k+2].to_f64()
-            seen[vid] = true
+    sc.ensure_verts(vc)
+    let out_len = count*8u64
+    let dyn_start = skin.region_a
+    let zero = game2d.math3d.Vec3 {}
+    for vid in 0u64..dyn_start {
+        sc.nrm[vid] = zero
+    }
+    for vid in dyn_start..vc {
+        let fc = skin.first_corner[vid]
+        if fc < out_len {
+            sc.pos[vid] = v(output[fc].to_f64(),output[fc+1u64].to_f64(),output[fc+2u64].to_f64())
         }
+        sc.vfold[vid] = 0.0
+        sc.nrm[vid] = zero
     }
     let pelv_inv = pose_inverse(f.pelvis)
-    let hip_l: Vec<game2d.math3d.Vec3> = []
-    let th_l: Vec<game2d.math3d.Vec3> = []
-    let in_l: Vec<game2d.math3d.Vec3> = []
-    let kb_l: Vec<f64> = []
-    for i in 0u64..2u64 {
-        let side = 2.0*i.to_f64()-1.0
-        let hip = pelv_inv.point(f.hip(side))
-        let sole = if b.feet.is_empty() { b.home(side) } else { b.feet[i].clone() }
-        let knee = pelv_inv.point(f.knee(side,sole))
-        let ankle = pelv_inv.point(sole.ankle)
-        let thigh = knee.sub(hip).normalized()
-        let shin = ankle.sub(knee).normalized()
-        let kb = ease((-thigh.dot(shin)+0.90)/1.50)
-        let raw_in = shin.sub(thigh.scale(shin.dot(thigh)))
-        let ind = if raw_in.len_sq() > 0.000001 { raw_in.normalized() } else { v(0.0,0.0,1.0) }
-        hip_l.push(hip)
-        th_l.push(thigh)
-        in_l.push(ind)
-        kb_l.push(kb)
-    }
-    let vfold = Vec.filled<f64>(vc,0.0)
-    for vid in 0u64..vc {
-        let zone = skin.v_zone[vid]
-        if zone != 5u64 && zone != 6u64 { continue }
-        let li = zone-5u64
-        let kb = kb_l[li]
-        let t = skin.v_t[vid]
-        if kb <= 0.001 || t < 0.08 || t > 1.02 { continue }
-        let p = v(px[vid],py[vid],pz[vid])
-        let rel = p.sub(hip_l[li])
-        let proj = rel.dot(th_l[li])
-        let rad_v = rel.sub(th_l[li].scale(proj))
-        let rad_len = std.f64.sqrt(rad_v.len_sq())
-        let rad_dir = if rad_len > 0.001 { rad_v.scale(1.0/rad_len) } else { in_l[li] }
-        let in_dot = rad_dir.dot(in_l[li])
-        let knee_zone = ease((t-0.14)/0.24)*(1.0-ease((t-0.96)/0.07))
-        let cap_clear = 1.0-ease((t-0.66)/0.20)*ease((-in_dot-0.22)/0.48)
-        let gather_m = kb*knee_zone*ease((in_dot+0.74)/0.92)*cap_clear
-        let diag = t-0.30*in_dot
-        let wave = cos(diag*24.0)
-        let back_pinch = kb*ease((t-0.54)/0.30)*(1.0-ease((t-0.97)/0.06))*ease((in_dot-0.02)/0.65)
-        let stretch = kb*ease((t-0.50)/0.26)*(1.0-ease((t-0.99)/0.05))*ease((-in_dot-0.18)/0.54)
-        let pleat_cancel = -skin.v_pleat[vid]*std.f64.min(1.0,0.68*gather_m+0.92*stretch)
-        let dr = pleat_cancel-0.024*back_pinch+0.024*gather_m*wave-0.012*stretch
-        let dt_shift = 0.011*back_pinch*(0.5-0.5*wave)
-        let disp = rad_dir.scale(dr).add(th_l[li].scale(dt_shift))
-        px[vid] = px[vid]+disp.x
-        py[vid] = py[vid]+disp.y
-        pz[vid] = pz[vid]+disp.z
-        vfold[vid] = std.f64.clamp(gather_m*(0.96*wave-0.24)-0.24*back_pinch+0.16*stretch,-1.0,1.0)
-    }
-    for i in 0u64..count {
-        let vid = skin.vert_ids[i]
-        let k = i*8u64
-        output[k] = px[vid].to_f32()
-        output[k+1] = py[vid].to_f32()
-        output[k+2] = pz[vid].to_f32()
-    }
-    smooth_folded_normals(mut output,skin.vert_ids,vc,vfold,true)
+
+    let hip0 = pelv_inv.point(f.hip(-1.0))
+    let sole0 = if b.feet.is_empty() { b.home(-1.0) } else { b.feet[0u64].clone() }
+    let knee0 = pelv_inv.point(f.knee(-1.0,sole0))
+    let ankle0 = pelv_inv.point(sole0.ankle)
+    let th0 = knee0.sub(hip0).normalized()
+    let sh0 = ankle0.sub(knee0).normalized()
+    let kb0 = ease((-th0.dot(sh0)+0.90)/1.50)
+    let raw_in0 = sh0.sub(th0.scale(sh0.dot(th0)))
+    let in0 = if raw_in0.len_sq() > 0.000001 { raw_in0.normalized() } else { v(0.0,0.0,1.0) }
+
+    let hip1 = pelv_inv.point(f.hip(1.0))
+    let sole1 = if b.feet.is_empty() { b.home(1.0) } else { b.feet[1u64].clone() }
+    let knee1 = pelv_inv.point(f.knee(1.0,sole1))
+    let ankle1 = pelv_inv.point(sole1.ankle)
+    let th1 = knee1.sub(hip1).normalized()
+    let sh1 = ankle1.sub(knee1).normalized()
+    let kb1 = ease((-th1.dot(sh1)+0.90)/1.50)
+    let raw_in1 = sh1.sub(th1.scale(sh1.dot(th1)))
+    let in1 = if raw_in1.len_sq() > 0.000001 { raw_in1.normalized() } else { v(0.0,0.0,1.0) }
+
+    sculpt_leg(skin,skin.region_a,skin.region_b,hip0,th0,in0,kb0,mut sc.pos,mut sc.vfold)
+    sculpt_leg(skin,skin.region_b,vc,hip1,th1,in1,kb1,mut sc.pos,mut sc.vfold)
+
+    finalize_folded(skin,mut output,mut sc)
 }
 
-fn Painter.skin_upper(mut p: Painter, mut bank: game2d.render3d.MeshBank,
+fn apply_lower_folds(skin: SkinMesh, b: Blade, f: Form, mut output: Vec<f32>) {
+    let sc = SkinWork {}
+    apply_lower_folds_with(skin,b,f,mut output,mut sc)
+}
+
+fn Painter.skin_upper_with(mut p: Painter, mut bank: game2d.render3d.MeshBank, mut sc: SkinScratch,
     f: Form, style: u64, cloth: u32) needs { game2d.metal.Metal } {
-    let palette = upper_palette(p.s.upper_skin,f)
-    let output = p.s.upper_skin.skin_raw(palette)
-    if output.len() > 0 { apply_upper_folds(p.s.upper_skin,f,mut output) }
+    let robe_pose = upper_robe_pose(f)
+    upper_palette_into(p.s.upper_skin,f,robe_pose,mut sc.palette)
+    p.s.upper_skin.skin_raw_into(sc.palette,mut sc.up_out)
+    if sc.up_out.len() > 0 { apply_upper_folds_with(p.s.upper_skin,f,mut sc.up_out,mut sc.work) }
     let first = bank.start()
-    bank.vertices.append_copy(output)
+    bank.vertices.append_copy(sc.up_out)
     let full = bank.finish(first)
     let split = p.s.upper_skin.split_verts
     let torso = game2d.render3d.Mesh { first: full.first, count: split }
     let sleeves = game2d.render3d.Mesh { first: full.first+split, count: full.count-split }
-    let robe_pose = upper_robe_pose(f)
     p.root = game2d.render3d.Pose {}
     p.material = 8u32
     p.layer = if style==RONIN { 7.0 } else { 1.0 }
@@ -1147,18 +1369,30 @@ fn Painter.skin_upper(mut p: Painter, mut bank: game2d.render3d.MeshBank,
     p.layer = 1.0
 }
 
-fn Painter.skin_lower(mut p: Painter, mut bank: game2d.render3d.MeshBank,
+fn Painter.skin_upper(mut p: Painter, mut bank: game2d.render3d.MeshBank,
+    f: Form, style: u64, cloth: u32) needs { game2d.metal.Metal } {
+    let sc = SkinScratch {}
+    p.skin_upper_with(mut bank,mut sc,f,style,cloth)
+}
+
+fn Painter.skin_lower_with(mut p: Painter, mut bank: game2d.render3d.MeshBank, mut sc: SkinScratch,
     b: Blade, f: Form, plate: u32) needs { game2d.metal.Metal } {
-    let palette = lower_palette(p.s.lower_skin,b,f)
-    let output = p.s.lower_skin.skin_raw(palette)
-    if output.len() > 0 { apply_lower_folds(p.s.lower_skin,b,f,mut output) }
+    lower_palette_into(p.s.lower_skin,b,f,mut sc.palette)
+    p.s.lower_skin.skin_raw_into(sc.palette,mut sc.lo_out)
+    if sc.lo_out.len() > 0 { apply_lower_folds_with(p.s.lower_skin,b,f,mut sc.lo_out,mut sc.work) }
     let first = bank.start()
-    bank.vertices.append_copy(output)
+    bank.vertices.append_copy(sc.lo_out)
     let mesh = bank.finish(first)
     p.root = game2d.render3d.Pose {}
     p.material = 8u32
     p.layer = 1.0
     p.put(mesh,f.pelvis.clone(),uniform(1.0),plate,-2.0)
+}
+
+fn Painter.skin_lower(mut p: Painter, mut bank: game2d.render3d.MeshBank,
+    b: Blade, f: Form, plate: u32) needs { game2d.metal.Metal } {
+    let sc = SkinScratch {}
+    p.skin_lower_with(mut bank,mut sc,b,f,plate)
 }
 
 test "skinned upper and lower garment meshes have valid weights, outward normals and preserve Ronin crest coords" {
