@@ -1,0 +1,242 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  SDL3_VERSION: "3.4.22"
+
+jobs:
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "blood"
+          Invoke-WebRequest "https://blood-lang.org/install.ps1" -OutFile "$env:RUNNER_TEMP\install-blood.ps1"
+          & "$env:RUNNER_TEMP\install-blood.ps1" -Version $env:BLOOD_VERSION -InstallRoot $root -NoPathUpdate
+          "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify toolchain
+        shell: pwsh
+        run: |
+          blood --version
+          clang --version
+
+      - name: Fetch Blood packages
+        shell: pwsh
+        run: blood pkg fetch
+
+      - name: Fetch wgpu-native
+        shell: bash
+        run: ./scripts/fetch-wgpu.sh
+
+      - name: Fetch SDL3 and zlib for Windows
+        shell: pwsh
+        run: |
+          $vendorInc = Join-Path (Get-Location) "src\metal\vendor\wgpu-native\include"
+          $vendorLib = Join-Path (Get-Location) "src\metal\vendor\wgpu-native\lib"
+
+          # SDL3 VC development archive
+          $sdlZip = Join-Path $env:RUNNER_TEMP "sdl3.zip"
+          $sdlDir = Join-Path $env:RUNNER_TEMP "sdl3"
+          Invoke-WebRequest "https://github.com/libsdl-org/SDL/releases/download/release-$($env:SDL3_VERSION)/SDL3-devel-$($env:SDL3_VERSION)-VC.zip" -OutFile $sdlZip
+          Expand-Archive -Path $sdlZip -DestinationPath $sdlDir -Force
+          $sdlRoot = Join-Path $sdlDir "SDL3-$($env:SDL3_VERSION)"
+          Copy-Item -Recurse -Force (Join-Path $sdlRoot "include\SDL3") (Join-Path $vendorInc "SDL3")
+          Copy-Item -Force (Join-Path $sdlRoot "lib\x64\SDL3.lib") $vendorLib
+          Copy-Item -Force (Join-Path $sdlRoot "lib\x64\SDL3.dll") $vendorLib
+
+          # zlib via vcpkg (preinstalled on windows-latest)
+          vcpkg install zlib:x64-windows
+          $vcpkgInstalled = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows"
+          Copy-Item -Force (Join-Path $vcpkgInstalled "include\zlib.h") $vendorInc
+          Copy-Item -Force (Join-Path $vcpkgInstalled "include\zconf.h") $vendorInc
+          Copy-Item -Force (Join-Path $vcpkgInstalled "lib\zlib.lib") $vendorLib
+          Copy-Item -Force (Join-Path $vcpkgInstalled "bin\zlib1.dll") $vendorLib
+
+          # Put DLL directory on PATH for blood test cohorts and game executables
+          $vendorLib | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check workspace
+        shell: pwsh
+        run: blood check
+
+      - name: Run Blood test suite
+        shell: pwsh
+        run: blood test
+
+      - name: Build all binaries
+        shell: bash
+        run: |
+          ./scripts/build-bloodfall.sh
+          ./scripts/build-skyward.sh
+          ./scripts/build-sunder.sh
+          blood build game2d.demo.main -o build/demo.exe
+          blood build game2d.ants.main -o build/ants.exe
+          blood build game2d.chrono_dash.main -o build/chrono_dash.exe
+          blood build game2d.cli.main -o build/cli.exe
+
+      - name: Smoke test all games (headless)
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+
+          # Bloodfall campaign + replay + drill checks
+          sh tests/bloodfall.sh
+          build/bloodfall.exe --headless --record "$tmp/bf.json" --wav "$tmp/bf_a.wav"
+          build/bloodfall.exe --headless --replay "$tmp/bf.json" --wav "$tmp/bf_b.wav"
+          cmp "$tmp/bf_a.wav" "$tmp/bf_b.wav"
+
+          # Skyward course + Ridge + 3D audio determinism
+          sh tests/skyward.sh
+
+          # Sunder 3-phase run + bit-exact replay WAV
+          build/sunder.exe --headless --ticks 1561 --record "$tmp/sunder.json" --wav "$tmp/s_a.wav"
+          build/sunder.exe --headless --replay "$tmp/sunder.json" --wav "$tmp/s_b.wav"
+          cmp "$tmp/s_a.wav" "$tmp/s_b.wav"
+
+          # Ember Leap
+          build/demo.exe --headless --ticks 240 --ppm "$tmp/demo.ppm" --wav "$tmp/demo.wav" | grep -q '"rollback_verified":true'
+
+          # Formica
+          build/ants.exe --headless --guide --seed 3 | grep -q '"phase":"won"'
+
+          # Chrono Dash
+          build/chrono_dash.exe --headless --room all --ppm "$tmp/chrono.ppm" --wav "$tmp/chrono.wav" | grep -q '"all_rooms_cleared":true'
+
+  linux:
+    name: Linux (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld cmake ninja-build zlib1g-dev \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libharfbuzz-dev libfontconfig1-dev libfreetype-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libasound2-dev libpulse-dev libdbus-1-dev
+
+      - name: Cache SDL3
+        id: cache-sdl3
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/sdl3
+          key: sdl3-${{ runner.os }}-${{ env.SDL3_VERSION }}
+
+      - name: Build and install SDL3 ${{ env.SDL3_VERSION }}
+        if: steps.cache-sdl3.outputs.cache-hit != 'true'
+        run: |
+          tmp=$(mktemp -d)
+          curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" -o "$tmp/sdl3.tar.gz"
+          tar -xzf "$tmp/sdl3.tar.gz" -C "$tmp"
+          cmake -S "$tmp/SDL3-${SDL3_VERSION}" -B "$tmp/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr/local/sdl3 \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build "$tmp/build"
+          sudo cmake --install "$tmp/build"
+          rm -rf "$tmp"
+
+      - name: Link SDL3 into /usr/local
+        run: |
+          sudo cp -a /usr/local/sdl3/include/* /usr/local/include/
+          sudo cp -a /usr/local/sdl3/lib/libSDL3* /usr/local/lib/
+          sudo ldconfig
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install "$BLOOD_VERSION"
+          "$HOME/.blood/bin/blood" toolchain default "$BLOOD_VERSION"
+
+      - name: Fetch Blood packages and wgpu-native
+        run: |
+          blood pkg fetch
+          ./scripts/fetch-wgpu.sh
+
+      - name: Check and test workspace
+        run: |
+          blood check
+          blood test
+
+      - name: Build all binaries
+        run: |
+          ./scripts/build-bloodfall.sh
+          ./scripts/build-skyward.sh
+          ./scripts/build-sunder.sh
+          blood build game2d.demo.main -o build/demo
+          blood build game2d.ants.main -o build/ants
+          blood build game2d.chrono_dash.main -o build/chrono_dash
+          blood build game2d.cli.main -o build/cli
+
+      - name: Smoke test all games (headless)
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          build/bloodfall --headless --wav "$tmp/bf.wav"
+          build/skyward --headless
+          build/sunder --headless --ticks 1561 --record "$tmp/sunder.json" --wav "$tmp/s_a.wav"
+          build/sunder --headless --replay "$tmp/sunder.json" --wav "$tmp/s_b.wav"
+          cmp "$tmp/s_a.wav" "$tmp/s_b.wav"
+          build/demo --headless --ticks 240 --ppm "$tmp/demo.ppm" --wav "$tmp/demo.wav" | grep -q '"rollback_verified":true'
+          build/ants --headless --guide --seed 3 | grep -q '"phase":"won"'
+          build/chrono_dash --headless --room all --ppm "$tmp/chrono.ppm" --wav "$tmp/chrono.wav" | grep -q '"all_rooms_cleared":true'
+          bash tests/bloodfall_replay.sh
+          python3 tests/live.py
+
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL3
+        run: brew install sdl3
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install "$BLOOD_VERSION"
+          "$HOME/.blood/bin/blood" toolchain default "$BLOOD_VERSION"
+
+      - name: Fetch Blood packages and wgpu-native
+        run: |
+          blood pkg fetch
+          ./scripts/fetch-wgpu.sh
+
+      - name: Check and test workspace
+        run: |
+          blood check
+          blood test
+
+      - name: Build and smoke test games
+        run: |
+          set -euo pipefail
+          ./scripts/build-bloodfall.sh
+          ./scripts/build-skyward.sh
+          ./scripts/build-sunder.sh
+          build/bloodfall --headless
+          build/skyward --headless
+          build/sunder --headless --ticks 1561

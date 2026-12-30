@@ -33,5 +33,8 @@ elif [ "$OS" = "Linux" ] && [ -f "$DEST/lib/libwgpu_native.so" ]; then
     # `blood test` cohorts locate libwgpu_native without LD_LIBRARY_PATH.
     mv "$DEST/lib/libwgpu_native.so" "$DEST/lib/libwgpu_native_real.so"
     printf 'INPUT ( "%s" )\n' "$DEST/lib/libwgpu_native_real.so" > "$DEST/lib/libwgpu_native.so"
+elif [ -f "$DEST/lib/wgpu_native.dll.lib" ]; then
+    # Use the DLL import library under the standard `wgpu_native.lib` name.
+    mv "$DEST/lib/wgpu_native.dll.lib" "$DEST/lib/wgpu_native.lib"
 fi
 echo "Installed wgpu-native ${VER} (${TARGET}) into $DEST"

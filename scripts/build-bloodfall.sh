@@ -4,9 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 mkdir -p build
-blood build game2d.bloodfall.main -o build/bloodfall
+ext=""
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ext=".exe" ;; esac
+blood build game2d.bloodfall.main -o "build/bloodfall${ext}"
 if [ "$(uname -s)" != "Darwin" ]; then
-    echo "Built build/bloodfall"
+    echo "Built build/bloodfall${ext}"
     exit 0
 fi
 app=build/Bloodfall.app
