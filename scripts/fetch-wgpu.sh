@@ -23,8 +23,12 @@ rm -rf "$DEST"
 mkdir -p "$DEST"
 if command -v unzip >/dev/null 2>&1; then
     unzip -q "$TMP/wgpu.zip" -d "$DEST"
+elif command -v pwsh >/dev/null 2>&1; then
+    pwsh -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$TMP/wgpu.zip")' -DestinationPath '$(cygpath -w "$DEST")' -Force"
+elif command -v powershell.exe >/dev/null 2>&1; then
+    powershell.exe -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$TMP/wgpu.zip")' -DestinationPath '$(cygpath -w "$DEST")' -Force"
 else
-    tar -xf "$TMP/wgpu.zip" -C "$DEST"
+    python3 -m zipfile -e "$TMP/wgpu.zip" "$DEST"
 fi
 # Remove static archive so Blood's test verdict cache stays active (shared lib is linked).
 rm -f "$DEST/lib/libwgpu_native.a" "$DEST/lib/wgpu_native.lib" 2>/dev/null || true

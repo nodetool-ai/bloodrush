@@ -133,7 +133,7 @@ jobs:
             clang lld cmake ninja-build zlib1g-dev \
             libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
             libharfbuzz-dev libfontconfig1-dev libfreetype-dev \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
             libasound2-dev libpulse-dev libdbus-1-dev
 
       - name: Cache SDL3
@@ -152,7 +152,7 @@ jobs:
           cmake -S "$tmp/SDL3-${SDL3_VERSION}" -B "$tmp/build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr/local/sdl3 \
-            -DSDL_X11_XSCRNSAVER=OFF \
+            -DSDL_X11_XSCRNSAVER=OFF -DSDL_X11_XTEST=OFF \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
           cmake --build "$tmp/build"
           sudo cmake --install "$tmp/build"
