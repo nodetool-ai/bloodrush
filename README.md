@@ -70,12 +70,12 @@ Press **Y** to replay a fight and **N** to pin a comment on a frame. **Copy for 
 | Target | 2D | 3D | How |
 |---|:---:|:---:|---|
 | macOS | ✓ | ✓ | Native, WebGPU and SDL3. All games and replay editor |
-| Linux | ✓ | ✓ | Native, WebGPU (Vulkan) and SDL3 (Wayland/X11). Bloodfall, Skyward, Sunder and Ember Leap (`--metal`) |
+| Linux | ✓ | ✓ | Native, WebGPU (Vulkan) and SDL3 (Wayland/X11). All games |
 | Browser | ✓ | ✓ | Blood compiled to Wasm, drawn with WebGL 2. Sunder and [Skyward](platforms/web3d/README.md) |
 | iOS | ✓ | | Blood static library behind a C ABI, with a [Swift and Metal shell](docs/PLATFORMS.md). Chrono Dash |
 | `wasm32-wasip1` | ✓ | | Headless [CLI](docs/EXAMPLES_2D.md) |
 
-Bloodfall's interactive replay editor GUI (`Y` / `N`) is macOS-only; headless recording, verification, seeking and WAV export run on Linux too. Windows is untested.
+Bloodfall's interactive replay editor GUI (`Y` / `N`) is macOS-only; headless recording, verification, seeking and WAV export run on Linux too. On Linux, Formica, Chrono Dash and Ember Leap (`--window`) also use Blood's `ui` package, which expects `wgpu-native` v29 headers and `libwgpu_native.so` in `/usr/local/{include,lib}` (`./scripts/fetch-wgpu.sh` downloads them into `src/metal/vendor/wgpu-native`). Windows is untested.
 
 ## Games
 
