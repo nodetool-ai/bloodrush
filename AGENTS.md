@@ -19,12 +19,12 @@ The index finds literal long flags in package-level Blood files, public declarat
 
 | Area | Where to start |
 | --- | --- |
-| Packages and engine architecture | [Workspace](workspace.blood), [architecture](README.md#architecture), [Blood notes](docs/BLOOD_NOTES.md). Check each package.blood for dependencies and native entry points. |
-| 2D engine | src/types, ecs, physics2d, document, sim, audio, render2d, gpu and metal. See [README](README.md) for the CLI, document checks, replay, snapshots, procedural graphics and frame or WAV export. |
+| Packages and engine architecture | [Workspace](workspace.blood), [architecture](docs/ARCHITECTURE.md), [Blood notes](docs/BLOOD_NOTES.md). Check each package.blood for dependencies and native entry points. |
+| 2D engine | src/types, ecs, physics2d, document, sim, audio, render2d, gpu and metal. See [2D examples](docs/EXAMPLES_2D.md) for the CLI, document checks, replay, snapshots, procedural graphics and frame or WAV export. |
 | 3D engine | src/math3d, physics3d, sim3d, render3d and [audio3d](src/audio3d/README.md). See [Skyward rendering options](examples/skyward/README.md#rendering-options) for native Metal settings. |
 | Native demos | [Sunder](examples/sunder/README.md), [Skyward](examples/skyward/README.md) including editor and audio, [Bloodfall](examples/bloodfall/README.md). Match scripts/build-*.sh and scripts/capture-*.sh to the game. |
 | Bloodfall comments | [Frame review](examples/bloodfall/REPLAY.md#review-a-frame-with-an-agent). Use `scripts/bloodfall-review.py "$take" list --open` and `render ID new.png` to see the saved view. Reply through the same tool. Preserve the recorded inputs and user edits. |
-| Other examples | [README](README.md) covers Ember Leap (examples/demo), Formica (examples/ants), Chrono Dash and live control. Run python3 scripts/live.py --help for watch, reload, checkpoint, compare and replay. |
+| Other examples | [2D examples](docs/EXAMPLES_2D.md) covers Ember Leap (examples/demo), Formica (examples/ants) and Chrono Dash. [Live control](docs/LIVE_CONTROL.md) covers a running session. Run python3 scripts/live.py --help for watch, reload, checkpoint, compare and replay. |
 | Apple hosts | scripts/build-apple-ffi.sh, src/ffi and platforms/apple for macOS, iOS device and Simulator. |
 | Sunder browser | scripts/build-sunder-web.sh produces build/web. See scripts/sunder-web/game.js for pointer aim, Space, A autoplay, R restart, M sound, F fullscreen and P/Escape pause. |
 | Skyward browser | [Build, test and ABI](platforms/web3d/README.md), [machine-readable controls](platforms/web3d/features.json). scripts/build-web3d.sh produces build/web3d. Native flags and editor controls do not apply here. |
