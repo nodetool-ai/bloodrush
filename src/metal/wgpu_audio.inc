@@ -50,9 +50,16 @@ void g2_audio(const float *pcm, size_t len) {
         SDL_PauseAudioStreamDevice(audioStream);
         audioPlaying = false;
         audioRecovering = true;
+        if (prof.active) prof.cur.audioUnderruns++;
     }
 
-    if (queued > AUDIO_MAX_QUEUED_FRAMES * frameBytes) return;
+    if (queued > AUDIO_MAX_QUEUED_FRAMES * frameBytes) {
+        if (prof.active) {
+            prof.cur.audioDrops++;
+            prof.cur.audioQueuedFrames = (uint32_t)(queued / frameBytes);
+        }
+        return;
+    }
 
     if (audioRecovering && queued == 0) {
         float faded[1600];
@@ -70,11 +77,15 @@ void g2_audio(const float *pcm, size_t len) {
     if (!audioPlaying) {
         int target = (audioRecovering ? AUDIO_REBUFFER_FRAMES : AUDIO_PREBUFFER_FRAMES) * frameBytes;
         int nowQueued = SDL_GetAudioStreamQueued(audioStream);
+        if (prof.active && nowQueued >= 0) prof.cur.audioQueuedFrames = (uint32_t)(nowQueued / frameBytes);
         if (nowQueued >= target) {
             SDL_ResumeAudioStreamDevice(audioStream);
             audioPlaying = true;
             audioRecovering = false;
         }
+    } else if (prof.active) {
+        int nowQueued = SDL_GetAudioStreamQueued(audioStream);
+        if (nowQueued >= 0) prof.cur.audioQueuedFrames = (uint32_t)(nowQueued / frameBytes);
     }
 }
 

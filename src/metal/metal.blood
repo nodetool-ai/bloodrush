@@ -26,6 +26,9 @@ pub extern service Metal {
     /// units and sizes the near shadow map. On layer 4, mesh U runs from the
     /// cutting edge to the back of the blade and V from guard to point.
     fn lacquer3d(vertices: [f32], instances: [f32], data: [f32], focus: [f32]) -> i32 = "g2_lacquer3d"
+    /// Optional hint declaring the leading `count` floats of the 3D vertex bank
+    /// immutable across frames so the renderer skips per-frame prefix memcmp.
+    fn mesh_static_floats(count: u64) = "g2_mesh_static_floats"
     fn home(mut path: [u8]) -> u64 = "g2_home"
     fn resources(mut path: [u8]) -> u64 = "g2_resources"
     fn title(text: [u8]) = "g2_title"
@@ -42,6 +45,19 @@ pub extern service Metal {
     /// Stream one 48 kHz stereo mix tick to the default output.
     fn audio(samples: [f32]) = "g2_audio"
     fn close() = "g2_close"
+    /// Unified CPU + GPU + Engine-Counter Profiler (zero-cost no-op when inactive).
+    fn prof_enabled() -> u32 = "g2_prof_enabled"
+    fn prof_enable(flags: u32) = "g2_prof_enable"
+    fn prof_frame_begin() = "g2_prof_frame_begin"
+    fn prof_frame_end() = "g2_prof_frame_end"
+    fn prof_begin(name: [u8]) = "g2_prof_begin"
+    fn prof_end() = "g2_prof_end"
+    fn prof_counter(name: [u8], value: f64) = "g2_prof_counter"
+    fn prof_report() = "g2_prof_report"
+    fn prof_write_json(path: [u8]) -> i32 = "g2_prof_write_json"
+    fn prof_write_trace(path: [u8]) -> i32 = "g2_prof_write_trace"
+    fn prof_hud(mode: u32) = "g2_prof_hud"
+    fn prof_reset() = "g2_prof_reset"
 }
 
 /// Strengths in normalized screen space. Water starts at waterline (1 disables it).

@@ -186,19 +186,26 @@ priv fn pack_scene_into(mut scene: game2d.render3d.Scene, mut order: Vec<u64>, m
     if count < 65536u64 {
         order.clear()
         for idx in 0u64..count {
-            order.push((scene.objects[idx].mesh.first << 16u64) | idx)
+            let obj = scene.objects[idx]
+            let neg = if obj.fade_near < 0.0 { 1u64 } else { 0u64 }
+            order.push((obj.mesh.first << 21u64) | (neg << 20u64) | ((obj.material.to_u64() & 15u64) << 16u64) | idx)
         }
         order.sort()
         for key in order {
             push_instance(scene.objects[key & 65535u64],inv255,mut data)
         }
     } else {
-        scene.objects.sort_by { a,b => a.mesh.first.cmp(b.mesh.first) }
+        scene.objects.sort_by { a,b =>
+            let c = a.mesh.first.cmp(b.mesh.first)
+            if c == .Equal { a.material.cmp(b.material) } else { c }
+        }
         for i in scene.objects { push_instance(i,inv255,mut data) }
     }
 }
 
 priv fn present_into(mut fs: FrameScratch, g: Duel, portrait: str, display: Display) -> bool needs { game2d.metal.Metal } {
+    game2d.metal.prof_begin("present")
+    game2d.metal.prof_begin("uniforms")
     let time = g.frame.to_f64()/60.0
     let center = g.hero.pos.add(g.foe.pos).scale(0.5)
     let square_view = display.square || display.review.square_preview!=0
@@ -301,19 +308,25 @@ priv fn present_into(mut fs: FrameScratch, g: Duel, portrait: str, display: Disp
     fs.painter.wake_patches.clear()
     fs.painter.wake_cores.clear()
     fs.painter.wake_screened = false
+    game2d.metal.prof_end()
 
     let hero_chest = game2d.render3d.Pose {}
     let foe_chest = game2d.render3d.Pose {}
     let have_hero = false
     let have_foe = false
     if portrait!="foe" {
+        game2d.metal.prof_begin("hero")
         hero_chest = fs.painter.swordsman_with(mut fs.bank,mut fs.skin,mut fs.cloth,g.hero,true,g)
+        game2d.metal.prof_end()
         have_hero = true
     }
     if !display.roster && portrait!="hero" {
+        game2d.metal.prof_begin("foe")
         foe_chest = fs.painter.swordsman_with(mut fs.bank,mut fs.skin,mut fs.cloth,g.foe,false,g)
+        game2d.metal.prof_end()
         have_foe = true
     }
+    game2d.metal.prof_begin("weather_fx")
     fs.painter.weather(time,center)
     let screen_spray = !g.bursts.is_empty() || !g.spills.is_empty()
     if screen_spray {
@@ -334,8 +347,18 @@ priv fn present_into(mut fs: FrameScratch, g: Duel, portrait: str, display: Disp
         fs.painter.shock(burst,g.freeze,g.frame,camera.eye)
         fs.painter.power_impact(burst,g,camera.eye)
     }
+    game2d.metal.prof_end()
+    game2d.metal.prof_counter("bloodfall.scene_objects", fs.painter.scene.objects.len().to_f64())
+    game2d.metal.prof_counter("bloodfall.spills", g.spills.len().to_f64())
+    game2d.metal.prof_counter("bloodfall.bursts", g.bursts.len().to_f64())
+    game2d.metal.prof_begin("pack_sort")
     pack_scene_into(mut fs.painter.scene,mut fs.order,mut fs.data)
-    if portrait.is_empty() && display.review.frame==0 { hud(mut fs.data,fs.painter.s.square,g,display) }
+    game2d.metal.prof_end()
+    if portrait.is_empty() && display.review.frame==0 {
+        game2d.metal.prof_begin("hud")
+        hud(mut fs.data,fs.painter.s.square,g,display)
+        game2d.metal.prof_end()
+    }
     // Spend the near shadow map on the performers. The far map still covers
     // the courtyard. Whole half-unit steps keep the texels from crawling.
     let reach = 1.75+0.5*std.f64.sqrt(g.hero.pos.sub(g.foe.pos).len_sq())+0.5*std.f64.max(g.hero.height(),g.foe.height())
@@ -353,6 +376,7 @@ priv fn present_into(mut fs: FrameScratch, g: Duel, portrait: str, display: Disp
     let ok = game2d.metal.Metal.lacquer3d(fs.bank.vertices,fs.data,uniforms,fs.focus) == 0
     fs.bank.vertices.truncate(fs.static_verts)
     fs.data.truncate(fs.world_len)
+    game2d.metal.prof_end()
     ok
 }
 
@@ -406,18 +430,23 @@ fn run(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, 
         return if status<0 { 1u8 } else { 0u8 }
     }
     let fs = FrameScratch.new(move b,move s,move world)
+    if !o.headless { game2d.metal.Metal.mesh_static_floats(fs.static_verts) }
     let book = Recorder {tape: Tape.new(g.matchup())}
     let buffer = InputBuffer {}
     let n: u64 = 0
     while true {
+        game2d.metal.prof_frame_begin()
+        game2d.metal.prof_begin("poll")
         let keys = if offline { 0u32 } else { game2d.metal.Metal.poll_combat() }
-        if keys & 1u32 != 0u32 { break }
+        game2d.metal.prof_end()
+        if keys & 1u32 != 0u32 { game2d.metal.prof_frame_end(); break }
         let request = if offline { 0u32 } else { Studio.request() }
         if request!=0u32 && !guide {
             let state = book.open(request,!lineup.shown,o.mute || muted,fs.bank,fs.painter.s,fs.data)
-            if state==1 { break }
+            if state==1 { game2d.metal.prof_frame_end(); break }
             if state<0 { Studio.alert("Could not open that replay. Check the file and recording folder.") }
             if !ready && !g.finished() { paused = true }
+            game2d.metal.prof_frame_end()
             continue
         }
         let input = controls(keys).in_view(g.orbit)
@@ -484,6 +513,7 @@ fn run(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, 
         if ready || pilot || g.end>0 { buffer.ticks = 0 }
         else if !held { input = buffer.read(g,input) }
         if !held && (!offline || n < limit) {
+            game2d.metal.prof_begin("sim")
             let cmd = if pilot { g.pilot() } else { input }
             if g.frame==0 { book.tape.primed = !g.hero.feet.is_empty() }
             g.play_input(cmd,ready)
@@ -491,21 +521,25 @@ fn run(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal, 
                 book.tape.append(g,cmd,ready)
                 if !ready { book.engaged = true }
             }
+            game2d.metal.prof_end()
         }
         if audible {
+            game2d.metal.prof_begin("audio")
             if portrait { tutor.selection(lineup,before) }
             let pcm = if dojo.card.active { tutor.render(dojo.stage,dojo.card.paused) }
                 else if portrait { tutor.render(lineup.stage,false) } else { sound.render(g,held) }
             if !o.wav.is_empty() { record.append_copy(pcm) }
             else if !muted { game2d.metal.Metal.audio(pcm) }
+            game2d.metal.prof_end()
         }
         n = n+1
         if !o.headless && (!offline || stream || n >= limit) {
             let screen = Display { paused, ready, guide, card: dojo.card, reel: offline,
                 roster: lineup.shown && !dojo.card.active, preview: lineup.direct }
             let stage = if dojo.card.active { dojo.stage } else if lineup.shown { lineup.stage } else { g }
-            if !present_into(mut fs,stage,o.portrait,screen) { return 1u8 }
+            if !present_into(mut fs,stage,o.portrait,screen) { game2d.metal.prof_frame_end(); return 1u8 }
         }
+        game2d.metal.prof_frame_end()
         if (offline || limit>0) && n>=limit { break }
         if o.headless && o.ticks==0 {
             if o.roster || o.lesson==MOVE_LIST || (g.finished() && g.end>=90) { break }

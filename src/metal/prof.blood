@@ -1,0 +1,108 @@
+namespace game2d.metal
+
+/// Bitflags for programmatic profiler activation (`prof_enable`).
+pub const PROF_ACTIVE: u32 = 1u32
+pub const PROF_HUD: u32 = 2u32
+pub const PROF_TRACE: u32 = 4u32
+pub const PROF_REPORT: u32 = 8u32
+
+/// True when the engine profiler is collecting scopes, GPU timestamps, or counters.
+pub fn prof_active() -> bool needs { Metal } {
+    Metal.prof_enabled() != 0u32
+}
+
+/// Enable the engine profiler with a combination of `PROF_*` flags.
+pub fn prof_enable(flags: u32) needs { Metal } {
+    Metal.prof_enable(flags)
+}
+
+/// Begin an explicit game-loop frame boundary (pairs with `prof_frame_end`).
+pub fn prof_frame_begin() needs { Metal } {
+    Metal.prof_frame_begin()
+}
+
+/// End an explicit game-loop frame boundary and commit timings and counters.
+pub fn prof_frame_end() needs { Metal } {
+    Metal.prof_frame_end()
+}
+
+/// Push a named hierarchical CPU scope onto the active profiler stack.
+pub fn prof_begin(name: str) needs { Metal } {
+    Metal.prof_begin(name)
+}
+
+/// Pop the innermost CPU scope from the active profiler stack.
+pub fn prof_end() needs { Metal } {
+    Metal.prof_end()
+}
+
+/// Record a named per-frame scalar metric (e.g. active particles or contacts).
+pub fn prof_counter(name: str, value: f64) needs { Metal } {
+    Metal.prof_counter(name, value)
+}
+
+/// Print the formatted CPU/GPU/counter profiler summary report to stderr.
+pub fn prof_report() needs { Metal } {
+    Metal.prof_report()
+}
+
+/// Write a machine-readable JSON profile summary for automated comparisons.
+pub fn prof_write_json(path: str) -> bool needs { Metal } {
+    Metal.prof_write_json(path) == 0
+}
+
+/// Write a Chrome Trace / Perfetto JSON timeline (`traceEvents`).
+pub fn prof_write_trace(path: str) -> bool needs { Metal } {
+    Metal.prof_write_trace(path) == 0
+}
+
+/// Set the live in-game profiler HUD overlay mode (0=off, 1=full, 2=compact).
+pub fn prof_hud(mode: u32) needs { Metal } {
+    Metal.prof_hud(mode)
+}
+
+/// Reset accumulated profiler statistics and histograms.
+pub fn prof_reset() needs { Metal } {
+    Metal.prof_reset()
+}
+
+test "profiler records nested scopes, counters, JSON summary, and Chrome Trace" {
+    provide { std.sys.Host, Metal } {
+        prof_reset()
+        prof_enable(PROF_ACTIVE | PROF_TRACE)
+        assert prof_active()
+        for f in 0u64..6u64 {
+            prof_frame_begin()
+            prof_begin("sim")
+            let acc: u64 = 0u64
+            for i in 0u64..200u64 { acc = acc + i }
+            prof_end()
+            prof_begin("present")
+            prof_begin("skin")
+            for i in 0u64..100u64 { acc = acc + i }
+            prof_end()
+            prof_begin("cloth")
+            for i in 0u64..50u64 { acc = acc + i }
+            prof_end()
+            prof_end()
+            prof_counter("particles", (f * 10u64).to_f64())
+            prof_frame_end()
+            assert acc > 0u64
+        }
+        let jpath = "/tmp/bloodrush_prof_unit_test.json"
+        let tpath = "/tmp/bloodrush_prof_unit_test.trace.json"
+        assert prof_write_json(jpath)
+        assert prof_write_trace(tpath)
+        let jtxt = try { std.sys.Fs.read_text(jpath)? } catch { _ => "" }
+        let ttxt = try { std.sys.Fs.read_text(tpath)? } catch { _ => "" }
+        assert jtxt.contains("\"steady\": 5")
+        assert jtxt.contains("\"present.skin\"")
+        assert jtxt.contains("\"present.cloth\"")
+        assert ttxt.contains("\"traceEvents\"")
+        assert ttxt.contains("\"CPU Main\"")
+        let _ = try { std.sys.Fs.remove(jpath)? } catch { _ => () }
+        let _ = try { std.sys.Fs.remove(tpath)? } catch { _ => () }
+        prof_reset()
+        prof_enable(0u32)
+    }
+}

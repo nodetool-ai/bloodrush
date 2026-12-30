@@ -3,7 +3,9 @@ namespace game2d.bloodfall
 fn Painter.swordsman_with(mut p: Painter, mut bank: game2d.render3d.MeshBank,
     mut skin: SkinScratch, mut cloth_sc: ClothScratch, b: Blade, hero: bool, g: Duel) -> game2d.render3d.Pose needs { game2d.metal.Metal } {
     let time = g.tick.to_f64()/60.0
+    game2d.metal.prof_begin("form")
     let f = b.form(time,g.end)
+    game2d.metal.prof_end()
     let build = f.build
     let shoulder_width = 0.306*build
     let soaked = std.f64.min(1.0,0.186*b.wounds.to_f64()+0.074*b.cuts.to_f64())
@@ -17,9 +19,16 @@ fn Painter.swordsman_with(mut p: Painter, mut bank: game2d.render3d.MeshBank,
     let accent = look.sash
     let draped = look.draped
     p.root = game2d.render3d.Pose {}
+    game2d.metal.prof_begin("skin_lower")
     p.skin_lower_with(mut bank,mut skin,b,f,plate)
+    game2d.metal.prof_end()
+    game2d.metal.prof_begin("legs")
     for i in 0u64..2u64 { p.leg(b,f,i,draped,plate) }
+    game2d.metal.prof_end()
+    game2d.metal.prof_begin("skin_upper")
     p.skin_upper_with(mut bank,mut skin,f,style,cloth)
+    game2d.metal.prof_end()
+    game2d.metal.prof_begin("armor_torso")
     p.root = f.chest.clone()
     p.material = 8u32
     p.layer = 1.0
@@ -91,7 +100,11 @@ fn Painter.swordsman_with(mut p: Painter, mut bank: game2d.render3d.MeshBank,
     p.turn(p.s.cowl,v(0.0,0.709,-0.02),v(0.95,0.9,0.95),if style>=WOLF { plate } else { accent },0.0,0.07,0.085)
     p.material = 0u32
     if style>=WOLF { p.mantle(style,build,time) }
+    game2d.metal.prof_end()
+    game2d.metal.prof_begin("cloth")
     p.cloth_smooth_with(mut bank,mut cloth_sc,b,f,time,cloth,accent)
+    game2d.metal.prof_end()
+    game2d.metal.prof_begin("arms_weapon")
     // Two hands share one hilt. Both elbows follow the moving guard via IK.
     p.root = game2d.render3d.Pose {}
     for si in 0u64..2u64 {
@@ -156,6 +169,7 @@ fn Painter.swordsman_with(mut p: Painter, mut bank: game2d.render3d.MeshBank,
         }
     }
     p.root = game2d.render3d.Pose {}
+    game2d.metal.prof_end()
     f.chest
 }
 

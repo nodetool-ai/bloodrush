@@ -270,6 +270,7 @@ int g2_texture(uint32_t slot, const char *path, size_t len) {
 }
 
 static WGPUBindGroup makeBG2d(WGPUTextureView t0, WGPUTextureView t1, WGPUBuffer axisBuf, bool spriteImages) {
+    if (prof.active) prof.cur.bindGroupsCreated++;
     WGPUBindGroupEntry e[12];
     for (int i = 0; i < 12; ++i) {
         e[i] = (WGPUBindGroupEntry)WGPU_BIND_GROUP_ENTRY_INIT;
@@ -292,12 +293,18 @@ static WGPUBindGroup makeBG2d(WGPUTextureView t0, WGPUTextureView t1, WGPUBuffer
 }
 
 static int draw2dImpl(const void *tris, size_t count, const float *data, size_t len, bool instanced) {
+    profImplicitFrameMark();
+    profBeginC("draw2d");
     if (!sceneTex2d || len < 16 || len > 272 || data[0] != (float)g2Width || data[1] != (float)g2Height ||
         !(data[12] >= 0 && data[12] <= 16 && data[13] >= 0 && data[13] <= 32 && data[14] >= 0 && data[14] <= 16) ||
-        len != 16 + 4 * ((size_t)data[12] + (size_t)data[13] + (size_t)data[14]))
+        len != 16 + 4 * ((size_t)data[12] + (size_t)data[13] + (size_t)data[14])) {
+        profEndC();
         return report("invalid frame uniforms");
-    if (instanced && (!spritePipe2d || !imageView2d[0]))
+    }
+    if (instanced && (!spritePipe2d || !imageView2d[0])) {
+        profEndC();
         return report("missing sprite shader or texture");
+    }
     float udata[272] = {0};
     memcpy(udata, data, len * sizeof(float));
     wgpuQueueWriteBuffer(wgpuQueue, uBuf2d, 0, udata, sizeof(udata));
@@ -308,15 +315,26 @@ static int draw2dImpl(const void *tris, size_t count, const float *data, size_t 
         bd.size = bytes; bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
         triBuf2d = wgpuDeviceCreateBuffer(wgpuDev, &bd);
         triCap2d = bytes;
+        if (prof.active) prof.cur.bufferReallocs++;
     }
     if (bytes) wgpuQueueWriteBuffer(wgpuQueue, triBuf2d, 0, tris, bytes);
+    if (prof.active) {
+        prof.cur.uploadBytes += sizeof(udata) + bytes;
+        prof.cur.uploadBytesUniforms += sizeof(udata);
+        prof.cur.uploadBytesInstances += bytes;
+        prof.cur.instancesSubmitted = (uint32_t)count;
+        prof.cur.instancesVisible = (uint32_t)count;
+    }
 
     WGPUTextureView targetView = NULL;
     WGPUTexture surfTex = NULL;
+    uint64_t acqT0 = prof.active ? profNowNS() : 0;
     int acq = acquireTargetView(&targetView, &surfTex);
-    if (acq > 0) return 0;
-    if (acq < 0) return report("drawable unavailable");
+    if (prof.active && !capturePath) prof.cur.presentWaitNS += (profNowNS() - acqT0);
+    if (acq > 0) { profEndC(); return 0; }
+    if (acq < 0) { profEndC(); return report("drawable unavailable"); }
 
+    profBeginGpuFrame();
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(wgpuDev, NULL);
     // Pass 1: world or sprites -> sceneView2d
     {
@@ -325,14 +343,23 @@ static int draw2dImpl(const void *tris, size_t count, const float *data, size_t 
         ca.view = sceneView2d;
         ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Store;
         ca.clearValue = (WGPUColor){0.03, 0.04, 0.09, 1.0};
+        WGPUPassTimestampWrites tw;
         WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
+        rpd.timestampWrites = profGpuPassWrites("gpu.2d_scene", &tw);
         WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
         wgpuRenderPassEncoderSetPipeline(rp, instanced ? spritePipe2d : worldPipe2d);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, bg, 0, NULL);
         if (count) {
             if (instanced) wgpuRenderPassEncoderDraw(rp, 6, (uint32_t)count, 0, 0);
             else wgpuRenderPassEncoderDraw(rp, (uint32_t)(count * 3), 1, 0, 0);
+            if (prof.active) {
+                prof.cur.drawCalls++;
+                prof.cur.drawCallsScene++;
+                uint64_t tris2d = instanced ? (uint64_t)count * 2ULL : (uint64_t)count;
+                prof.cur.trianglesTotal += tris2d;
+                prof.cur.trianglesScene += tris2d;
+            }
         }
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
@@ -340,6 +367,7 @@ static int draw2dImpl(const void *tris, size_t count, const float *data, size_t 
     }
     // Passes 2-5: bright -> blur H -> blur V -> composite
     WGPURenderPipeline pipes[4] = { brightPipe2d, blurPipe2d, blurPipe2d, compPipe2d };
+    const char *pNames[4] = { "gpu.2d_bright", "gpu.2d_blur_h", "gpu.2d_blur_v", "gpu.2d_composite" };
     WGPUTextureView dsts[4] = { pingView2d, pongView2d, pingView2d, targetView };
     WGPUTextureView s0[4] = { sceneView2d, pingView2d, pongView2d, sceneView2d };
     WGPUTextureView s1[4] = { NULL, NULL, NULL, pingView2d };
@@ -349,17 +377,22 @@ static int draw2dImpl(const void *tris, size_t count, const float *data, size_t 
         WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         ca.view = dsts[i];
         ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Store;
+        WGPUPassTimestampWrites tw;
         WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
+        rpd.timestampWrites = profGpuPassWrites(pNames[i], &tw);
         WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
         wgpuRenderPassEncoderSetPipeline(rp, pipes[i]);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, bg, 0, NULL);
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+        if (prof.active) { prof.cur.drawCalls++; prof.cur.trianglesTotal += 1; }
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
         wgpuBindGroupRelease(bg);
     }
-    return finishWgpuFrame(enc, targetView, surfTex);
+    int res = finishWgpuFrame(enc, targetView, surfTex);
+    profEndC();
+    return res;
 }
 
 int g2_draw(const void *tris, size_t count, const float *data, size_t len) {

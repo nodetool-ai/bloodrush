@@ -18,6 +18,8 @@ static WGPUAdapter wgpuAdapter;
 static WGPUDevice wgpuDev;
 static WGPUQueue wgpuQueue;
 static WGPUSurface wgpuSurface;
+static bool g2TimestampQuerySupported;
+static double g2TimestampPeriodNS = 1.0;
 static WGPUTextureFormat g2SurfaceFormat = WGPUTextureFormat_BGRA8Unorm;
 static uint32_t g2Width, g2Height;
 static uint32_t surfW, surfH;
@@ -147,6 +149,13 @@ static int ensureWgpuDevice(void) {
     dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
     dd.deviceLostCallbackInfo.callback = onDeviceLost;
     dd.uncapturedErrorCallbackInfo.callback = onUncapturedError;
+    const char *tsEnv = getenv("G2_GPU_TIMESTAMPS");
+    bool allowTS = !tsEnv || atoi(tsEnv) != 0;
+    WGPUFeatureName tsFeat = WGPUFeatureName_TimestampQuery;
+    if (allowTS && wgpuAdapterHasFeature(wgpuAdapter, WGPUFeatureName_TimestampQuery)) {
+        dd.requiredFeatureCount = 1;
+        dd.requiredFeatures = &tsFeat;
+    }
     DeviceReq dreq = { false, NULL };
     WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
     dcb.mode = WGPUCallbackMode_AllowSpontaneous;
@@ -157,7 +166,15 @@ static int ensureWgpuDevice(void) {
     wgpuDev = dreq.device;
     if (!wgpuDev) return report("WebGPU device unavailable");
     wgpuQueue = wgpuDeviceGetQueue(wgpuDev);
-    return wgpuQueue ? 0 : report("WebGPU queue unavailable");
+    if (!wgpuQueue) return report("WebGPU queue unavailable");
+    g2TimestampQuerySupported = allowTS && wgpuDeviceHasFeature(wgpuDev, WGPUFeatureName_TimestampQuery);
+    if (g2TimestampQuerySupported) {
+        float period = wgpuQueueGetTimestampPeriod(wgpuQueue);
+        g2TimestampPeriodNS = (period > 0.f && isfinite(period)) ? (double)period : 1.0;
+    } else {
+        g2TimestampPeriodNS = 1.0;
+    }
+    return 0;
 }
 
 typedef struct { bool done; WGPUErrorType type; char *msg; } ErrorScopeReq;
@@ -319,6 +336,8 @@ static int finishWgpuFrame(WGPUCommandEncoder enc, WGPUTextureView targetView, W
 
 #include "wgpu_math.inc"
 #include "wgpu_png.inc"
+#include "wgpu_prof.inc"
+#include "wgpu_prof_hud.inc"
 #include "wgpu_audio.inc"
 #include "wgpu_skinning.inc"
 #include "wgpu_materials.inc"
@@ -328,6 +347,7 @@ static int finishWgpuFrame(WGPUCommandEncoder enc, WGPUTextureView targetView, W
 static MapReq readbackReq[2];
 
 static int writeCaptureStreamSlot(uint32_t slot) {
+    uint64_t rbT0 = prof.active ? profNowNS() : 0;
     uint32_t w = g2Width, h = g2Height;
     uint32_t rawRow = w * 4;
     uint32_t alignedRow = (rawRow + 255u) & ~255u;
@@ -352,6 +372,7 @@ static int writeCaptureStreamSlot(uint32_t slot) {
         }
     }
     wgpuBufferUnmap(readbackBuf[slot]);
+    if (prof.active) prof.cur.readbackWaitNS += (profNowNS() - rbT0);
     return rc;
 }
 
@@ -411,6 +432,7 @@ static int saveCaptureFrame(uint32_t slot) {
 }
 
 static int finishWgpuFrame(WGPUCommandEncoder enc, WGPUTextureView targetView, WGPUTexture surfTex) {
+    profRenderHudOverlay(enc, targetView);
     uint32_t captureSlot = 0;
     if (capturePath) {
         bool isStream = (strcmp(capturePath, "-") == 0);
@@ -430,6 +452,7 @@ static int finishWgpuFrame(WGPUCommandEncoder enc, WGPUTextureView targetView, W
             bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
             readbackBuf[captureSlot] = wgpuDeviceCreateBuffer(wgpuDev, &bd);
             readbackCap[captureSlot] = bufSize;
+            if (prof.active) prof.cur.bufferReallocs++;
         }
         WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         src.texture = outputTex;
@@ -455,8 +478,10 @@ static int finishWgpuFrame(WGPUCommandEncoder enc, WGPUTextureView targetView, W
             WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             ca.view = sv; ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Store;
             ca.clearValue = (WGPUColor){ 0.0, 0.0, 0.0, 1.0 };
+            WGPUPassTimestampWrites tw;
             WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
             rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
+            rpd.timestampWrites = profGpuPassWrites("gpu.present_blit", &tw);
             WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
             float fit = fminf((float)surfW / (float)g2Width, (float)surfH / (float)g2Height);
             float vw = (float)g2Width * fit, vh = (float)g2Height * fit;
@@ -472,12 +497,25 @@ static int finishWgpuFrame(WGPUCommandEncoder enc, WGPUTextureView targetView, W
         }
     }
 #endif
+    profResolveGpuFrame(enc);
+    profBeginC("wgpu.submit");
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, NULL);
     wgpuCommandEncoderRelease(enc);
     wgpuQueueSubmit(wgpuQueue, 1, &cmd);
     wgpuCommandBufferRelease(cmd);
-    if (capturePath) return saveCaptureFrame(captureSlot);
+    profSubmitGpuFrame();
+    profEndC();
+    if (capturePath) {
+        profBeginC("wgpu.capture_readback");
+        int rc = saveCaptureFrame(captureSlot);
+        profEndC();
+        return rc;
+    }
+    uint64_t presT0 = prof.active ? profNowNS() : 0;
+    profBeginC("wgpu.present");
     wgpuSurfacePresent(wgpuSurface);
+    profEndC();
+    if (prof.active) prof.cur.presentWaitNS += (profNowNS() - presT0);
 #ifndef G2_USE_PRESENT_BLIT
     if (targetView) wgpuTextureViewRelease(targetView);
 #else
@@ -510,6 +548,11 @@ void g2_close(void) {
     windowFocused = false;
     nextFrameTime = 0.0;
     flushCaptureStream();
+    profFlushAndReportOnExit();
+    profCloseGpuQueries();
+    closeProfHud();
+    g2TimestampQuerySupported = false;
+    g2TimestampPeriodNS = 1.0;
     stopAudio();
     close3d();
     close2d();
@@ -557,6 +600,7 @@ static void updateLetterboxRect(bool resizable) {
 }
 
 static int setupRenderer(uint64_t w, uint64_t h, const char *shader, const char *path, bool use3d) {
+    profEnsureEnv();
     if (!w || !h || w > 8192 || h > 8192 || w * h > 16777216)
         return report("invalid render target size");
     g2Width = (uint32_t)w;
@@ -745,7 +789,9 @@ static unsigned pollSurface(bool combat) {
         double delay = nextFrameTime - now;
         if (delay > 0.0) {
             if (delay > framePeriod * 2.0) delay = framePeriod;
+            uint64_t slT0 = prof.active ? profNowNS() : 0;
             SDL_DelayPrecise((Uint64)(delay * 1e9));
+            if (prof.active) prof.cur.paceSleepNS += (profNowNS() - slT0);
             now = nowSeconds();
         }
         // Keep steady 60 Hz cadence across normal jitter, but reset cleanly if
@@ -812,6 +858,20 @@ static unsigned pollSurface(bool combat) {
                 bool primaryMod = (mod & SDL_KMOD_CTRL) != 0;
 #endif
                 unsigned bit = 0;
+                if (down && !repeat && sc == SDL_SCANCODE_F3) {
+                    profEnsureEnv();
+                    if (mod & SDL_KMOD_SHIFT) prof.hudMode = (prof.hudMode + 1u) % 3u;
+                    else prof.hudMode = prof.hudMode ? 0u : 1u;
+                    if (prof.hudMode > 0) {
+                        prof.active = true;
+                        prof.traceEnabled = true;
+                    }
+                    continue;
+                }
+                if (down && !repeat && sc == SDL_SCANCODE_F4 && prof.active) {
+                    profDumpInstantSnapshot();
+                    continue;
+                }
                 if (resizable && down && primaryMod &&
                     (sc == SDL_SCANCODE_Q || sc == SDL_SCANCODE_W)) return 1;
                 if (depth3d && down && !repeat) {

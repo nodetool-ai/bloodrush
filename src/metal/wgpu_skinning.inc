@@ -71,6 +71,7 @@ static int skin3dCPU(const float *src, size_t faces, const float *rows, uint32_t
                 uint32_t ji = (uint32_t)jf;
                 if (ji >= joints) return -1;
                 float w = vsrc[9 + k];
+                if (w == 0.f) continue;
                 const float *rm = rows + (size_t)ji * 12;
                 qx += (rm[0] * px + rm[1] * py + rm[2] * pz + rm[3]) * w;
                 qy += (rm[4] * px + rm[5] * py + rm[6] * pz + rm[7]) * w;
@@ -109,10 +110,19 @@ int g2_skin3d(const float *src, size_t n, const float *rows, size_t r, float *ds
     uint32_t joints = (uint32_t)(r / 12);
     const char *gpuEnv = getenv("G3_GPU_SKIN");
     bool forceGpu = gpuEnv && atoi(gpuEnv) != 0;
-    if (!forceGpu && faces <= 16384) {
-        return skin3dCPU(src, faces, rows, joints, dst);
+    if (prof.active) {
+        prof.cur.skinCalls++;
+        prof.cur.skinFaces += (uint32_t)faces;
     }
-    if (ensureWgpuDevice() != 0) return -1;
+    if (!forceGpu && faces <= 16384) {
+        profBeginC("skin3d.cpu");
+        int rc = skin3dCPU(src, faces, rows, joints, dst);
+        profEndC();
+        return rc;
+    }
+    if (prof.active) prof.cur.skinGpuCalls++;
+    profBeginC("skin3d.gpu");
+    if (ensureWgpuDevice() != 0) { profEndC(); return -1; }
     if (!skinPipe) {
         WGPUShaderModule mod = makeShaderWGSL(skinWGSL, "skin3d");
         if (!mod) return -1;
@@ -175,7 +185,7 @@ int g2_skin3d(const float *src, size_t n, const float *rows, size_t r, float *ds
         skinReadBuf = wgpuDeviceCreateBuffer(wgpuDev, &bd);
         skinOutCap = outBytes;
     }
-    if (!skinSrcBuf || !skinRowBuf || !skinOutBuf || !skinReadBuf || !skinParamBuf) return -1;
+    if (!skinSrcBuf || !skinRowBuf || !skinOutBuf || !skinReadBuf || !skinParamBuf) { profEndC(); return -1; }
     uint32_t params[4] = { (uint32_t)(r / 12), (uint32_t)(n / 39), 0, 0 };
     wgpuQueueWriteBuffer(wgpuQueue, skinSrcBuf, 0, src, n * sizeof(float));
     wgpuQueueWriteBuffer(wgpuQueue, skinRowBuf, 0, rows, r * sizeof(float));
@@ -210,7 +220,7 @@ int g2_skin3d(const float *src, size_t n, const float *rows, size_t r, float *ds
     wgpuCommandBufferRelease(cmd);
     wgpuBindGroupRelease(bg);
 
-    if (mapBufferSync(skinReadBuf, m * sizeof(float)) != 0) return -1;
+    if (mapBufferSync(skinReadBuf, m * sizeof(float)) != 0) { profEndC(); return -1; }
     const float *mapped = (const float *)wgpuBufferGetConstMappedRange(skinReadBuf, 0, m * sizeof(float));
     int ok = 0;
     if (!mapped) ok = -1;
@@ -221,5 +231,6 @@ int g2_skin3d(const float *src, size_t n, const float *rows, size_t r, float *ds
         if (ok == 0) memcpy(dst, mapped, m * sizeof(float));
     }
     wgpuBufferUnmap(skinReadBuf);
+    profEndC();
     return ok;
 }

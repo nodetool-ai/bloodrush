@@ -86,7 +86,10 @@ pub struct Scene {
 }
 
 pub fn Scene.batch(mut scene: Scene) -> Vec<f32> {
-    scene.objects.sort_by { a,b => a.mesh.first.cmp(b.mesh.first) }
+    scene.objects.sort_by { a,b =>
+        let c = a.mesh.first.cmp(b.mesh.first)
+        if c == .Equal { a.material.cmp(b.material) } else { c }
+    }
     let data = Vec.with_capacity<f32>(scene.objects.len()*20)
     for i in scene.objects { i.pack(mut data,false,i.fade_near) }
     data

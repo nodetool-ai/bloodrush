@@ -99,6 +99,8 @@ fn Follow.camera(f: Follow) -> game2d.render3d.Camera {
 
 priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Game,
     sound: Soundscape, editor: Editor, props: RigidProps, f: Follow, motion: MotionState, time: f64, paused: bool, hints: bool) -> bool needs { game2d.metal.Metal } {
+    game2d.metal.prof_begin("present")
+    game2d.metal.prof_begin("uniforms")
     let camera = if editor.active { editor.camera(f.yaw) } else { f.camera() }
     let day = 0.5-0.5*cos(time*0.074)
     let sun = game2d.render3d.Sun { center: (if editor.active { camera.target } else { f.focus }).add(v(0.0,0.0,-6.0)), radius: 22.0, direction: v(-0.57,0.87-0.42*day,0.34+0.20*day), fog: 0.015+0.004*day }
@@ -117,13 +119,18 @@ priv fn present(b: game2d.render3d.MeshBank, s: Shapes, world: Vec<f32>, g: Game
         }
         let _ = light.append(mut uniforms)
     }
+    game2d.metal.prof_end()
+    game2d.metal.prof_begin("scene_build")
     let data = world.clone()
     data.append_copy(actors(s,g,time,motion))
     data.append_copy(props.draw(s))
     data.append_copy(environment(s,g,time))
     if editor.active { editor.draw(mut data,s) } else { hud(mut data,s.square,g,paused,hints) }
     sound.draw(mut data,s.square)
-    game2d.metal.Metal.draw3d(b.vertices,data,uniforms) == 0
+    game2d.metal.prof_end()
+    let ok = game2d.metal.Metal.draw3d(b.vertices,data,uniforms) == 0
+    game2d.metal.prof_end()
+    ok
 }
 
 fn game(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal } {
@@ -157,13 +164,17 @@ fn game(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal 
         world = landscape(shapes,g)
         if game2d.metal.Metal.open3d(1600,900,o.capture) != 0 { return 1u8 }
         game2d.metal.Metal.title("Skyward    /    The Sun Gate")
+        game2d.metal.Metal.mesh_static_floats(b.vertices.len())
     }
     defer game2d.metal.Metal.close()
     let n: u64 = 0
     let time: f64 = 0.0
     while true {
+        game2d.metal.prof_frame_begin()
+        game2d.metal.prof_begin("poll")
         let keys = if offline { 0u32 } else { game2d.metal.Metal.poll() }
-        if keys & 1u32 != 0u32 { break }
+        game2d.metal.prof_end()
+        if keys & 1u32 != 0u32 { game2d.metal.prof_frame_end(); break }
         sound.controls(keys)
         let toggle = keys & 2097152u32 != 0u32
         if toggle { editor.active = !editor.active; watch = true }
@@ -188,6 +199,7 @@ fn game(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal 
         if !editor.active && !g.won && keys & 2048u32 != 0u32 { paused = !paused }
         if !editor.active && !g.won && keys & 8192u32 != 0u32 { paused = true }
         if !editor.active && !paused && !g.won && (!offline || n < limit) {
+            game2d.metal.prof_begin("sim")
             time = time+game2d.types.FIXED_DT
             f.yaw = f.yaw+0.039*axis(keys,65536u32,32768u32)
             let input = controls(keys,f.yaw)
@@ -199,17 +211,21 @@ fn game(o: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, game2d.metal.Metal 
                 f.update(g,falls != g.falls)
                 motion.update(g,falls != g.falls)
             }
+            game2d.metal.prof_end()
         }
         if sound.active {
+            game2d.metal.prof_begin("audio")
             let camera = if editor.active { editor.camera(f.yaw) } else { f.camera() }
             let pcm = sound.render(g,props,motion,camera,Listening { editing: editor.active, paused })
             if !offline { game2d.metal.Metal.audio(pcm) }
             if !o.wav.is_empty() { record.append_copy(pcm) }
+            game2d.metal.prof_end()
         }
         n = n+1
         if !o.headless && (!offline || stream || n >= limit || (g.won && !stream)) {
-            if !present(b,shapes,world,g,sound,editor,props,f,motion,time,paused,g.tick < 75) { return 1u8 }
+            if !present(b,shapes,world,g,sound,editor,props,f,motion,time,paused,g.tick < 75) { game2d.metal.prof_frame_end(); return 1u8 }
         }
+        game2d.metal.prof_frame_end()
         if ((offline || limit > 0) && n >= limit) || (offline && g.won && !stream && (o.wav.is_empty() || o.ticks == 0)) { break }
     }
     if !o.wav.is_empty() {

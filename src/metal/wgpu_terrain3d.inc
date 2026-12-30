@@ -66,17 +66,29 @@ static size_t meshBytes3d;
 static size_t meshCap3d;
 static size_t lastDiffByte3d;
 static size_t lastUnchangedVerts3d;
+static size_t staticHintFloats3d;
+static const float *staticHintPtr3d;
+static size_t staticUploadedBytes3d;
+static uint64_t meshBufferGen3d;
 static float *terrainCPU3d;
 static size_t terrainCPUCap3d;
 static size_t terrainBaseVert3d;
 static size_t terrainTotalVerts3d;
 static bool terrainInitialized3d;
 
+void g2_mesh_static_floats(uint64_t count) {
+    staticHintFloats3d = (size_t)count;
+    staticHintPtr3d = NULL;
+    staticUploadedBytes3d = 0;
+}
+
 static void closeTerrain3d(void) {
     free(meshCPU3d); meshCPU3d = NULL;
     free(terrainCPU3d); terrainCPU3d = NULL;
     meshCPUCap3d = meshBytes3d = meshCap3d = originalSize3d = 0;
     lastDiffByte3d = lastUnchangedVerts3d = 0;
+    staticHintFloats3d = staticUploadedBytes3d = 0;
+    staticHintPtr3d = NULL;
     terrainRangeCount3d = terrainCPUCap3d = terrainBaseVert3d = terrainTotalVerts3d = 0;
     terrainInitialized3d = false;
 }
@@ -100,11 +112,37 @@ static bool updateMeshBank3d(WGPUBuffer *buf, const float *vertices, size_t n,
                              const float *items, size_t count) {
     size_t origBytes = n * sizeof(float);
     size_t origVerts = n / 8;
+    profBeginC("3d.mesh_diff");
+    size_t staticBytes = staticHintFloats3d * sizeof(float);
+    bool skipStaticDiff = (*buf && staticBytes > 0 && staticBytes <= origBytes &&
+                           staticUploadedBytes3d == staticBytes &&
+                           staticHintPtr3d == vertices &&
+                           meshCPU3d != NULL);
     size_t commonBytes = (meshCPU3d && originalSize3d < origBytes) ? originalSize3d : (meshCPU3d ? origBytes : 0);
-    size_t diffByte = (*buf && meshCPU3d)
-        ? firstDiffByte3d((const uint8_t *)meshCPU3d, (const uint8_t *)vertices, commonBytes, lastDiffByte3d)
-        : 0;
+    size_t diffByte = 0;
+    if (skipStaticDiff) {
+        if (origBytes == staticBytes && originalSize3d == staticBytes) {
+            diffByte = origBytes;
+        } else {
+            size_t tailCommon = commonBytes > staticBytes ? (commonBytes - staticBytes) : 0;
+            size_t relDiff = tailCommon
+                ? firstDiffByte3d((const uint8_t *)meshCPU3d + staticBytes,
+                                  (const uint8_t *)vertices + staticBytes, tailCommon, 0)
+                : 0;
+            diffByte = staticBytes + relDiff;
+        }
+    } else {
+        diffByte = (*buf && meshCPU3d)
+            ? firstDiffByte3d((const uint8_t *)meshCPU3d, (const uint8_t *)vertices, commonBytes, lastDiffByte3d)
+            : 0;
+    }
     lastUnchangedVerts3d = diffByte / (8 * sizeof(float));
+    profEndC();
+    if (prof.active) {
+        prof.cur.meshVertsTotal = (uint32_t)origVerts;
+        prof.cur.meshVertsStatic = (uint32_t)lastUnchangedVerts3d;
+        prof.cur.meshVertsDynamic = origVerts > lastUnchangedVerts3d ? (uint32_t)(origVerts - lastUnchangedVerts3d) : 0u;
+    }
 
     if (*buf && meshCPU3d && origBytes == originalSize3d && diffByte == origBytes) {
         return true;
@@ -146,6 +184,7 @@ static bool updateMeshBank3d(WGPUBuffer *buf, const float *vertices, size_t n,
 
     bool needTerrainUpload = false;
     if (!terrainSame) {
+        profBeginC("3d.terrain_lod");
         terrainRangeCount3d = candCount;
         terrainTotalVerts3d = candTotalVerts;
         // Leave headroom between dynamic vertices and cached coarse terrain so small
@@ -155,7 +194,7 @@ static bool updateMeshBank3d(WGPUBuffer *buf, const float *vertices, size_t n,
         if (tBytes > terrainCPUCap3d) {
             free(terrainCPU3d);
             terrainCPU3d = (float *)malloc(tBytes);
-            if (!terrainCPU3d) { terrainCPUCap3d = 0; terrainRangeCount3d = 0; return false; }
+            if (!terrainCPU3d) { terrainCPUCap3d = 0; terrainRangeCount3d = 0; profEndC(); return false; }
             terrainCPUCap3d = tBytes;
         }
         if (tBytes) memset(terrainCPU3d, 0, tBytes);
@@ -170,6 +209,7 @@ static bool updateMeshBank3d(WGPUBuffer *buf, const float *vertices, size_t n,
         }
         terrainInitialized3d = true;
         needTerrainUpload = (candTotalVerts > 0);
+        profEndC();
     } else if (terrainTotalVerts3d > 0 && origVerts > terrainBaseVert3d) {
         size_t newBase = origVerts + 8192;
         size_t off = 0;
@@ -201,25 +241,36 @@ static bool updateMeshBank3d(WGPUBuffer *buf, const float *vertices, size_t n,
         if (!*buf) { meshCap3d = 0; meshBytes3d = 0; return false; }
         meshCap3d = newCap;
         recreated = true;
+        meshBufferGen3d++;
+        if (prof.active) prof.cur.bufferReallocs++;
     }
     meshBytes3d = neededBytes;
 
+    profBeginC("3d.mesh_upload");
     if (recreated) {
         wgpuQueueWriteBuffer(wgpuQueue, *buf, 0, vertices, origBytes);
+        if (prof.active) { prof.cur.uploadBytes += origBytes; prof.cur.uploadBytesMesh += origBytes; }
         if (terrainTotalVerts3d > 0) {
+            size_t tUp = terrainTotalVerts3d * 8 * sizeof(float);
             wgpuQueueWriteBuffer(wgpuQueue, *buf, terrainBaseVert3d * 8 * sizeof(float),
-                                 terrainCPU3d, terrainTotalVerts3d * 8 * sizeof(float));
+                                 terrainCPU3d, tUp);
+            if (prof.active) { prof.cur.uploadBytes += tUp; prof.cur.uploadBytesMesh += tUp; }
         }
     } else {
         if (diffByte < origBytes) {
+            size_t tailBytes = origBytes - diffByte;
             wgpuQueueWriteBuffer(wgpuQueue, *buf, diffByte,
-                                 (const uint8_t *)vertices + diffByte, origBytes - diffByte);
+                                 (const uint8_t *)vertices + diffByte, tailBytes);
+            if (prof.active) { prof.cur.uploadBytes += tailBytes; prof.cur.uploadBytesMesh += tailBytes; }
         }
         if (needTerrainUpload && terrainTotalVerts3d > 0) {
+            size_t tUp = terrainTotalVerts3d * 8 * sizeof(float);
             wgpuQueueWriteBuffer(wgpuQueue, *buf, terrainBaseVert3d * 8 * sizeof(float),
-                                 terrainCPU3d, terrainTotalVerts3d * 8 * sizeof(float));
+                                 terrainCPU3d, tUp);
+            if (prof.active) { prof.cur.uploadBytes += tUp; prof.cur.uploadBytesMesh += tUp; }
         }
     }
+    profEndC();
 
     if (origBytes > meshCPUCap3d) {
         size_t newCap = origBytes + (origBytes >> 2);
@@ -237,6 +288,10 @@ static bool updateMeshBank3d(WGPUBuffer *buf, const float *vertices, size_t n,
     }
     if (diffByte < origBytes) {
         memcpy((uint8_t *)meshCPU3d + diffByte, (const uint8_t *)vertices + diffByte, origBytes - diffByte);
+    }
+    if (staticBytes > 0 && staticBytes <= origBytes) {
+        staticHintPtr3d = vertices;
+        staticUploadedBytes3d = staticBytes;
     }
     originalSize3d = origBytes;
     return true;

@@ -3,6 +3,7 @@
 
 static WGPUTexture materials3d;
 static WGPUTextureView materials3dView;
+static uint32_t customMatMask3d;
 static WGPURenderPipeline mipPipe;
 static WGPUBindGroupLayout mipBGL;
 static WGPUSampler mipSampler;
@@ -22,6 +23,7 @@ static const char *mipWGSL =
 "}\n";
 
 static void closeMaterials3d(void) {
+    customMatMask3d = 0;
     if (materials3dView) { wgpuTextureViewRelease(materials3dView); materials3dView = NULL; }
     if (materials3d) { wgpuTextureRelease(materials3d); materials3d = NULL; }
     if (mipPipe) { wgpuRenderPipelineRelease(mipPipe); mipPipe = NULL; }
@@ -218,6 +220,7 @@ int g2_material3d(uint32_t slot, const uint8_t *maps, size_t n) {
         return report("expected 3 RGBA8 material maps in slot 1..9");
     uint32_t slices[3] = { 11 + slot, slot, 21 + slot };
     for (int i = 0; i < 3; ++i) uploadMatSlice(slices[i], maps + i * bytes);
+    customMatMask3d |= (1u << slot);
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(wgpuDev, NULL);
     for (int i = 0; i < 3; ++i) generateMipSlice(enc, materials3d, slices[i], 9);
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, NULL);
