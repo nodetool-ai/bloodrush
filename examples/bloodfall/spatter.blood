@@ -163,21 +163,20 @@ fn Painter.cast_off(mut p: Painter, b: Burst, ticks: f64, size: f64) {
             let along = pair.after.tip.sub(pair.after.guard)
             let sling = now.sub(prior).scale(r.pick(5.43,11.31)).add(along.scale(r.pick(0.5,2.7)))
             let vel = sling.add(side.scale(r.pick(-1.68,1.68))).add(v(0.0,r.pick(-1.36,1.42),0.0))
-            let width = r.pick(0.010,0.036)*size*(if p.review { 1.38 } else { 1.0 })*(1.0-0.56*drainage)
+            let width = r.pick(0.008,0.026)*size*(if p.review { 1.38 } else { 1.0 })*(1.0-0.56*drainage)
             let color = if i%4==0 { VERMILION } else if i%4==1 { OXBLOOD } else { CRIMSON }
             let land = touchdown(from.y,vel.y)
             if t<land {
                 let at = ballistics(from,vel,t)
-                let tail = ballistics(from,vel,std.f64.max(0.0,t-0.008-width*0.56))
+                let tail = ballistics(from,vel,std.f64.max(0.0,t-0.012-width*0.72))
                 if at.sub(tail).len_sq()<0.000001 { continue }
                 p.layer = 3.0
                 p.material = 0u32
-                p.link(p.s.drop,at,tail,width,width*0.76,color)
-                if i%6==0 { p.draw(p.s.stud,at,uniform(width*0.68),color) }
-            } else if width>0.022 && i%5==0 {
+                p.link(p.s.drop,at,tail,width,width*0.60,color)
+            } else if width>0.016 && i%5==0 {
                 let wet = ballistics(from,vel,land)
                 let after = t-land
-                let volume = width*(1.0+2.3*ease(25.0*after))*ease((117.0-ticks)/29.0)
+                let volume = width*1.35*(1.0+2.3*ease(25.0*after))*ease((117.0-ticks)/29.0)
                 let threshold = 1.1+0.6*(i%4).to_f64()/3.0
                 p.material = if after<threshold { 5u32 } else { 0u32 }
                 p.layer = 0.0
@@ -207,27 +206,34 @@ fn Painter.jets(mut p: Painter, b: Burst, age: f64, size: f64) {
         let jet = b.dir.scale(r.pick(2.07,8.48)*size).add(b.sweep.scale(r.pick(0.22,5.08)))
             .add(cross.scale(r.pick(-2.4,2.4))).add(v(0.0,lift,0.0))
         let burst = if j%4==0 { jet.sub(b.dir.scale(6.6)) } else { jet }
-        let length = r.pick(0.075,0.178)*(if p.review { 1.31 } else { 1.0 })
-        let diameter = r.pick(0.027,0.094)*size*(if tails { 1.72 } else if p.review { 1.41 } else { 1.0 })
+        let length = r.pick(0.092,0.215)*(if p.review { 1.31 } else { 1.0 })
+        let diameter = r.pick(0.016,0.056)*size*(if tails { 1.65 } else if p.review { 1.36 } else { 1.0 })
         let arc = r.pick(-0.174,0.174)
         let color = if j%3==0 { VERMILION } else if j%3==1 { OXBLOOD } else { CRIMSON }
         if t<=0.0 || t>=duration { continue }
         let old = std.f64.max(0.0,t-length)
         let q = ballistics(b.nozzle(age-old),burst,old)
+        let prev = q
         let fade = ease(1.0-t/duration)
         for k in 1..13 {
             let f = k.to_f64()/12.0
             let u = old+(t-old)*f
             let tip = ballistics(b.nozzle(age-u),burst,u).add(cross.scale(arc*sin(3.14159*f)*std.f64.min(1.0,t*6.0)))
-            let width = diameter*fade*(0.095+0.905*(1.0-f))*(0.77+0.23*sin(12.0*f+t*81.0))
-            // Hold the ribbon together until it is thin enough to bead.
-            if tip.y>0.008 && q.y>0.0 && width>0.002 && (k%4!=3 || t<0.33) {
-                let stretch = tip.sub(q).scale(0.16)
-                p.link(p.s.vein,tip.add(stretch),q.sub(stretch),width,width*0.77,color)
+            let taper = (1.0-f)*(1.0-0.35*f)
+            let width = diameter*fade*(0.06+0.94*taper)*(0.80+0.20*sin(12.0*f+t*81.0))
+            // Keep arcs continuous and ribbon-thin before breaking into fine droplets.
+            if tip.y>0.008 && q.y>0.0 && width>0.0018 && (k%4!=3 || t<0.28) {
+                let stretch = tip.sub(q).scale(0.24)
+                p.link(p.s.vein,tip.add(stretch),q.sub(stretch),width,width*0.54,color)
             }
+            prev = q
             q = tip
         }
-        if q.y>0.0 { p.draw(p.s.stud,q,uniform(diameter*0.34*fade),color) }
+        if q.y>0.0 && q.sub(prev).len_sq()>0.00001 {
+            let tip_w = diameter*0.20*fade
+            let lead = q.add(q.sub(prev).scale(0.45))
+            p.link(p.s.drop,lead,prev,tip_w,tip_w*0.58,color)
+        }
     }
 }
 
@@ -250,39 +256,38 @@ fn Painter.spatter(mut p: Painter, b: Burst, age: f64, size: f64) {
         let spread = r.pick(-1.0,1.0)
         let jet = b.dir.scale(r.pick(-2.8,6.77)).add(fan.scale(spread*(if broad { 3.9 } else { 1.81 })))
         let velocity = jet.add(b.sweep.scale(r.pick(-1.3,4.52))).add(v(0.0,r.pick(-2.3,7.89),0.0)).scale(size)
-        let radius = r.pick(0.005,if broad { 0.044 } else if mist { 0.019 } else { 0.028 })*size*(if tails { 1.48 } else if p.review { 1.26 } else { 1.0 })
+        let radius = r.pick(0.004,if broad { 0.030 } else if mist { 0.013 } else { 0.020 })*size*(if tails { 1.44 } else if p.review { 1.24 } else { 1.0 })
         let color = if i%5==0 { OXBLOOD } else if i%3==0 { VERMILION } else { CRIMSON }
         let start = b.nozzle(delay).add(b.sweep.scale(r.pick(-0.16,0.105))).add(fan.scale(r.pick(-0.123,0.161)))
         if t<0.0 { continue }
         let impact = touchdown(start.y,velocity.y)
         if t<impact {
             let pos = ballistics(start,velocity,t)
-            let trail = ballistics(start,velocity,std.f64.max(0.0,t-0.0055-radius*0.31))
+            let trail = ballistics(start,velocity,std.f64.max(0.0,t-0.0095-radius*0.58))
             let w = radius*(1.0-0.38*wet)
             p.layer = 3.0
             p.material = 0u32
-            if pos.sub(trail).len_sq()>0.00001 { p.link(p.s.drop,pos,trail,w,w*0.86,color) }
-            if broad { p.draw(p.s.stud,pos,uniform(w*0.62),color) }
+            if pos.sub(trail).len_sq()>0.00001 { p.link(p.s.drop,pos,trail,w,w*0.62,color) }
         } else if broad || i%4==0 {
             let at = ballistics(start,velocity,impact)
             let ground = v(at.x,0.006,at.z)
             let after = t-impact
             let wash = 1.0-0.42*ease((after-3.5)/9.0)
-            let scale = (1.0+(if p.review { 3.1 } else { 2.35 })*ease(after*22.0))*wash
+            let scale = 1.40*(1.0+(if p.review { 3.1 } else { 2.35 })*ease(after*22.0))*wash
             let yaw = std.f64.atan2(-velocity.z,velocity.x)
             let threshold = 1.0+1.5*(i%5).to_f64()/4.0
             p.layer = 0.0
             p.material = if after<threshold { 5u32 } else { 0u32 }
             let shade = aged_floor_color(after,threshold,color,i%5==0 || !broad)
             p.turn(p.s.spot,ground,v(radius*scale*(1.46+spread*0.34),0.004,radius*scale*0.78),shade,yaw,0.0,0.0)
-            if broad && after<0.15 && radius>0.030 {
+            if broad && after<0.15 && radius>0.021 {
                 let bounce = velocity.scale(0.16).add(fan.scale(spread))
                 bounce.y = 1.61+spread*0.43
                 let pos = ballistics(ground,bounce,after)
                 if pos.y>0.0 {
                     p.material = 0u32
                     p.layer = 3.0
-                    p.draw(p.s.gem,pos,uniform(radius*0.54),color)
+                    p.draw(p.s.gem,pos,uniform(radius*0.48),color)
                 }
             }
         }

@@ -31,16 +31,35 @@ priv fn Painter.glow_quad(mut p: Painter, a0: game2d.math3d.Vec3, b0: game2d.mat
 // Continuous crossed dual-plane tapered ribbon segment. Sharing exact joint
 // frames (u, n) and radii (r0, r1) across consecutive segments removes the
 // overlapping diamond/bead artifact from every camera angle, including edge-on.
+// When `face_aware` is true, segments passing directly in front of a fighter's
+// face/eyes are attenuated either immediately (if anchors are already set) or
+// once camera face anchors become available for the frame.
 priv fn Painter.ribbon_core(mut p: Painter, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
     u0: game2d.math3d.Vec3, n0: game2d.math3d.Vec3, u1: game2d.math3d.Vec3, n1: game2d.math3d.Vec3,
-    r0: f64, r1: f64, color: u32, power: f64) {
+    r0: f64, r1: f64, color: u32, power: f64, face_aware: bool) {
     if b.sub(a).len_sq() < 0.0000001 || (r0 < 0.0001 && r1 < 0.0001) { return }
-    let du0 = u0.scale(r0)
-    let du1 = u1.scale(r1)
-    let dn0 = n0.scale(r0)
-    let dn1 = n1.scale(r1)
-    p.glow_quad(a.sub(du0),a.add(du0),b.add(du1),b.sub(du1),color,power)
-    p.glow_quad(a.sub(dn0),a.add(dn0),b.add(dn1),b.sub(dn1),color,power)
+    let eff_r0 = r0
+    let eff_r1 = r1
+    let eff_power = power
+    if face_aware && p.screening && !p.anchors.is_empty() {
+        let c0 = face_clearance(p.eye,a,p.anchors)
+        let c1 = face_clearance(p.eye,b,p.anchors)
+        eff_r0 = r0*c0*c0
+        eff_r1 = r1*c1*c1
+        let c_avg = 0.5*(c0+c1)
+        eff_power = power*(0.06+0.94*c_avg*c_avg)
+        if eff_r0 < 0.00015 && eff_r1 < 0.00015 { return }
+    }
+    let start_idx = p.scene.objects.len()
+    let du0 = u0.scale(eff_r0)
+    let du1 = u1.scale(eff_r1)
+    let dn0 = n0.scale(eff_r0)
+    let dn1 = n1.scale(eff_r1)
+    p.glow_quad(a.sub(du0),a.add(du0),b.add(du1),b.sub(du1),color,eff_power)
+    p.glow_quad(a.sub(dn0),a.add(dn0),b.add(dn1),b.sub(dn1),color,eff_power)
+    if face_aware && !p.wake_screened && p.scene.objects.len() == start_idx+4 {
+        p.wake_cores.push(WakeCoreMark { start_idx, a, b, u0, n0, u1, n1, r0, r1, power })
+    }
 }
 
 priv fn ribbon_normal(tangent: game2d.math3d.Vec3, guide: game2d.math3d.Vec3,
@@ -167,25 +186,50 @@ fn Painter.wake(mut p: Painter, b: Blade, hero: bool, tick: u64) {
         let strength = (last.weight+next.weight)*0.5
         if strength>0.009 {
             let first = slots[k]
-            p.stain = strength
-            p.patch(first,last.point,last.inside,next.inside,tint)
-            p.patch(first+3,last.point,next.inside,next.point,tint)
+            let in0 = last.inside
+            let in1 = next.inside
+            let patch_stain = strength
+            let skip_patch = false
+            if p.screening && !p.anchors.is_empty() {
+                let c0 = std.f64.min(face_clearance(p.eye,last.point,p.anchors),
+                    std.f64.min(face_clearance(p.eye,mix3(last.point,last.inside,0.5),p.anchors),face_clearance(p.eye,last.inside,p.anchors)))
+                let c1 = std.f64.min(face_clearance(p.eye,next.point,p.anchors),
+                    std.f64.min(face_clearance(p.eye,mix3(next.point,next.inside,0.5),p.anchors),face_clearance(p.eye,next.inside,p.anchors)))
+                let g0 = c0*c0
+                let g1 = c1*c1
+                in0 = mix3(last.point,last.inside,g0)
+                in1 = mix3(next.point,next.inside,g1)
+                patch_stain = strength*0.5*(c0+c1)
+                skip_patch = g0 < 0.004 && g1 < 0.004
+            }
+            if !skip_patch {
+                let patch_start = p.scene.objects.len()
+                p.stain = patch_stain
+                p.patch(first,last.point,in0,in1,tint)
+                p.patch(first+3,last.point,in1,next.point,tint)
+                if !p.wake_screened && p.scene.objects.len() == patch_start+2 {
+                    p.wake_patches.push(WakePatchMark {
+                        idx_a: patch_start, idx_b: patch_start+1,
+                        p0: last.point, in0: last.inside, p1: next.point, in1: next.inside, strength
+                    })
+                }
+            }
             p.layer = 0.0
             let core_scale = if b.art.finisher() { 0.0082 } else { 0.0105 }
             let r0 = core_scale*last.weight*scale*taper[k-1]
             let r1 = core_scale*next.weight*scale*taper[k]
-            p.ribbon_core(last.point,next.point,us[k-1],ns[k-1],us[k],ns[k],r0,r1,core,3.2)
+            p.ribbon_core(last.point,next.point,us[k-1],ns[k-1],us[k],ns[k],r0,r1,core,3.2,true)
             if b.art.powered() || moon {
                 let ir0 = 0.0064*last.weight*scale*taper[k-1]
                 let ir1 = 0.0064*next.weight*scale*taper[k]
-                p.ribbon_core(last.inside,next.inside,us[k-1],ns[k-1],us[k],ns[k],ir0,ir1,inner_tint,2.2)
+                p.ribbon_core(last.inside,next.inside,us[k-1],ns[k-1],us[k],ns[k],ir0,ir1,inner_tint,2.2,true)
             }
             let s0 = std.f64.max(0.0,0.66+0.49*sin(ages[k-1]*2.12)-0.29)
             let s1 = std.f64.max(0.0,0.66+0.49*sin(ages[k]*2.12)-0.29)
             if s0>0.0 || s1>0.0 {
                 let sr0 = 0.0058*last.weight*s0*taper[k-1]
                 let sr1 = 0.0058*next.weight*s1*taper[k]
-                p.ribbon_core(last.strand,next.strand,us[k-1],ns[k-1],us[k],ns[k],sr0,sr1,tint,1.85)
+                p.ribbon_core(last.strand,next.strand,us[k-1],ns[k-1],us[k],ns[k],sr0,sr1,tint,1.85,true)
             }
             p.layer = 6.0
         }
@@ -248,7 +292,7 @@ fn Painter.shock(mut p: Painter, e: Burst, freeze: u64, frame: u64, eye: game2d.
             let ring = e.landing.add(axis.scale(radius)).add(v(0.0,0.066,0.0))
             let ring_next = e.landing.add(next_axis.scale(radius)).add(v(0.0,0.066,0.0))
             let rw = 0.024*(1.0-age)
-            p.ribbon_core(ring,ring_next,axis,v(0.0,1.0,0.0),next_axis,v(0.0,1.0,0.0),rw,rw,if toss { 0xffc266u32 } else { ICE },2.1)
+            p.ribbon_core(ring,ring_next,axis,v(0.0,1.0,0.0),next_axis,v(0.0,1.0,0.0),rw,rw,if toss { 0xffc266u32 } else { ICE },2.1,false)
             let fly = age*debris.pick(1.0,2.2)
             if fly < 1.0 {
                 let dx = axis.scale(debris.pick(0.5,2.6))
@@ -299,7 +343,40 @@ fn Painter.shock(mut p: Painter, e: Burst, freeze: u64, frame: u64, eye: game2d.
             let u1 = plane.direction(v(cos(z),sin(z)*0.82,0.35*cos(z))).normalized()
             let q = plane.point(v(radius*cos(a),radius*sin(a)*0.82,radius*0.35*cos(a)))
             let h = plane.point(v(radius*cos(z),radius*sin(z)*0.82,radius*0.35*cos(z)))
-            if q.y>0.0 && h.y>0.0 { p.ribbon_core(q,h,u0,plane.z,u1,plane.z,rw,rw,ring_color,1.8) }
+            if q.y>0.0 && h.y>0.0 { p.ribbon_core(q,h,u0,plane.z,u1,plane.z,rw,rw,ring_color,1.8,false) }
         }
     }
+}
+
+test "face-aware wake attenuation clears faces while keeping distant slash bright" {
+    let eye = v(0.0,1.5,5.0)
+    let face = v(0.0,1.5,0.0)
+    let chest = v(0.0,1.0,0.0)
+    let anchors: Vec<game2d.math3d.Vec3> = [face.sub(eye),chest.sub(eye)]
+    // Directly in front of the face anchor -> attenuated to zero.
+    assert face_clearance(eye,v(0.0,1.5,1.0),anchors) == 0.0
+    // Behind the head -> untouched (depth buffer already occludes it).
+    assert face_clearance(eye,v(0.0,1.5,-1.0),anchors) == 1.0
+    // Passing in front of the chest (odd anchor index) -> untouched.
+    assert face_clearance(eye,v(0.0,1.0,1.0),anchors) == 1.0
+    // Well off to the side of the face -> untouched.
+    assert face_clearance(eye,v(1.2,1.5,1.0),anchors) == 1.0
+
+    // Deferred wake screening attenuates only segments crossing the face.
+    let mb = game2d.render3d.MeshBank {}
+    let s = Shapes.build(mut mb)
+    let p = Painter { s: move s }
+    p.ribbon_core(v(-0.05,1.5,1.0),v(0.05,1.5,1.0),v(0.0,1.0,0.0),v(0.0,0.0,1.0),
+        v(0.0,1.0,0.0),v(0.0,0.0,1.0),0.02,0.02,0xffffeau32,3.2,true)
+    p.ribbon_core(v(1.4,1.5,1.0),v(1.6,1.5,1.0),v(0.0,1.0,0.0),v(0.0,0.0,1.0),
+        v(0.0,1.0,0.0),v(0.0,0.0,1.0),0.02,0.02,0xffffeau32,3.2,true)
+    assert p.wake_cores.len() == 2 && p.scene.objects.len() == 8
+    p.eye = eye
+    p.anchors = anchors
+    p.screen_wakes()
+    assert p.wake_screened
+    // First core (across eyes) is dimmed and narrowed to zero area.
+    assert p.scene.objects[0].emissive < 0.3 && p.scene.objects[0].pose.x.len_sq() == 0.0
+    // Second core (away from face) stays at full emissive and width.
+    assert std.f64.abs(p.scene.objects[4].emissive-3.2) < 0.0001 && p.scene.objects[4].pose.x.len_sq() > 0.0001
 }

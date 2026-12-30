@@ -107,7 +107,7 @@ fn Shapes.build(mut b: game2d.render3d.MeshBank) -> Shapes {
         blades: move blades
         hat: kasa(mut b)
         stud: ball(mut b,10,6)
-        vein: turned(mut b,10,[-0.5,-0.47,-0.4,0.4,0.47,0.5],[0.0,0.3,0.48,0.48,0.3,0.0])
+        vein: turned(mut b,10,[-0.5,-0.42,-0.25,0.0,0.28,0.44,0.5],[0.0,0.16,0.36,0.42,0.32,0.14,0.0])
         cowl: cowl(mut b)
         lame: lame(mut b)
         faces: jaw_poses(mut b)
@@ -127,7 +127,7 @@ fn Shapes.build(mut b: game2d.render3d.MeshBank) -> Shapes {
         saya: saya_mesh(mut b)
         strip: strip_mesh(mut b,LINKS)
         stroke: strip_mesh(mut b,ARC_STEPS*7)
-        drop: turned(mut b,10,[-0.5,-0.47,-0.39,-0.24,-0.03,0.2,0.4,0.5],[0.0,0.24,0.41,0.5,0.4,0.21,0.075,0.0])
+        drop: turned(mut b,10,[-0.5,-0.47,-0.39,-0.24,-0.03,0.2,0.4,0.5],[0.0,0.18,0.34,0.42,0.31,0.16,0.055,0.0])
         spot: puddle_mesh(mut b)
         box: b.cube()
         rock: b.sphere(7,4)
@@ -153,6 +153,62 @@ fn spray_clearance(ray: game2d.math3d.Vec3, distance: f64, anchor: game2d.math3d
     return ease((std.f64.sqrt(off.len_sq())-0.241)/0.447)
 }
 
+// Camera-ray clearance against fighter face anchors (even indices in p.anchors).
+// Returns 0.0 directly in front of a fighter's face/eyes and smoothly ramps to
+// 1.0 outside the face zone or behind the head.
+fn face_clearance(eye: game2d.math3d.Vec3, point: game2d.math3d.Vec3, anchors: Vec<game2d.math3d.Vec3>) -> f64 {
+    let offset = point.sub(eye)
+    let dist_sq = offset.len_sq()
+    if dist_sq < 0.000001 { return 1.0 }
+    let distance = std.f64.sqrt(dist_sq)
+    let ray = offset.scale(1.0/distance)
+    let visible = 1.0
+    let i: u64 = 0
+    while i < anchors.len() {
+        let anchor = anchors[i]
+        let along = anchor.dot(ray)
+        if along >= distance - 0.16 {
+            let off = anchor.sub(ray.scale(along))
+            visible = std.f64.min(visible,ease((std.f64.sqrt(off.len_sq())-0.19)/0.28))
+        }
+        i = i+2
+    }
+    visible
+}
+
+fn tri_pose(a: game2d.math3d.Vec3, b: game2d.math3d.Vec3, c: game2d.math3d.Vec3) -> game2d.render3d.Pose {
+    let x = b.sub(a)
+    let y = c.sub(b)
+    let cross = x.cross(y)
+    if cross.len_sq() < 0.0000000001 {
+        return game2d.render3d.Pose { pos: a, x: v(0.0,0.0,0.0), y: v(0.0,0.0,0.0), z: v(0.0,0.0,0.0) }
+    }
+    game2d.render3d.Pose { pos: a.add(c).scale(0.5), x, y, z: cross.normalized() }
+}
+
+struct WakePatchMark {
+    idx_a: u64
+    idx_b: u64
+    p0: game2d.math3d.Vec3
+    in0: game2d.math3d.Vec3
+    p1: game2d.math3d.Vec3
+    in1: game2d.math3d.Vec3
+    strength: f64
+}
+
+struct WakeCoreMark {
+    start_idx: u64
+    a: game2d.math3d.Vec3
+    b: game2d.math3d.Vec3
+    u0: game2d.math3d.Vec3
+    n0: game2d.math3d.Vec3
+    u1: game2d.math3d.Vec3
+    n1: game2d.math3d.Vec3
+    r0: f64
+    r1: f64
+    power: f64
+}
+
 struct Painter {
     screening: bool = false
     review: bool = false
@@ -165,10 +221,78 @@ struct Painter {
     material: u32 = 0u32
     scene: game2d.render3d.Scene = game2d.render3d.Scene {}
     root: game2d.render3d.Pose = game2d.render3d.Pose {}
+    wake_patches: Vec<WakePatchMark> = []
+    wake_cores: Vec<WakeCoreMark> = []
+    wake_screened: bool = false
+}
+
+// Attenuate luminous wake segments that cross directly in front of a fighter's
+// face/eyes once camera eye and face anchors have been populated for the frame.
+fn Painter.screen_wakes(mut p: Painter) {
+    if p.wake_screened || p.anchors.is_empty() { return }
+    p.wake_screened = true
+    for m in p.wake_patches {
+        let c0 = std.f64.min(face_clearance(p.eye,m.p0,p.anchors),
+            std.f64.min(face_clearance(p.eye,mix3(m.p0,m.in0,0.5),p.anchors),face_clearance(p.eye,m.in0,p.anchors)))
+        let c1 = std.f64.min(face_clearance(p.eye,m.p1,p.anchors),
+            std.f64.min(face_clearance(p.eye,mix3(m.p1,m.in1,0.5),p.anchors),face_clearance(p.eye,m.in1,p.anchors)))
+        if c0 < 0.999 || c1 < 0.999 {
+            let g0 = c0*c0
+            let g1 = c1*c1
+            let in0 = mix3(m.p0,m.in0,g0)
+            let in1 = mix3(m.p1,m.in1,g1)
+            let fade = -6.0-0.875*std.f64.clamp(m.strength*0.5*(c0+c1),0.0,1.0)
+            let dead = g0 < 0.004 && g1 < 0.004
+            let zero = game2d.render3d.Pose { pos: m.p0, x: v(0.0,0.0,0.0), y: v(0.0,0.0,0.0), z: v(0.0,0.0,0.0) }
+            let ia = p.scene.objects[m.idx_a]
+            ia.pose = if dead { zero.clone() } else { tri_pose(m.p0,in0,in1) }
+            ia.fade_near = fade
+            p.scene.objects[m.idx_a] = ia
+            let ib = p.scene.objects[m.idx_b]
+            ib.pose = if dead { zero.clone() } else { tri_pose(m.p0,in1,m.p1) }
+            ib.fade_near = fade
+            p.scene.objects[m.idx_b] = ib
+        }
+    }
+    for m in p.wake_cores {
+        let c0 = face_clearance(p.eye,m.a,p.anchors)
+        let c1 = face_clearance(p.eye,m.b,p.anchors)
+        if c0 < 0.999 || c1 < 0.999 {
+            let g0 = c0*c0
+            let g1 = c1*c1
+            let r0 = m.r0*g0
+            let r1 = m.r1*g1
+            let c_avg = 0.5*(c0+c1)
+            let power = m.power*(0.06+0.94*c_avg*c_avg)
+            let dead = r0 < 0.00015 && r1 < 0.00015
+            let zero = game2d.render3d.Pose { pos: m.a, x: v(0.0,0.0,0.0), y: v(0.0,0.0,0.0), z: v(0.0,0.0,0.0) }
+            let du0 = m.u0.scale(r0)
+            let du1 = m.u1.scale(r1)
+            let dn0 = m.n0.scale(r0)
+            let dn1 = m.n1.scale(r1)
+            let o0 = p.scene.objects[m.start_idx]
+            o0.pose = if dead { zero.clone() } else { tri_pose(m.a.sub(du0),m.a.add(du0),m.b.add(du1)) }
+            o0.emissive = power
+            p.scene.objects[m.start_idx] = o0
+            let o1 = p.scene.objects[m.start_idx+1]
+            o1.pose = if dead { zero.clone() } else { tri_pose(m.a.sub(du0),m.b.add(du1),m.b.sub(du1)) }
+            o1.emissive = power
+            p.scene.objects[m.start_idx+1] = o1
+            let o2 = p.scene.objects[m.start_idx+2]
+            o2.pose = if dead { zero.clone() } else { tri_pose(m.a.sub(dn0),m.a.add(dn0),m.b.add(dn1)) }
+            o2.emissive = power
+            p.scene.objects[m.start_idx+2] = o2
+            let o3 = p.scene.objects[m.start_idx+3]
+            o3.pose = if dead { zero.clone() } else { tri_pose(m.a.sub(dn0),m.b.add(dn1),m.b.sub(dn1)) }
+            o3.emissive = power
+            p.scene.objects[m.start_idx+3] = o3
+        }
+    }
 }
 
 fn Painter.put(mut p: Painter, mesh: game2d.render3d.Mesh, local: game2d.render3d.Pose,
     size: game2d.math3d.Vec3, color: u32, emissive: f64) {
+    if !p.wake_screened && !p.anchors.is_empty() { p.screen_wakes() }
     // ink3d reserves the negative half of the distance-fade channel for
     // surface treatments. Keep the fractional amount attached to the mesh.
     let fade = if p.layer>0.0 { -p.layer-0.875*std.f64.clamp(p.stain,0.0,1.0) } else { p.clearance }
