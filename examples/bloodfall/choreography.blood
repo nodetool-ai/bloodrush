@@ -187,6 +187,15 @@ fn Blade.cut_pose(b: Blade, rest: Key) -> Key {
             let drive = ease(1.0-b.windup.to_f64()/4.6)
             k.torso.x = k.torso.x+0.37*drive
             k.shift.z = k.shift.z-0.139*drive
+            if !b.motion.legacy && b.art==.Thrust {
+                k.pelvis = k.pelvis+0.11*drive
+                k.torso.y = k.torso.y+0.09*drive
+            }
+        }
+        if !b.motion.legacy && b.art==.Moon {
+            // Deepen initial compression at the bottom of the coil before launch.
+            let coil_peak = sin(3.14159*std.f64.clamp(u,0.0,1.0))
+            k.shift.y = k.shift.y-0.055*coil_peak
         }
         return k
     }
@@ -209,6 +218,13 @@ fn Blade.cut_pose(b: Blade, rest: Key) -> Key {
             k.torso = mix3(c.coil.torso,c.contact.torso,ease(0.34+0.66*u))
             k.shift = mix3(c.coil.shift,c.contact.shift,ease(0.398+0.602*u))
             k.reach = k.reach.add(v(-0.164,0.063,0.0).scale(sin(3.14159*u)))
+            if !b.motion.legacy && b.art==.Thrust {
+                // Keep hip-before-shoulder lead while driving the shoulder past the front knee.
+                let hip_u = ease(0.62+0.48*u)
+                k.pelvis = c.coil.pelvis+(c.contact.pelvis-c.coil.pelvis)*hip_u
+                let chest_u = u*u*(2.15-1.15*u)
+                k.torso.x = c.coil.torso.x+(c.contact.torso.x-c.coil.torso.x)*chest_u
+            }
         } else if !b.motion.legacy {
             // Hip-before-shoulder counter-rotation: pelvis leads through the
             // waist while shoulders lag briefly and whip into contact at u == 1.
@@ -218,6 +234,11 @@ fn Blade.cut_pose(b: Blade, rest: Key) -> Key {
                 +(c.finish.pelvis-c.contact.pelvis)*0.12*hip_lead
             let chest_u = u*u*(2.2-1.2*u)
             k.torso.x = c.coil.torso.x+(c.contact.torso.x-c.coil.torso.x)*chest_u
+            if b.art==.Moon {
+                // Explosive leg extension driving upward out of the deep crouch.
+                let drive_up = ease(0.28+0.72*u)
+                k.shift.y = c.coil.shift.y+(c.contact.shift.y-c.coil.shift.y)*drive_up
+            }
         }
     } else {
         let extent = if b.art==.Thrust || b.art==.IceFang { if b.motion.passed { 3.0 } else { 2.0 } }
@@ -292,6 +313,15 @@ struct Motion {
     support: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
     wheel: u64 = 0
     tumbling: bool = false
+    wheel_shift: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    takeoff_l: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    takeoff_r: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    takeoff_vl: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    takeoff_vr: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    takeoff_yaw_l: f64 = 0.0
+    takeoff_yaw_r: f64 = 0.0
+    air_ticks: u64 = 0
+    push_foot: u64 = 0
     heading: f64 = 0.0
     hair: f64 = 0.0
     flutter: f64 = 0.0
@@ -575,15 +605,17 @@ fn Blade.pose_key(b: Blade, tick: u64, end: u64) -> Key {
         if b.motion.tumbling { return b.tumble_key() }
         let k = b.pivot_key()
         if !b.motion.legacy {
-            // Counter-lean upright and back during the cast (f621-f626) so the
-            // hero's head and face open cleanly behind the passing victim
-            // without touching foe.pos or the belt grip (wheel.age <= 16).
+            // Open negative space between the hero's head/shoulders and the
+            // victim during lift and cast (f614-f626) without touching foe.pos
+            // or breaking the belt grip (wheel.age <= 16).
             let wt = b.motion.wheel.to_f64()
-            let open = ease((wt-16.3)/3.8)*ease((29.5-wt)/5.0)
-            k.shift.y = k.shift.y+0.16*open
-            k.shift.z = k.shift.z+0.22*open
-            k.torso.y = k.torso.y-0.96*open
-            k.torso.z = k.torso.z-0.16*open
+            let pre_open = ease((wt-10.0)/3.5)*ease((17.0-wt)/3.0)
+            let open = ease((wt-16.1)/3.0)*ease((29.5-wt)/5.0)
+            k.shift.x = k.shift.x-0.025*pre_open-0.06*open
+            k.shift.y = k.shift.y+0.19*open
+            k.shift.z = k.shift.z+0.27*open
+            k.torso.y = k.torso.y-1.04*open
+            k.torso.z = k.torso.z-0.12*pre_open-0.19*open
         }
         return k
     } else if b.motion.bound {

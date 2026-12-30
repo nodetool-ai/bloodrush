@@ -64,8 +64,11 @@ fn Blade.breakfall(b: Blade, rest: Key) -> Key {
         steel: v(1.374,0.425,1.436), loosen: 1.0, reach: v(-0.52,0.144,-0.203) }
     let back = back_key()
     if !b.motion.legacy && b.motion.blow==.Throw {
-        back.shift.y = -0.71
-        back.torso = v(-0.04,-1.56,0.08)
+        // Carry rotational momentum smoothly from tumble_frame() into impact:
+        // upper back arrives at age==19, spine finishes flattening over 3 frames.
+        let settle = ease((age-FALL_HIT.to_f64())/3.2)
+        back.shift.y = -0.68-0.03*settle
+        back.torso = v(-0.04,-1.40-0.17*settle,0.08)
     }
     let rock = Key { shift: v(0.008,-0.627,0.143), pelvis: 0.432,
         torso: v(-0.294,-0.884,0.276), hands: v(0.449,-0.167,-0.317),
@@ -100,8 +103,15 @@ fn Blade.breakfall(b: Blade, rest: Key) -> Key {
     let rebound = std.f64.max(0.0,age-FALL_HIT.to_f64())
     if rebound<7.0 {
         let bounce = sin(3.14159*rebound/7.0)
-        k.shift.y = k.shift.y+0.079*bounce
-        k.torso.y = k.torso.y+0.128*bounce
+        if !b.motion.legacy && b.motion.blow==.Throw {
+            // Subtle damped upper-back rebound after the spine settles onto the mat.
+            let late = ease((rebound-1.0)/2.5)*ease((7.0-rebound)/3.5)
+            k.shift.y = k.shift.y+0.048*late
+            k.torso.y = k.torso.y+0.072*late
+        } else {
+            k.shift.y = k.shift.y+0.079*bounce
+            k.torso.y = k.torso.y+0.128*bounce
+        }
     }
     k = k.blend(rock,ease((age-26.0)/8.0))
     k = k.blend(plant,ease((age-33.0)/9.0))
@@ -160,7 +170,13 @@ fn Blade.falling_leg(b: Blade, mut s: Sole, frame: game2d.render3d.Pose, side: f
     }
     let thrown = frame.point(v(side*0.254,0.906+0.151*(1.0-lead),-0.583+0.231*side))
     if !b.motion.legacy && b.motion.blow==.Throw {
-        thrown = frame.point(v(side*0.24,1.06+0.14*(1.0-lead),-0.42+0.21*side))
+        // Match wheel_feet() cleanly at age==19, then let the lead leg settle
+        // first and the trailing leg finish settling 2-3 frames after back impact.
+        thrown = frame.point(v(side*0.24,1.02+0.16*(1.0-lead),-0.44+0.21*side))
+        let delay = if lead>0.0 { 19.2 } else { 21.6 }
+        flop = ease((age-delay)/6.8)
+        let whip = sin(3.14159*ease((age-19.0)/3.0))*ease((22.5-age)/2.5)*(1.0-lead)
+        thrown.y = thrown.y+0.045*whip
     }
     let back = frame.point(v(side*0.231,0.163,-0.834-0.105*side))
     let gather = frame.point(v(side*0.253,0.19+0.306*lead,-0.271-0.309*lead))
@@ -213,8 +229,43 @@ fn Blade.air_leg(b: Blade, mut s: Sole, frame: game2d.render3d.Pose, side: f64) 
         0.547-0.916*front-0.118*extend+amount))
     let pitch = (0.445*front-0.833+0.369*extend)*tuck
     let target = mix3(foot,lifted,tuck)
-    let lift = ease(u/0.115)
-    s.fly(mix3(s.ankle,target,lift),b.motion.heading-0.264*side*tuck,pitch)
+    if b.motion.legacy || b.motion.air_ticks==0 {
+        let lift = ease(u/0.115)
+        s.fly(mix3(s.ankle,target,lift),b.motion.heading-0.264*side*tuck,pitch)
+        return
+    }
+    // Carry each ankle's actual takeoff position and velocity across the first
+    // 4-6 airborne frames with a clear supporting-boot toe-off pose, then
+    // gather the knees asymmetrically into the apex pose.
+    let t_air = b.motion.air_ticks.to_f64()
+    let is_push = (side<0.0 && b.motion.push_foot==0) || (side>0.0 && b.motion.push_foot==1)
+    let origin = if side<0.0 { b.motion.takeoff_l } else { b.motion.takeoff_r }
+    let vel = if side<0.0 { b.motion.takeoff_vl } else { b.motion.takeoff_vr }
+    let start_yaw = if side<0.0 { b.motion.takeoff_yaw_l } else { b.motion.takeoff_yaw_r }
+    let carry_t = std.f64.min(t_air,6.0)
+    let damp = carry_t*(1.0-0.06*carry_t)
+    let carried = origin.add(vel.scale(damp))
+    if is_push {
+        // Supporting boot extends cleanly off the paving in a toe-off pose
+        // as the hips rise, holding plantarflexion before trailing into tuck.
+        let toe_off = ease(t_air/3.0)*ease((7.5-t_air)/3.5)
+        let push_anchor = carried.add(b.drift_step.scale(0.18*carry_t)).add(v(0.0,0.035*t_air,0.0))
+        let gather = ease((t_air-4.8)/7.8)
+        let goal = mix3(push_anchor,target,gather)
+        let push_pitch = -0.82*toe_off+pitch*gather
+        let push_yaw = start_yaw+wrap_angle(b.motion.heading-0.264*side*tuck-start_yaw)*gather
+        s.fly(goal,push_yaw,push_pitch)
+    } else {
+        // Lead leg keeps its forward momentum out of the takeoff stride and
+        // drives its knee up smoothly earlier than the trailing leg.
+        let drive_up = ease(t_air/5.5)
+        let forward_carry = carried.add(b.drift_step.scale(0.82*carry_t)).add(v(0.0,0.24*drive_up+0.04*t_air,0.0))
+        let gather = ease((t_air-3.0)/7.0)
+        let goal = mix3(forward_carry,target,gather)
+        let lead_pitch = -0.22*ease(t_air/3.0)*(1.0-gather)+pitch*gather
+        let lead_yaw = start_yaw+wrap_angle(b.motion.heading-0.264*side*tuck-start_yaw)*gather
+        s.fly(goal,lead_yaw,lead_pitch)
+    }
 }
 
 fn Blade.kicking_leg(b: Blade, mut s: Sole, frame: game2d.render3d.Pose, side: f64, tick: u64) {

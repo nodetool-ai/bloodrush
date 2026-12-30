@@ -404,15 +404,25 @@ fn Blade.form(b: Blade, time: f64, end: u64) -> Form {
     }
     let flat_land = if !b.motion.legacy && b.down>0 && b.motion.blow==.Throw {
         let age = (DOWN_TIME-b.down).to_f64()
-        ease((23.0-age)/7.0)
+        // Upper back arrives at age==19 while chin stays tucked; head finishes
+        // settling onto the paving over the next 3-4 frames (age 19..23).
+        ease((age-19.0)/3.5)*ease((26.5-age)/4.5)
     } else { 0.0 }
-    let head_hold = 0.778-0.52*hit_snap-0.28*deflect_daze-0.58*flat_land
+    let head_hold = 0.778-0.52*hit_snap-0.28*deflect_daze-0.46*flat_land
     let head_follow_p = if b.motion.legacy || b.slip>0 || tuck_head { 0.0 } else { b.motion.head_pitch*(1.0-dead) }
     let head_follow_r = if b.motion.legacy || b.slip>0 || tuck_head { 0.0 } else { b.motion.head_roll*(1.0-dead) }
+    let throw_tuck = if b.motion.legacy {
+        if tuck_head { 0.16 } else { 0.0 }
+    } else if tuck_head {
+        0.16*(1.0-0.65*ease((wheel-28.0)/8.0))
+    } else if b.down>0 && b.motion.blow==.Throw {
+        let age = (DOWN_TIME-b.down).to_f64()
+        0.056*ease((22.0-age)/3.0)
+    } else { 0.0 }
     let look = game2d.render3d.Pose.at(v(0.0,0.736,-0.061),
         turn*(if tuck_head { 0.254 } else { 0.89 })*(1.0-dead)*(1.0-0.58*hit_snap-0.42*deflect_daze)
             +lag*b.motion.side*0.229+hit_snap*b.motion.side*0.28-deflect_daze*0.26,
-        (head_hold*torso.y-0.09+0.239*lag+0.26*hit_snap+0.14*deflect_daze+0.634*b.motion.incline-(if tuck_head { 0.16 } else { 0.0 }))*(1.0-dead)-0.25*dead+head_follow_p,
+        (head_hold*torso.y-0.09+0.239*lag+0.26*hit_snap+0.14*deflect_daze+0.634*b.motion.incline-throw_tuck)*(1.0-dead)-0.25*dead+head_follow_p,
         -0.74*torso.z+0.18*dead-0.16*hit_snap*b.motion.side+0.14*deflect_daze+head_follow_r)
     let tuck = ease((k.hands.y+0.022)/0.274)
     look.pos = look.pos.add(v(-0.027*tuck,-0.026*tuck,0.046*tuck))

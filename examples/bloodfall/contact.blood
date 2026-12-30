@@ -156,11 +156,77 @@ fn meet_blades(mut attacker: Blade, mut defender: Blade, sparks: bool, tick: u64
     }
 }
 
+// During Wheel Throw, enforce partner clearance in both 3D and the vertical
+// duel plane so neither sword sweeps across the partner's face or neck in
+// screen space during inversion (f0620-f0628).
+priv fn Blade.clear_throw_partner(mut b: Blade, other: Blade, tick: u64) {
+    let time = tick.to_f64()/60.0
+    let target = other.form(time,0)
+    let head = target.chest.child(target.look).point(v(0.0,0.88,-0.03))
+    let neck = target.chest.point(v(0.0,0.66,-0.02))
+    let chest = target.chest.point(v(0.0,0.42,0.0))
+    let bpos = b.facing().pos
+    let opos = other.facing().pos
+    let raw = v(opos.x-bpos.x,0.0,opos.z-bpos.z)
+    let toward = if raw.len_sq()>0.01 { raw.normalized() } else { target.hips.z.scale(-1.0) }
+    let depth_axis = v(-toward.z,0.0,toward.x)
+    for _ in 0..4 {
+        let body = b.form(time,0)
+        let edge = body.edge(tick)
+        let push = uniform(0.0)
+        let worst: f64 = 0.0
+        for u in [0.15f64,0.35f64,0.55f64,0.75f64,1.0f64] {
+            let p = edge.point(u)
+            for idx in 0..3 {
+                let c = if idx==0 { head } else if idx==1 { neck } else { chest }
+                let d3 = p.sub(c)
+                let r3 = if idx==0 { 0.56 } else if idx==1 { 0.48 } else { 0.44 }
+                let dist3 = std.f64.sqrt(d3.len_sq())
+                if dist3<r3 {
+                    let w = (r3-dist3)/r3
+                    worst = std.f64.max(worst,w)
+                    let away = if dist3>0.001 { d3.normalized() } else { toward.scale(-1.0) }
+                    push = push.add(away.add(toward.scale(-0.95)).add(v(0.0,0.55,0.0)).scale(w))
+                }
+                if idx<2 {
+                    // Screen-plane projection (strip depth along camera axis) so
+                    // the blade never visually crosses the partner's eyes/neck.
+                    let dp = d3.sub(depth_axis.scale(d3.dot(depth_axis)))
+                    let rp = if idx==0 { 0.60 } else { 0.48 }
+                    let distp = std.f64.sqrt(dp.len_sq())
+                    if distp<rp {
+                        let w = (rp-distp)/rp
+                        worst = std.f64.max(worst,w)
+                        let away = if distp>0.001 { dp.normalized() } else { v(0.0,1.0,0.0) }
+                        push = push.add(away.add(toward.scale(-1.15)).add(v(0.0,0.72,0.0)).scale(w))
+                    }
+                }
+            }
+        }
+        if worst<=0.001 || push.len_sq()<0.00001 { break }
+        let wanted = body.direction.add(push.normalized().scale(std.f64.min(0.68,0.42*worst+0.14))).normalized()
+        // Keep tip above floor while steering away from the partner.
+        if wanted.y< -0.48 { wanted.y = -0.48; wanted = wanted.normalized() }
+        let lx = wanted.dot(body.hips.x)
+        let ly = std.f64.clamp(wanted.dot(body.hips.y),-0.98,0.98)
+        let lz = wanted.dot(body.hips.z)
+        let az = std.f64.atan2(lx,-lz)
+        let el = std.f64.atan2(ly,std.f64.sqrt(lx*lx+lz*lz))
+        b.motion.key.steel.x = b.motion.key.steel.x+wrap_angle(az-b.motion.key.steel.x)*0.75
+        b.motion.key.steel.y = b.motion.key.steel.y+(el-b.motion.key.steel.y)*0.75
+    }
+}
+
 // In a crowded guard the point has to travel around the other fighter
 // while changing sides. Roll it over the helmet on the return stroke.
 // Leave the committed edge and a measured parry entirely to lead_cut.
 fn Blade.clear_guard(mut b: Blade, other: Blade, tick: u64) {
-    if other.health==0 || b.motion.range>2.91 || b.motion.wheel>0 { return }
+    if other.health==0 { return }
+    if b.motion.wheel>0 {
+        if !b.motion.legacy { b.clear_throw_partner(other,tick) }
+        return
+    }
+    if b.motion.range>2.91 { return }
     if b.down>12 && b.down<DOWN_TIME-9 { return }
     let retract = (b.motion.passed && b.swing<9) || (b.art==.Slash && b.swing<=5)
     if b.guard+b.deflect>0 || (b.swing>0 && !retract) || (b.motion.reaction==1 && b.motion.deflected) { return }

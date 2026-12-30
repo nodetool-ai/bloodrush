@@ -57,7 +57,17 @@ fn Balance.transfer(mut gait: Balance, left: Sole, right: Sole, back: game2d.mat
 }
 
 fn Blade.facing(b: Blade) -> game2d.render3d.Pose {
-    game2d.render3d.Pose.at(b.pos.add(b.motion.drag).add(v(0.0,b.height(),0.0)),if b.motion.active { b.motion.heading } else { b.yaw },0.0,0.0)
+    let extra = if !b.motion.legacy && b.motion.wheel>0 { b.motion.wheel_shift } else { uniform(0.0) }
+    game2d.render3d.Pose.at(b.pos.add(b.motion.drag).add(extra).add(v(0.0,b.height(),0.0)),if b.motion.active { b.motion.heading } else { b.yaw },0.0,0.0)
+}
+
+// Per-attack stance geometry for the four sword techniques: (lateral, lead, rear).
+priv fn Blade.stance_shape(b: Blade) -> game2d.math3d.Vec3 {
+    if b.art==.Thrust { return v(0.118,0.37,-0.66) }
+    if b.art==.Cross { return v(0.212,0.34,-0.32) }
+    if b.art==.Draw { return v(0.232,0.55,-0.22) }
+    if b.art==.Moon { return v(0.184,0.31,-0.32) }
+    v(0.19,if b.heavy { 0.64 } else { 0.51 },-0.52)
 }
 
 fn Blade.home(b: Blade, side: f64) -> Sole {
@@ -167,8 +177,27 @@ fn Blade.footwork(mut b: Blade, tick: u64, end: u64) {
         b.feet.push(right)
     }
     if b.motion.wheel>0 {
+        b.motion.air_ticks = 0
         b.wheel_feet(tick)
         return
+    }
+    if b.hop>0 && air>0.0 {
+        if !b.motion.legacy {
+            if b.motion.air_ticks==0 {
+                b.motion.takeoff_l = b.feet[0].ankle
+                b.motion.takeoff_r = b.feet[1].ankle
+                b.motion.takeoff_vl = b.feet[0].velocity
+                b.motion.takeoff_vr = b.feet[1].velocity
+                b.motion.takeoff_yaw_l = b.feet[0].yaw
+                b.motion.takeoff_yaw_r = b.feet[1].yaw
+                let fwd = if b.drift_step.len_sq()>0.0001 { b.drift_step.normalized() } else { frame.z.scale(-1.0) }
+                let diff = b.feet[0].ankle.sub(b.feet[1].ankle).dot(fwd)
+                b.motion.push_foot = if diff<=0.0 { 0u64 } else { 1u64 }
+            }
+            b.motion.air_ticks = b.motion.air_ticks+1
+        }
+    } else {
+        b.motion.air_ticks = 0
     }
     // Start the step with the trailing leg. Running can briefly have both
     // feet off the ground. A walk keeps the support leg locked until landing.
@@ -293,23 +322,28 @@ fn Blade.footwork(mut b: Blade, tick: u64, end: u64) {
                 let leading = if forward.dot(frame.z)>0.0 { i==0 } else { i==1 }
                 let load = if b.dash>0 { 0.68+0.32*dash } else { 1.0 }
                 let lunge = !b.motion.legacy && b.dash==0 && !b.art.blunt()
+                let custom = lunge && (b.art==.Thrust || b.art==.Cross || b.art==.Draw || b.art==.Moon)
+                let shape = b.stance_shape()
                 let ahead = if lunge && leading && b.windup>0 {
                     let frac = std.f64.min(1.0,b.windup.to_f64()/5.0)
-                    (if b.heavy { 0.44 } else { 0.24 })*frac
+                    let ext = if b.art==.Thrust { 0.14 } else if b.art==.Cross || b.art==.Moon { 0.12 }
+                        else if b.art==.Draw { 0.16 } else if b.heavy { 0.44 } else { 0.24 }
+                    ext*frac
                 } else { 0.0 }
                 let width = if leading {
-                    if lunge { (if b.heavy { 0.64 } else { 0.51 })+ahead } else { 0.424 }
+                    if lunge { shape.y+ahead } else { 0.424 }
                 } else {
-                    if lunge { -0.52 } else { -0.427 }
+                    if lunge { shape.z } else { -0.427 }
                 }
-                target = frame.point(v(side*0.19,0.092,0.0)).add(forward.scale(width*load))
+                let lat = if lunge { shape.x } else { 0.19 }
+                target = frame.point(v(side*lat,0.092,0.0)).add(forward.scale(width*load))
                 if leading {
-                    let duration = if b.dash>0 { 8u64 } else if b.windup>0 { b.windup+(if lunge { 4u64 } else { 3u64 }) } else { 4u64 }
+                    let duration = if b.dash>0 { 8u64 } else if b.windup>0 { b.windup+(if custom { 3u64 } else if lunge { 4u64 } else { 3u64 }) } else { 4u64 }
                     if s.planted && (b.windup>0 || b.dash>8) && target.sub(ankle).len_sq()>0.009 {
                         s.swing(duration)
                     }
-                } else if s.planted && target.sub(ankle).len_sq()>(if lunge { 0.42 } else { 0.178 }) {
-                    s.swing(7)
+                } else if s.planted && target.sub(ankle).len_sq()>(if custom { 0.12 } else if lunge { 0.42 } else { 0.178 }) {
+                    s.swing(if custom { 6u64 } else { 7u64 })
                 }
                 clearance = if leading { 0.117 } else { 0.179 }
             } else {
@@ -325,8 +359,9 @@ fn Blade.footwork(mut b: Blade, tick: u64, end: u64) {
                 let safe = other.planted
                 let hold = b.motion.following && b.recovery>0 && b.cut_age()<=b.cut_hold()
                 if hold && !b.motion.legacy && !b.art.blunt() {
-                    let base_z = if side>0.0 { if b.heavy { -0.64 } else { -0.51 } } else { 0.48 }
-                    target = frame.point(v(side*0.19,0.092,base_z))
+                    let shape = b.stance_shape()
+                    let base_z = if side>0.0 { -shape.y } else { -shape.z }
+                    target = frame.point(v(side*shape.x,0.092,base_z))
                 }
                 let locked = hold || (side>0.0 && b.swing>5 && b.motion.reaction==0) ||
                     (deflect_catch && side>0.0 && b.motion.reaction<14)
@@ -337,7 +372,8 @@ fn Blade.footwork(mut b: Blade, tick: u64, end: u64) {
                 if b.motion.reaction>0 { target = target.add(b.velocity.scale(1.83)) }
                 if b.swing>5 && side>0.0 && !(hold && !b.motion.legacy && !b.art.blunt()) {
                     let reach_z = if !b.motion.legacy && !b.art.blunt() {
-                        if b.heavy { 0.28 } else { 0.21 }
+                        if b.art==.Cross || b.art==.Moon { 0.11 } else if b.art==.Thrust { 0.14 }
+                        else if b.heavy { 0.28 } else { 0.21 }
                     } else { 0.16 }
                     target = target.sub(frame.z.scale(reach_z))
                 }
@@ -357,6 +393,7 @@ fn Blade.footwork(mut b: Blade, tick: u64, end: u64) {
             else if b.motion.slammed { 0.952 }
             else if b.health==0 { 0.711+0.241*ease((end.to_f64()-6.0)/13.0) }
             else if b.down>0 { 0.952 }
+            else if !b.motion.legacy && b.art==.Thrust && (approach || (b.motion.following && b.recovery>0)) { 0.89 }
             else if !b.motion.legacy && !b.art.blunt() && (approach || (b.motion.following && b.recovery>0)) { 0.79 }
             else if !b.motion.legacy && b.motion.deflected && b.motion.reaction>0 && side<0.0 { 0.78 }
             else { 0.711 }
