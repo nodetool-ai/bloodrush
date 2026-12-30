@@ -1,8 +1,15 @@
 # Bloodfall · The Hollow Shrine
 
-An eight-fighter, single-player 3D sword game written in Blood for macOS and
-Metal. Each fighter has a distinct stance, speed, signature and finisher.
-Blood from cuts collects on the paving throughout a run.
+An eight-fighter, single-player 3D sword game written in Blood, rendered with
+WebGPU (`wgpu-native`, backed by Metal on macOS) and SDL3. Each fighter has a
+distinct stance, speed, signature and finisher. Blood from cuts collects on
+the rain-slicked paving and ages to oxblood throughout a run.
+
+| Deflection Spark | Nine Tails Finisher |
+| :---: | :---: |
+| [![The Ronin deflecting the Ash Guard in the courtyard](../../docs/images/bloodfall-clash.webp)](../../docs/images/bloodfall-clash.webp) | [![Shrine Fox cutting through the Lord of Cinders with Nine Tails](../../docs/images/bloodfall-fox.webp)](../../docs/images/bloodfall-fox.webp) |
+| **Eight-Fighter Roster** | **Replay Editor** |
+| [![Fighter select screen showing Frost Wolf and Gauntlet mode](../../docs/images/bloodfall-roster.webp)](../../docs/images/bloodfall-roster.webp) | [![Verified 60 Hz Replay Editor framing Jade Viper's Wheel Throw](../../docs/images/bloodfall-editor.webp)](../../docs/images/bloodfall-editor.webp) |
 
 ```sh
 scripts/build-bloodfall.sh
@@ -99,6 +106,7 @@ when the previous action connects or the prompt appears.
 | B | Browse fighters or cancel a change |
 | Y, N | Review the duel or start a frame comment |
 | P, M, F | Pause, mute, fullscreen |
+| F3 | Toggle live CPU/GPU profiler HUD overlay |
 | R, Esc | Restart the chosen match or current drill, quit |
 
 | Sequence | Timing |
@@ -244,26 +252,49 @@ lets the sword tumble independently when a fighter falls. On defeat, the
 ronin's [straw hat](hat.blood) spins free and settles on the paving.
 
 The simulation clock pauses briefly on impact. The [sword trails](wake.blood)
-hold their shapes during that pause while the [spray](spatter.blood)
-advances more slowly. The spray samples the wound on the torso or shin
-and records successive blade positions for droplets leaving the steel.
+hold their shapes during that pause with face-aware ribbon attenuation while
+the [spray](spatter.blood) advances more slowly. The spray samples the wound
+on the torso or shin, records successive blade positions for sleek droplets
+leaving the steel, and ages pooled blood on the stone to oxblood over time.
 [Footprints and secondary splashes](traces.blood) use landing and recovery
 events. [Sound](sound.blood) uses the same events to place footsteps,
 armor impacts and the blade flick in the [3D mix](../../src/audio3d/README.md).
 
-## Characters and rendering
+## Characters, rendering and profiling
 
+- [GPU-skinned garments](skin.blood) use WebGPU compute skinning
+  (`Metal.skin3d` / `g2_skin3d`) to weld the torso/haori, trapezius/neck
+  bridge, shoulders/clavicles and sleeves into one watertight upper mesh, and
+  the pleated hakama waist/apron and divided thighs into a continuous lower
+  mesh with joint-driven fold compression and diagonal sleeve gathers.
 - [Fighters](actors.blood), [limbs](limbs.blood) and [tailoring](tailoring.blood)
-  build the body, gloves, boots and pleated clothing. The Metal ink pass
-  compresses the inner folds with the joint angle in both color and shadow passes.
+  assemble the body, gloves, boots and armor layers. The WGSL 3D shaders
+  (`src/metal/shaders3d.wgsl.inc`, `src/metal/post3d.wgsl.inc`) add fabric
+  sheen, fold crease contrast, skin subsurface scattering (SSS), cool shadow
+  rim lighting and post-tonemap lantern hierarchy.
 - [Faces](faces.blood) builds seven jaw positions per fighter. [Expressions](expression.blood)
   control the eyes, brow, mouth and flinch. [Hair](hair.blood) follows head turns.
-- [Cloth](cloth.blood) simulates the scarf and coat tails. [Fittings](fittings.blood)
-  handles suspended armor and scabbards. [Armory](armory.blood) builds the
-  helmets, shoulder plates and curved katana. [Regalia](regalia.blood) adds
-  the wolf's fur, prayer beads, scaled armor and masks.
-- [Courtyard](shrine.blood) builds the shrine, maples, lanterns and grass.
-  Nearby props fade as the camera circles the fighters.
+- [Cloth](cloth.blood) runs a 16-link, 3-column Verlet simulation for the
+  coat skirts and scarf tails with billowing, body/leg/scabbard/tasset
+  capsule collision, smooth-normal strip rendering and a post-collision bend
+  guard.
+- [Tassets](tassets.blood) articulate eight overlapping *kusazuri* lamellar
+  hip-armor panels around the pelvis belt with damped hinge inertia, flaring
+  over raised thighs and high knees and settling across four armor lame rows.
+- [Fittings](fittings.blood) handles suspended shoulder armor and scabbards.
+  [Armory](armory.blood) builds the helmets, shoulder plates and curved katana.
+  [Regalia](regalia.blood) adds the wolf's fur mantle, prayer beads, scaled
+  armor and masks.
+- [Courtyard](shrine.blood) builds the shrine, maples, lanterns, rain and
+  grass. Nearby props fade as the camera circles the fighters.
+- **CPU/GPU profiler:** Press **F3** in-game (or set `G2_PROF_HUD=1`) to
+  display live frame timing, per-stage Bloodfall CPU scopes (`sim`, `audio`,
+  `form`, `skin_lower`, `skin_upper`, `cloth`, `arms_weapon`), GPU render
+  passes and draw/skinning counters. Run
+  `python3 scripts/profile.py run bloodfall --html` to capture JSON
+  benchmarks, Perfetto traces (`G2_PROFILE_TRACE`) and standalone HTML
+  reports, or `python3 scripts/profile.py compare before.json after.json` to
+  diff performance changes.
 
 The [motion tests](motion_tests.blood) cover contact, planted feet, sole
 clearance, bone lengths, clothing, airborne recovery, camera bounds and

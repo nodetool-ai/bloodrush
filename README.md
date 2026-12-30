@@ -2,7 +2,33 @@
 
 **Bloodrush** is a 2D and 3D game engine written in Blood. Open the project in your AI coding agent, describe a game, play the result and ask for changes. You can record a fight and shoot it again from another angle with synchronized audio.
 
-[Try a prompt](#try-a-prompt) · [Play Sunder](#play-sunder-on-macos) · [Replay a samurai duel](examples/bloodfall/REPLAY.md) · [Engine overview](#engine-overview)
+[Bloodfall](#bloodfall--the-hollow-shrine) · [Try a prompt](#try-a-prompt) · [Play Sunder](#play-sunder-on-macos) · [Replay a samurai duel](examples/bloodfall/REPLAY.md) · [Engine overview](#engine-overview)
+
+## [Bloodfall · The Hollow Shrine](examples/bloodfall/README.md)
+
+| Deflection Spark | Nine Tails Finisher |
+| :---: | :---: |
+| [![The Ronin deflecting the Ash Guard in the rain-slicked courtyard](docs/images/bloodfall-clash.webp)](docs/images/bloodfall-clash.webp) | [![Shrine Fox cutting through the Lord of Cinders with Nine Tails](docs/images/bloodfall-fox.webp)](docs/images/bloodfall-fox.webp) |
+| **Eight-Fighter Roster** | **Replay Editor** |
+| [![Fighter select screen showing Frost Wolf and Gauntlet mode](docs/images/bloodfall-roster.webp)](docs/images/bloodfall-roster.webp) | [![Verified 60 Hz Replay Editor framing Jade Viper's Wheel Throw](docs/images/bloodfall-editor.webp)](docs/images/bloodfall-editor.webp) |
+
+Pick one of eight samurai (The Ronin, Ash Guard, Night Heron, Lord of Cinders, Frost Wolf, Thunder Monk, Jade Viper, Shrine Fox) and fight through the seven-rival Gauntlet, challenge a single CPU fighter or revisit the original three-duel Hollow Shrine.
+
+```sh
+git clone https://github.com/nodetool-ai/bloodrush.git
+cd bloodrush
+./scripts/build-bloodfall.sh
+open build/Bloodfall.app
+```
+
+**W/S** chooses a fighter, **A/D** chooses the match and **Return** starts it. Press **B** during a fight to reopen the roster.
+
+- **Combat & Sword Arts:** Press **V** for your fighter's signature or **L** at full focus for their finisher (both can be previewed on the roster). **Tab** opens 28 playable Sword Arts drills with half-speed demonstrations and frame stepping. Move with WASD, cut with **J**, deflect with **K**, dash with **Space**, or try **V → G → L** with Jade Viper to pull an opponent into a Wheel Throw. Run `build/bloodfall --fighter fox --gauntlet --showcase` for a seven-duel replay.
+- **Procedural 3D characters, cloth & shaders:** Fighters use continuous WebGPU compute-skinned garments (`skin.blood`) with joint-driven fold creases and diagonal sleeve gathers, 16-link 3-column Verlet cloth simulation (`cloth.blood`) with body/leg/scabbard collision and smooth normals, and eight articulated *kusazuri* hip-armor panels (`tassets.blood`) with damped hinge inertia. WGSL shaders add fabric sheen, skin subsurface scattering, rain-slicked reflections, face-aware sword wake ribbons, and blood jets and pools that age to oxblood across a run.
+- **Replay editor, portable kit & agent review:** Press **Y** to open the [replay editor](examples/bloodfall/REPLAY.md) or run `build/bloodfall --editor` for a sample (`wheel`, `steel`, `vault`, `frost`, `fox`). **A** creates a camera track, **R** switches between 16:9 and 1:1 square, and **⌘E** exports H.264/AAC video. Press **N** to pin a comment on any frame and **Copy for agent** to review and render shots via `scripts/bloodfall-review.py`, or package a standalone macOS kit with `scripts/bloodfall-kit/build.zsh`.
+- **Profiling & video capture:** Press **F3** (or launch with `G2_PROF_HUD=1`) for the live CPU/GPU profiler overlay, or run `python3 scripts/profile.py run bloodfall --html` for Perfetto traces, JSON diffs, and HTML reports. Export full campaign or Sword Arts chapter videos with `scripts/capture-bloodfall.sh` and `scripts/capture-bloodfall-arts.sh`.
+
+See the [Bloodfall guide](examples/bloodfall/README.md) for all eight fighters, move sequences, headless tests and video export.
 
 ## Try a prompt
 
@@ -41,7 +67,7 @@ See the [Sunder guide](examples/sunder/README.md) for controls, headless tests a
 
 ## Engine overview
 
-The [2D and 3D simulations](#architecture) run in pure Blood (`v0.0.25`) at 60 Hz. The 3D renderer uses Metal on macOS.
+The [2D and 3D simulations](#architecture) run in pure Blood (`v0.0.25`) at 60 Hz. The 3D renderer uses WebGPU (`wgpu-native`, backed by Metal on macOS) and SDL3 with WGSL shaders, GPU compute skinning, and a unified CPU/GPU profiler (`F3` HUD and `scripts/profile.py`).
 
 Zero NodeTool, Qt, Jolt, EnTT, or Luau dependencies. Core simulation, generational ECS, swept-AABB 2D physics, typed documents/prefabs/transactions, and 48 kHz fixed-step stereo PCM audio mixing are pure Blood packages with explicit effect boundaries (`needs` / `provide`) and zero FFI.
 
@@ -64,9 +90,9 @@ Dependencies flow strictly downward across workspace packages (`workspace.blood`
 | `game2d.physics3d` | `src/physics3d/` | Continuous box sweeps and sliding against static boxes |
 | `game2d.sim3d` | `src/sim3d/` | Configurable 60 Hz character controller with serializable state |
 | `game2d.render3d` | `src/render3d/` | Procedural, OBJ and glTF meshes, animation, skinning, cameras, lights and instancing |
-| `game2d.metal` | `src/metal/` | macOS window, 2D effects, HDR 3D rendering, cascaded shadows, temporal filtering and capture |
+| `game2d.metal` | `src/metal/` | WebGPU (`wgpu-native`) + SDL3 windowing, 2D effects, HDR 3D rendering, WGSL fabric/SSS shaders, GPU compute skinning, cascaded shadows, temporal filtering, capture, and CPU/GPU profiler HUD |
 | `game2d.skyward` | `examples/skyward/` | A seven-island 3D platformer with checkpoints and a scripted playthrough |
-| `game2d.bloodfall` | [examples/bloodfall](examples/bloodfall/README.md) | Samurai duels, eight fighters, replay editing, camera tracks and pinned feedback |
+| `game2d.bloodfall` | [examples/bloodfall](examples/bloodfall/README.md) | 3D samurai duels, eight fighters, GPU-skinned garments, 3-column cloth & *kusazuri* physics, 28 Sword Arts drills, replay editor, camera tracks and pinned agent feedback |
 | `game2d.chrono` | `examples/chrono_dash/core/` | Chrono Dash gameplay, rewind, sprites and audio shared by the Blood host and Apple FFI |
 | `game2d.cli` | `src/cli/` | Standalone CLI (`check`, `replay`, `run`) |
 | `game2d.demo` | `examples/demo/` | Standalone playable 2D platformer demo (**Ember Leap**) authored with typed Blood behaviors and zero external assets |
@@ -94,14 +120,6 @@ blood build game2d.ants.main -o build/ants
 blood build game2d.chrono_dash.main -o build/chrono_dash
 blood build game2d.skyward.main -o build/skyward
 ```
-
-## [Bloodfall · The Hollow Shrine](examples/bloodfall/README.md)
-
-Pick one of eight samurai and fight through the seven-rival Gauntlet, challenge a single CPU fighter or revisit the original three-duel Shrine. Build with `scripts/build-bloodfall.sh` and launch `open build/Bloodfall.app` on macOS. **W/S** chooses a fighter, **A/D** chooses the match and **Return** starts it. Press **B** during a fight to reopen the roster.
-
-Press **V** for your fighter’s signature or **L** at full focus for their finisher. On the roster those keys preview the moves. **Tab** opens 28 playable drills. Press Return to watch one at half speed and again to try it. Move with WASD, cut with J, deflect with K and dash with Space. Try **V → G → L** with Jade Viper to pull someone into a throw. Run `build/bloodfall --fighter fox --gauntlet --showcase` for a seven-duel replay.
-
-Press **Y** to open the [replay editor](examples/bloodfall/REPLAY.md) or run `build/bloodfall --editor` for a sample. **A** creates a camera track, **R** switches to square and **⌘E** exports the selected clip. The editor checks the recorded 60 Hz inputs against the simulation before playback.
 
 ## [Skyward](examples/skyward/README.md)
 
