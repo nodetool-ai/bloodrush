@@ -14,6 +14,22 @@ struct Strip {
     knots: Vec<Knot> = []
 }
 
+priv struct ClothBody {
+    pelvis: game2d.math3d.Vec3
+    chest: game2d.math3d.Vec3
+    collar: game2d.math3d.Vec3
+    shoulder_l: game2d.math3d.Vec3
+    shoulder_r: game2d.math3d.Vec3
+    hip_l: game2d.math3d.Vec3
+    hip_r: game2d.math3d.Vec3
+    knee_l: game2d.math3d.Vec3
+    knee_r: game2d.math3d.Vec3
+    ankle_l: game2d.math3d.Vec3
+    ankle_r: game2d.math3d.Vec3
+    vel: game2d.math3d.Vec3
+    build: f64
+}
+
 fn Strip.length(index: u64) -> f64 {
     if index<2 { 0.969 } else if index==2 { 1.493 } else { 1.154 }
 }
@@ -24,32 +40,107 @@ fn Form.pin(f: Form, index: u64) -> game2d.math3d.Vec3 {
     f.chest.point(v(side*0.051,0.696,0.172))
 }
 
-// A weak rest direction stands in for fabric stiffness. Use the pelvis
-// and shoulders near the seam. The trailing edge is free to lag and curl.
+// A soft rest curve guides initialization and root exit near the seam.
+// The trailing 75% is freed from rest pull so cuts, dashes and jumps whip it.
 fn Form.rest(f: Form, index: u64, u: f64, time: f64) -> game2d.math3d.Vec3 {
     let side = if index%2==0 { -1.0 } else { 1.0 }
     let a = 1.31*index.to_f64()+time*4.7
     let arch = sin(u*3.14159)
     if index<2 {
-        let q = v(side*(0.176*u+0.063*arch),-0.808*u+0.052*u*sin(a-6.1*u),0.597*u-0.043*arch)
+        let q = v(side*(0.178*u+0.072*arch),-0.835*u+0.044*u*sin(a-5.8*u),0.545*u+0.052*arch)
         return f.pin(index).add(f.pelvis.direction(q))
     }
-    let q = v(0.1*sin(a-5.0*u)+side*0.098,0.137*sin(a-7.5*u)-0.136+0.12*side,0.995)
-    f.pin(index).add(f.hips.direction(q).scale(u*Strip.length(index)))
+    let q = v(0.115*sin(a-4.6*u)+side*(0.105*u+0.055*arch),
+        0.132*sin(a-6.4*u)-0.235-0.135*u+0.085*side,0.945-0.11*u)
+    f.pin(index).add(f.hips.direction(q.normalized()).scale(u*Strip.length(index)))
 }
 
 priv fn outside(point: game2d.math3d.Vec3, center: game2d.math3d.Vec3, radius: f64) -> game2d.math3d.Vec3 {
     let d = point.sub(center)
-    if d.len_sq()>=radius*radius { return point }
+    let len2 = d.len_sq()
+    if len2>=radius*radius { return point }
+    if len2<1e-12 { return center.add(v(0.0,radius,0.0)) }
     center.add(d.normalized().scale(radius))
 }
 
-fn Strip.relax(mut strip: Strip, index: u64, f: Form, time: f64) {
+priv fn outside_capsule(point: game2d.math3d.Vec3, a: game2d.math3d.Vec3, b: game2d.math3d.Vec3,
+    ra: f64, rb: f64) -> game2d.math3d.Vec3 {
+    let ab = b.sub(a)
+    let len2 = ab.len_sq()
+    let t = if len2>1e-9 { std.f64.clamp(point.sub(a).dot(ab)/len2,0.0,1.0) } else { 0.0 }
+    let closest = a.add(ab.scale(t))
+    let radius = ra+(rb-ra)*t
+    outside(point,closest,radius)
+}
+
+priv fn default_body(f: Form) -> ClothBody {
+    let build = f.build
+    let hip_l = f.hip(-1.0)
+    let hip_r = f.hip(1.0)
+    let down = f.pelvis.y.scale(-THIGH)
+    let shin = f.pelvis.y.scale(-SHIN)
+    let knee_l = hip_l.add(down)
+    let knee_r = hip_r.add(down)
+    ClothBody {
+        pelvis: f.pelvis.point(v(0.0,0.02,0.0))
+        chest: f.chest.point(v(0.0,0.48,0.0))
+        collar: f.chest.point(v(0.0,0.726,-0.072))
+        shoulder_l: f.shoulder(-1.0)
+        shoulder_r: f.shoulder(1.0)
+        hip_l, hip_r, knee_l, knee_r
+        ankle_l: knee_l.add(shin)
+        ankle_r: knee_r.add(shin)
+        vel: uniform(0.0)
+        build
+    }
+}
+
+priv fn fighter_body(b: Blade, f: Form) -> ClothBody {
+    let sole_l = if b.feet.len()>=2 { b.feet[0].clone() } else { b.home(-1.0) }
+    let sole_r = if b.feet.len()>=2 { b.feet[1].clone() } else { b.home(1.0) }
+    let dash_vel = if b.dash>0 { b.dodge.scale(0.055+0.235*sin(0.2244*b.dash.to_f64())) } else { uniform(0.0) }
+    ClothBody {
+        pelvis: f.pelvis.point(v(0.0,0.02,0.0))
+        chest: f.chest.point(v(0.0,0.48,0.0))
+        collar: f.chest.point(v(0.0,0.726,-0.072))
+        shoulder_l: f.shoulder(-1.0)
+        shoulder_r: f.shoulder(1.0)
+        hip_l: f.hip(-1.0)
+        hip_r: f.hip(1.0)
+        knee_l: f.knee(-1.0,sole_l)
+        knee_r: f.knee(1.0,sole_r)
+        ankle_l: sole_l.ankle
+        ankle_r: sole_r.ankle
+        vel: b.velocity.add(b.recoil).add(dash_vel)
+        build: f.build
+    }
+}
+
+priv fn collide_body(point: game2d.math3d.Vec3, body: ClothBody, scarf: bool,
+    anchor: game2d.math3d.Vec3, back: game2d.math3d.Vec3, j: u64) -> game2d.math3d.Vec3 {
+    let build = body.build
+    let p = outside_capsule(point,body.pelvis,body.chest,0.268*build,0.296*build)
+    if scarf {
+        p = outside(p,body.collar,0.228*build)
+        p = outside(p,body.shoulder_l,0.168*build)
+        p = outside(p,body.shoulder_r,0.168*build)
+    } else {
+        p = outside(p,body.pelvis,0.285*build)
+    }
+    p = outside_capsule(p,body.hip_l,body.knee_l,0.198*build,0.158*build)
+    p = outside_capsule(p,body.hip_r,body.knee_r,0.198*build,0.158*build)
+    p = outside_capsule(p,body.knee_l,body.ankle_l,0.136*build,0.106)
+    p = outside_capsule(p,body.knee_r,body.ankle_r,0.136*build,0.106)
+    // Keep only the root exit behind the seam so the trailing 75% can wrap and whip freely.
+    let boundary = p.sub(anchor).dot(back)
+    if boundary<0.018 && j<4 { p = p.add(back.scale(0.018-boundary)) }
+    p
+}
+
+priv fn Strip.relax_body(mut strip: Strip, index: u64, f: Form, body: ClothBody, time: f64) {
     let scarf = index>=2
     let length = Strip.length(index)/LINKS.to_f64()
     let anchor = f.pin(index)
-    let chest = f.chest.point(v(0.0,0.424,0.0))
-    let collar = f.chest.point(v(0.0,0.726,-0.076))
     let back = if scarf { f.chest.z } else { f.pelvis.z }
     let awake = strip.knots.len()>0
     if !awake {
@@ -60,71 +151,126 @@ fn Strip.relax(mut strip: Strip, index: u64, f: Form, time: f64) {
     }
     let transport = anchor.sub(strip.knots[0].point)
     strip.knots[0] = Knot { point: anchor, previous: anchor }
+    let gust = 0.74+0.26*sin(time*1.92+index.to_f64()*0.91)
     for j in 1u64..(LINKS+1) {
         let u = j.to_f64()/LINKS.to_f64()
+        let root_hold = 1.0-ease(u/0.25)
+        let tail = ease((u-0.14)/0.56)
         let node = strip.knots[j]
         let rest = f.rest(index,u,time)
-        let gravity = if scarf { 0.00176 } else { 0.00317 }
-        let wind = v(0.0026*sin(time*6.37-u*7.0),0.0034*sin(time*4.41-u*6.2)-gravity,0.0013)
-        let stiffness = (if scarf { 0.071 } else { 0.107 })+0.18*(1.0-u)*(1.0-u)
-        let velocity = node.point.sub(node.previous).scale(if scarf { 0.835 } else { 0.78 })
-        let dragged = transport.scale((1.0-u)*(1.0-u)*0.46)
-        let pos = mix3(node.point.add(velocity),rest,stiffness).add(wind).add(dragged)
+        let raw_vel = node.point.sub(node.previous)
+        let speed2 = raw_vel.len_sq()
+        if speed2>0.25 { raw_vel = raw_vel.scale(0.5/std.f64.sqrt(speed2)) }
+        let damp = (if scarf { 0.948 } else { 0.918 })-0.065*root_hold
+        let velocity = raw_vel.scale(damp)
+        // Compute local strip tangent for anisotropic aerodynamic drag and flutter.
+        let prev_pt = strip.knots[j-1].point
+        let next_pt = strip.knots[std.num.min(j+1,LINKS)].point
+        let seg = next_pt.sub(prev_pt)
+        let tang = if seg.len_sq()>1e-10 { seg.normalized() } else { back }
+        let phase = time*(if scarf { 5.45 } else { 4.15 })-u*6.9+index.to_f64()*1.47
+        let air_world = v(
+            (0.022*sin(phase)+0.012*cos(time*2.35+u*3.1))*gust,
+            if scarf { 0.0065*sin(phase*0.79) } else { 0.0022*sin(phase*0.72) },
+            (0.017+0.012*cos(phase*0.84))*gust
+        )
+        let side = if index%2==0 { -1.0 } else { 1.0 }
+        let breeze = air_world.add(back.scale(if scarf { 0.015*gust } else { 0.0045*gust }))
+            .add(if scarf { uniform(0.0) } else { f.pelvis.x.scale(side*0.0065*(0.35+0.65*tail)) })
+        let rel_air = breeze.sub(raw_vel).sub(body.vel.scale(0.32*tail))
+        let rel_speed = std.f64.sqrt(rel_air.len_sq())
+        let rel_t = tang.scale(rel_air.dot(tang))
+        let rel_n = rel_air.sub(rel_t)
+        let cd_n = std.f64.min(0.42,(if scarf { 0.148 } else { 0.108 })*(0.24+0.76*tail)*(1.0+3.2*rel_speed))
+        let cd_t = std.f64.min(0.18,(if scarf { 0.032 } else { 0.024 })*(0.30+0.70*tail))
+        let aero = rel_n.scale(cd_n).add(rel_t.scale(cd_t))
+        let cross = tang.cross(v(0.0,1.0,0.0))
+        let cross_dir = if cross.len_sq()>1e-6 { cross.normalized() } else { f.pelvis.x }
+        let flutter_amp = (if scarf { 0.0024 } else { 0.0013 })*tail*(0.45+6.0*std.f64.min(0.25,rel_speed))
+        let flutter = cross_dir.scale(flutter_amp*sin(time*9.3-u*10.6+index.to_f64()*1.93))
+        let gravity = v(0.0,if scarf { -0.00235 } else { -0.00465 },0.0)
+        // Firm rest stiffness near the pin (u < 0.25), almost free on the trailing 75%.
+        let stiffness = (if scarf { 0.005 } else { 0.011 })+(if scarf { 0.20 } else { 0.24 })*root_hold*root_hold
+        let dragged = transport.scale(root_hold*root_hold*0.34)
+        let pos = mix3(node.point.add(velocity),rest,stiffness).add(gravity).add(aero).add(flutter).add(dragged)
         strip.knots[j] = Knot { point: pos, previous: node.point }
     }
-    // Project disjoint constraints back toward the pin, then enforce exact
-    // segment lengths outward so the cloth can't stretch during a dash.
-    for pass in 0..3 {
+    // Relax bend and distance constraints with leg/torso collision, then enforce
+    // exact segment lengths outward so cloth whips without stretching on dashes.
+    for pass in 0..4 {
+        let base_bend = if scarf { 0.055 } else { 0.095 }
         for k in 0u64..(LINKS-1) {
             let j = LINKS-k
             let end = strip.knots[j].point
             let mid = mix3(strip.knots[j-2].point,end,0.5)
-            strip.knots[j-1].point = mix3(strip.knots[j-1].point,mid,0.347)
+            let w_bend = base_bend+0.14*(1.0-ease((j-1).to_f64()/(LINKS.to_f64()*0.28)))
+            strip.knots[j-1].point = mix3(strip.knots[j-1].point,mid,w_bend)
             let d = strip.knots[j-1].point.sub(end)
-            strip.knots[j-1].point = mix3(strip.knots[j-1].point,end.add(d.normalized().scale(length)),0.52)
-        }
-        let along = if scarf { back } else { back.scale(0.54).sub(f.pelvis.y.scale(0.84)) }
-        for j in 1u64..(LINKS+1) {
-            let start = strip.knots[j-1].point
-            let point = strip.knots[j].point
-            if scarf {
-                point = outside(point,chest,0.336)
-                point = outside(point,collar,0.235)
-            } else {
-                point = outside(point,f.pelvis.pos,0.282)
+            if d.len_sq()>1e-12 {
+                strip.knots[j-1].point = mix3(strip.knots[j-1].point,end.add(d.normalized().scale(length)),0.48)
             }
-            let boundary = point.sub(anchor).dot(back)
-            if boundary<0.022 && j<8 { point = point.add(back.scale(0.022-boundary)) }
-            point.y = std.f64.max(0.071,point.y)
-            let direction = point.sub(start).normalized()
-            let preferred = f.rest(index,j.to_f64()/LINKS.to_f64(),time).sub(anchor).normalized()
-            direction = mix3(direction,preferred,if direction.dot(preferred)<0.0 { 0.68 } else { 0.116 }).normalized()
+        }
+        let along = if scarf { back.scale(0.88).sub(f.chest.y.scale(0.46)).normalized() }
+            else { back.scale(0.46).sub(f.pelvis.y.scale(0.88)).normalized() }
+        for j in 1u64..(LINKS+1) {
+            let u = j.to_f64()/LINKS.to_f64()
+            let root_hold = 1.0-ease(u/0.25)
+            let start = strip.knots[j-1].point
+            let point = collide_body(strip.knots[j].point,body,scarf,anchor,back,j)
+            point.y = std.f64.max(0.056,point.y)
+            let delta = point.sub(start)
+            let direction = if delta.len_sq()>1e-12 { delta.normalized() } else { along }
+            if root_hold>0.001 {
+                let preferred = f.rest(index,u,time).sub(anchor).normalized()
+                direction = mix3(direction,preferred,0.22*root_hold).normalized()
+            }
             let angle = direction.dot(along)
-            let weight = if angle<0.46 { 0.779 } else if j<3 { 0.433 } else { 0.29 }
-            along = mix3(direction,along,weight).normalized()
+            let bend_weight = if root_hold>0.001 { 0.16+0.26*root_hold }
+                else if angle<-0.15 { 0.34 } else if scarf { 0.04 } else { 0.075 }
+            along = mix3(direction,along,bend_weight).normalized()
             let q = start.add(along.scale(length))
+            let pushed = collide_body(q,body,scarf,anchor,back,j)
+            if pushed.sub(q).len_sq()>1e-10 {
+                let d2 = pushed.sub(start)
+                if d2.len_sq()>1e-12 {
+                    along = d2.normalized()
+                    q = start.add(along.scale(length))
+                }
+            }
             if q.y<0.052 {
-                let rise = 0.052-start.y
-                let horizontal = v(along.x,0.0,along.z).normalized()
+                let rise = std.f64.clamp(0.052-start.y,-length,length)
+                let horiz = v(along.x,0.0,along.z)
+                let horizontal = if horiz.len_sq()>1e-12 { horiz.normalized() } else {
+                    let fb = v(back.x,0.0,back.z)
+                    if fb.len_sq()>1e-12 { fb.normalized() } else { v(1.0,0.0,0.0) }
+                }
                 q = start.add(horizontal.scale(std.f64.sqrt(std.f64.max(0.0,length*length-rise*rise))))
                 q.y = 0.052
                 along = q.sub(start).normalized()
             }
             strip.knots[j].point = q
-            if pass==2 && !awake { strip.knots[j].previous = q }
+            if pass==3 && !awake { strip.knots[j].previous = q }
         }
     }
 }
 
+fn Strip.relax(mut strip: Strip, index: u64, f: Form, time: f64) {
+    strip.relax_body(index,f,default_body(f),time)
+}
+
 fn Blade.cloth(mut b: Blade, f: Form, tick: u64) {
     let count = if b.style==RONIN || b.style==CINDERS || b.style==FOX || b.style==VIPER { 4u64 } else { 2u64 }
+    let body = fighter_body(b,f)
+    let time = tick.to_f64()/60.0
     for i in 0u64..count {
         if i>=b.strips.len() { b.strips.push(Strip {}) }
-        b.strips[i].relax(i,f,tick.to_f64()/60.0)
+        b.strips[i].relax_body(i,f,body,time)
     }
 }
 
-// One UV island per whole strip. Each triangle has its own affine pose.
+// One UV island per whole strip. Keep the first `segments * 6` vertices as the
+// 2-column ribbon expected by blade strokes, and append 3-column (4 triangles
+// per segment, uv.x = 0.0 -> 0.5 -> 1.0) sub-quads for curved cloth strips.
 fn strip_mesh(mut b: game2d.render3d.MeshBank, segments: u64) -> game2d.render3d.Mesh {
     let first = b.start()
     let n = v(0.0,0.0,1.0)
@@ -138,6 +284,26 @@ fn strip_mesh(mut b: game2d.render3d.MeshBank, segments: u64) -> game2d.render3d
         seam(mut b,v(0.5,-0.5,0.0),n,1.0,z)
         seam(mut b,v(0.5,0.5,0.0),n,0.0,z)
     }
+    if segments==LINKS {
+        for i in 0u64..segments {
+            let u = i.to_f64()/segments.to_f64()
+            let z = (i+1).to_f64()/segments.to_f64()
+            // Left half-quad: uv.x in [0.0, 0.5]
+            seam(mut b,v(-0.5,-0.5,0.0),n,0.0,u)
+            seam(mut b,v(0.5,-0.5,0.0),n,0.5,u)
+            seam(mut b,v(0.5,0.5,0.0),n,0.5,z)
+            seam(mut b,v(-0.5,-0.5,0.0),n,0.0,u)
+            seam(mut b,v(0.5,-0.5,0.0),n,0.5,z)
+            seam(mut b,v(0.5,0.5,0.0),n,0.0,z)
+            // Right half-quad: uv.x in [0.5, 1.0]
+            seam(mut b,v(-0.5,-0.5,0.0),n,0.5,u)
+            seam(mut b,v(0.5,-0.5,0.0),n,1.0,u)
+            seam(mut b,v(0.5,0.5,0.0),n,1.0,z)
+            seam(mut b,v(-0.5,-0.5,0.0),n,0.5,u)
+            seam(mut b,v(0.5,-0.5,0.0),n,1.0,z)
+            seam(mut b,v(0.5,0.5,0.0),n,0.5,z)
+        }
+    }
     b.finish(first)
 }
 
@@ -145,35 +311,55 @@ fn Painter.cloth(mut p: Painter, b: Blade, f: Form, time: f64, cloth: u32, accen
     p.root = game2d.render3d.Pose {}
     p.material = 0u32
     p.layer = 5.0
+    let col3_base = p.s.strip.first+LINKS*6
     for i in 0u64..b.strips.len() {
         let scarf = i>=2
         let color = if scarf { accent } else { cloth }
         let side = if i%2==0 { -1.0 } else { 1.0 }
         let chain = b.strips[i].knots
         let axis = if scarf { f.chest.y } else { f.pelvis.direction(v(0.87,0.0,-0.48*side)) }
-        let a = chain[0].point
-        let z = a
+        let prev_l = chain[0].point
+        let prev_c = prev_l
+        let prev_r = prev_l
         for j in 0u64..(LINKS+1) {
             let u = j.to_f64()/LINKS.to_f64()
-            let at = chain[j].point
-            let tangent = chain[std.num.min(j+1,LINKS)].point.sub(chain[dec(j)].point).normalized()
-            let bias = if scarf { v(0.29*sin(9.0*u-time*4.3),1.0,0.0) } else { f.pelvis.x }
-            // Parallel transport keeps the edge from flipping as it bends.
-            axis = mix3(axis,bias,0.148)
-            axis = axis.sub(tangent.scale(axis.dot(tangent))).normalized()
-            let width = if scarf { 0.082-0.034*u-0.039*ease((u-0.75)*4.0) } else { 0.123+0.038*sin(3.14*u) }
+            let node = chain[j]
+            let at = node.point
+            let seg = chain[std.num.min(j+1,LINKS)].point.sub(chain[dec(j)].point)
+            let tangent = if seg.len_sq()>1e-12 { seg.normalized() } else { f.pelvis.z }
+            let twist = if scarf { 0.36*sin(8.2*u-time*4.6+i.to_f64()*1.3) } else { 0.14*sin(5.5*u-time*3.2+side) }
+            let bias = if scarf { v(twist,1.0,0.22*cos(6.4*u-time*3.8)) } else { f.pelvis.x.add(f.pelvis.z.scale(-0.28*side+twist)) }
+            // Parallel transport keeps the cross-width axis from flipping as it whips.
+            axis = mix3(axis,bias,if scarf { 0.135 } else { 0.16 })
+            axis = axis.sub(tangent.scale(axis.dot(tangent)))
+            if axis.len_sq()>1e-10 { axis = axis.normalized() } else { axis = f.pelvis.x }
+            let normal = axis.cross(tangent)
+            let nrm = if normal.len_sq()>1e-10 { normal.normalized() } else { f.pelvis.z }
+            let width = if scarf { 0.088-0.030*u-0.046*ease((u-0.76)*4.2) }
+                else { 0.128+0.044*sin(2.95*u) }
+            // Sculptural cross-width camber + velocity-coupled sail billow + hem flutter.
+            let vel_n = node.point.sub(node.previous).dot(nrm)
+            let arch = sin(3.14159*u)
+            let billow = std.f64.clamp(-vel_n*0.55,-0.024,0.024)*(0.35+0.65*arch)
+            let camber = (if scarf { 0.024 } else { 0.034 })*arch*(0.68+0.32*sin(time*4.2-u*7.4+i.to_f64()))+billow
+            let flutter = ease((u-0.28)/0.68)*(if scarf { 0.018 } else { 0.014 })*sin(time*9.4-u*11.2+i.to_f64()*2.1)
             let delta = axis.scale(width)
-            let left = at.add(delta)
-            let right = at.sub(delta)
-            left.y = std.f64.max(0.027,left.y)
-            right.y = std.f64.max(0.027,right.y)
+            let center = at.add(nrm.scale(camber))
+            let left = at.add(delta).add(nrm.scale(-0.35*camber+flutter))
+            let right = at.sub(delta).add(nrm.scale(-0.35*camber-flutter))
+            center.y = std.f64.max(0.026,center.y)
+            left.y = std.f64.max(0.024,left.y)
+            right.y = std.f64.max(0.024,right.y)
             if j>0 {
-                let first = p.s.strip.first+(j-1)*6
-                p.patch(first,a,z,right,color)
-                p.patch(first+3,a,right,left,color)
+                let first = col3_base+(j-1)*12
+                p.patch(first,prev_l,prev_c,center,color)
+                p.patch(first+3,prev_l,center,left,color)
+                p.patch(first+6,prev_c,prev_r,right,color)
+                p.patch(first+9,prev_c,right,center,color)
             }
-            a = left
-            z = right
+            prev_l = left
+            prev_c = center
+            prev_r = right
         }
     }
     p.layer = 1.0

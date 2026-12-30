@@ -1,0 +1,145 @@
+namespace game2d.bloodfall
+
+// Articulated hinged hip armor (kusazuri). Eight overlapping lamellar tasset
+// panels hang around the pelvis belt, flaring cleanly over raised thighs and
+// wide stances while swinging subtly under gravity and fighter inertia.
+const TASSET_PANELS: u64 = 8
+
+priv fn pelvis_local(f: Form, world: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let d = world.sub(f.pelvis.pos)
+    v(d.dot(f.pelvis.x), d.dot(f.pelvis.y), d.dot(f.pelvis.z))
+}
+
+priv fn pelvis_dir(f: Form, world: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    v(world.dot(f.pelvis.x), world.dot(f.pelvis.y), world.dot(f.pelvis.z))
+}
+
+// Required outward hinge flare (radians) for a panel at azimuth (ca, sa) to
+// clear a thigh capsule running from `hip` to `knee` in pelvis local space.
+priv fn tasset_flare(hinge: game2d.math3d.Vec3, ca: f64, sa: f64,
+    hip: game2d.math3d.Vec3, knee: game2d.math3d.Vec3, build: f64) -> f64 {
+    let best = 0.0
+    for s in 0..4 {
+        let t = 0.18 + 0.25 * s.to_f64()
+        let q = mix3(hip, knee, t)
+        let radius = (0.146 - 0.022 * t) * build
+        let rel = q.sub(hinge)
+        let tang = std.f64.abs(-rel.x * sa + rel.z * ca)
+        let sector = ease((0.255 * build - tang) / (0.155 * build))
+        let out = rel.x * ca + rel.z * sa
+        let down = -rel.y
+        if sector > 0.0 && down > -0.14 && down < 0.48 {
+            let need = out + radius + 0.024
+            if need > 0.0 {
+                let drop = std.f64.max(0.055, down)
+                best = std.f64.max(best, std.f64.atan2(need, drop) * sector)
+            }
+        }
+    }
+    let thigh = knee.sub(hip)
+    if thigh.len_sq() > 1e-9 {
+        let dir = thigh.normalized()
+        let align = std.f64.max(0.0, dir.x * ca + dir.z * sa)
+        let side_prox = ease((0.36 * build - std.f64.abs(-hip.x * sa + hip.z * ca)) / (0.20 * build))
+        let raise = ease((dir.y + 0.92) / 0.85)
+        best = std.f64.max(best, (0.18 + 0.62 * raise) * align * side_prox)
+    }
+    best
+}
+
+fn Painter.kusazuri(mut p: Painter, b: Blade, f: Form, plate: u32, trim: u32, accent: u32) {
+    let build = f.build
+    let scale_w = 0.55 + 0.45 * build
+    let rx = 0.224 * scale_w
+    let rz = 0.180 * scale_w
+    let hinge_y = 0.106
+    let sole_l = if b.feet.len() >= 2 { b.feet[0].clone() } else { b.home(-1.0) }
+    let sole_r = if b.feet.len() >= 2 { b.feet[1].clone() } else { b.home(1.0) }
+    let hip_l = pelvis_local(f, f.hip(-1.0))
+    let hip_r = pelvis_local(f, f.hip(1.0))
+    let knee_l = pelvis_local(f, f.knee(-1.0, sole_l))
+    let knee_r = pelvis_local(f, f.knee(1.0, sole_r))
+    let grav = pelvis_dir(f, v(0.0, -1.0, 0.0))
+    let dash_vel = if b.dash > 0 { b.dodge.scale(0.055 + 0.235 * sin(0.2244 * b.dash.to_f64())) } else { uniform(0.0) }
+    let vel = pelvis_dir(f, b.velocity.add(b.recoil).add(dash_vel))
+    let lag = b.gear.sheath.angle
+    for i in 0u64..TASSET_PANELS {
+        let a = TAU * (i.to_f64() + 0.5) / TASSET_PANELS.to_f64()
+        let ca = cos(a)
+        let sa = sin(a)
+        let hinge = v(rx * ca, hinge_y, rz * sa)
+        let push_l = tasset_flare(hinge, ca, sa, hip_l, knee_l, build)
+        let push_r = tasset_flare(hinge, ca, sa, hip_r, knee_r, build)
+        let thigh_push = std.f64.max(push_l, push_r)
+        let g_out = grav.x * ca + grav.z * sa
+        let g_tan = -grav.x * sa + grav.z * ca
+        let v_out = -(vel.x * ca + vel.z * sa)
+        let v_tan = -(-vel.x * sa + vel.z * ca)
+        let dyn_flare = 0.24 * g_out + 0.95 * std.f64.clamp(v_out, -0.18, 0.32) + 0.35 * (lag.y * sa - lag.x * ca)
+        let base_flare = std.f64.clamp(std.f64.max(0.155 + dyn_flare, thigh_push + 0.05), 0.06, 1.28)
+        let base_sway = std.f64.clamp(0.18 * g_tan + 0.65 * std.f64.clamp(v_tan, -0.22, 0.22) + 0.25 * (lag.x * sa + lag.y * ca), -0.22, 0.22)
+        // Step down along a gently curving 4-lame chain from the waist hinge.
+        let cur = hinge
+        for j in 0..4 {
+            let t = j.to_f64()
+            let ang = std.f64.clamp(base_flare * (0.76 + 0.105 * t) + 0.022 * t, 0.06, 1.38)
+            let sway = base_sway * (0.55 + 0.16 * t)
+            let pose = game2d.render3d.Pose.at(cur, -a, sway, ang)
+            let drop = if j == 0 { 0.042 } else { 0.063 }
+            let step = pose.direction(v(0.010, -drop, 0.0))
+            let at = cur.add(step)
+            // Keep lower lames above the shrine floor in deep crouches or falls.
+            let world_at = f.pelvis.point(at)
+            if world_at.y < 0.048 {
+                let lift = std.f64.min(0.65, (0.048 - world_at.y) * 5.2)
+                ang = std.f64.clamp(ang + lift, 0.06, 1.44)
+                pose = game2d.render3d.Pose.at(cur, -a, sway, ang)
+                at = cur.add(pose.direction(v(0.010, -drop, 0.0)))
+            }
+            let lame_pose = game2d.render3d.Pose.at(at, -a, sway, ang)
+            let size = v(0.046, 0.078, (0.108 + 0.008 * t) * scale_w)
+            p.root = f.pelvis.child(lame_pose)
+            p.material = 3u32
+            p.draw(p.s.lame, uniform(0.0), size, plate)
+            let edge_color = if j == 3 { BRASS } else if j == 0 { trim } else { accent }
+            p.draw(p.s.lame, v(0.0, -0.041, 0.0), v(size.x * 1.09, 0.014, size.z * 1.03), edge_color)
+            if j == 0 {
+                for corner in [-0.95f64, 0.95f64] {
+                    let rivet = v(size.x * 1.065 * cos(corner), 0.018 - 0.014 * cos(corner), size.z * 1.05 * sin(corner))
+                    p.draw(p.s.stud, rivet, uniform(0.018), BRASS)
+                }
+            }
+            p.material = 8u32
+            for k in [-0.46f64, 0.46f64] {
+                for pair in [-0.055f64, 0.055f64] {
+                    let la = k + pair
+                    let out = v(cos(la), 0.0, sin(la))
+                    let seat = v(size.x * 1.06 * cos(la), 0.004 - 0.018 * cos(la), size.z * 1.045 * sin(la))
+                    p.lace(seat, out, v(0.0095, 0.052, 0.0105), accent)
+                }
+            }
+            cur = at
+        }
+    }
+    p.root = f.pelvis.clone()
+    p.material = 3u32
+}
+
+test "kusazuri tassets flare cleanly over raised thighs and restore painter state" {
+    let bank = game2d.render3d.MeshBank {}
+    let s = Shapes.build(mut bank)
+    let p = Painter { s: move s }
+    let g = Duel.new()
+    g.step(Command {})
+    let f = g.hero.form(g.tick.to_f64() / 60.0, g.end)
+    let look = fighter(g.hero.style)
+    p.kusazuri(g.hero, f, look.plate, look.trim, look.sash)
+    assert p.scene.objects.len() == TASSET_PANELS * 4 * 6 + TASSET_PANELS * 2
+    assert p.material == 3u32
+    assert p.root == f.pelvis
+    // A forward-raised thigh must push the front panel outward well past rest flare.
+    let hinge_front = v(0.0, 0.106, -0.180)
+    let standing = tasset_flare(hinge_front, 0.0, -1.0, v(0.134, 0.0, 0.0), v(0.134, -0.507, -0.02), 1.0)
+    let kicked = tasset_flare(hinge_front, 0.0, -1.0, v(0.134, 0.0, 0.0), v(0.134, -0.05, -0.504), 1.0)
+    assert kicked > standing + 0.45
+}
