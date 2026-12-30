@@ -409,3 +409,7 @@ BLOOD_WASM_LD=/path/to/wasm-ld blood build game2d.cli.main --target wasm32-wasip
 6. **Bounded execution & purity:** Hard caps (`flush <= 16`, `timers <= 32`, `commands <= 4096`, `save <= 16 KiB`) and automated checks confirming zero NodeTool/Qt/Jolt/EnTT/Luau coupling.
 
 See [docs/BLOOD_NOTES.md](docs/BLOOD_NOTES.md) for Blood v0.0.25 language, effect, package, and `game2d.types` notes.
+
+## License
+
+Bloodrush is available under the [MIT License](LICENSE).
