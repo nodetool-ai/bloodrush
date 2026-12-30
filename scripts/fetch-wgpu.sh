@@ -21,7 +21,11 @@ echo "Downloading $URL..."
 curl -fL "$URL" -o "$TMP/wgpu.zip"
 rm -rf "$DEST"
 mkdir -p "$DEST"
-unzip -q "$TMP/wgpu.zip" -d "$DEST"
+if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$TMP/wgpu.zip" -d "$DEST"
+else
+    tar -xf "$TMP/wgpu.zip" -C "$DEST"
+fi
 # Remove static archive so Blood's test verdict cache stays active (shared lib is linked).
 rm -f "$DEST/lib/libwgpu_native.a" "$DEST/lib/wgpu_native.lib" 2>/dev/null || true
 if [ "$OS" = "Darwin" ] && [ -f "$DEST/lib/libwgpu_native.dylib" ]; then
