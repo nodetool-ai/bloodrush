@@ -1,0 +1,171 @@
+namespace game2d.sunbreak
+
+// Reef run uses grid-cell coordinates. One lane is 30 cells either side of centre.
+const RIDER_Z: f64 = 32.0
+const DURATION: u64 = 3600
+@derive(Copy)
+struct Ring { x: f64,z: f64,done: bool = false }
+@derive(Copy)
+struct Rock { x: f64,z: f64,r: f64 }
+@derive(Copy)
+struct Drop { x: f64,z: f64,dx: f64,dz: f64,life: u64 }
+@derive(Copy)
+struct Notice { x: f64,points: u64,life: u64 = 52 }
+struct Reef {
+    x: f64 = 72.0
+    vx: f64 = 0.0
+    speed: f64 = 0.0
+    ticks: u64 = 0
+    scroll: f64 = 0.0
+    lives: u64 = 3
+    score: u64 = 0
+    combo: u64 = 0
+    air: u64 = 0
+    cooldown: u64 = 0
+    invuln: u64 = 0
+    cleared: bool = false
+    rings: Vec<Ring> = []
+    rocks: Vec<Rock> = []
+    spray: Vec<Drop> = []
+    notices: Vec<Notice> = []
+}
+fn Reef.over(r: Reef) -> bool { r.lives==0 || r.ticks>=DURATION }
+fn Reef.row(r: Reef,mut p: Water,y: u64,z: f64) {
+    let near: Vec<Rock> = []
+    for rock in r.rocks {
+        if abs(rock.z-z)<12.0 { near.push(rock) }
+    }
+    for j in 0..WIDTH {
+        let i=(y*WIDTH+j)*9
+        let x=j.to_f64()
+        let bank=abs(x-72.0)+4.0*sin(z*0.12+x*0.02)+2.0*cos(z*0.27)
+        let bed= -1.05+0.09*sin(x*0.29+z*0.18)+max(0.0,bank-32.0)*0.11
+        for a in near {
+            let d=(sq(a.x-x)+sq(a.z-z))/sq(a.r)
+            bed=max(bed,1.35-1.42*d+0.13*cos(x*2.0+z))
+        }
+        p.a[i]=bed
+        p.a[i+1]=max(0.0,-bed)
+        p.a[i+2]=0.0
+        p.a[i+3]=0.0
+        p.a[i+4]=0.0
+    }
+}
+fn Reef.start(mut r: Reef,mut p: Water) {
+    for k in 0u64..65u64 {
+        let i=k.to_f64()
+        let z=55.0+i*29.0
+        let x=72.0+round(20.0*sin(i*1.63))
+        r.rings.push(Ring {x,z})
+        let centre=if k%4==0 {72.0} else {72.0+round(16.0*cos(i*1.3))}
+        r.rocks.push(Rock {x:centre,z:z+15.0,r:4.0+(k%3).to_f64()})
+        r.rocks.push(Rock {x:x+(if x>72.0 {-27.0} else {27.0}),z:z+3.0,r:5.0})
+    }
+    for y in 0..HEIGHT { r.row(mut p,y,y.to_f64()) }
+}
+fn Reef.burst(mut r: Reef,n: u64) {
+    for i in 0..n {
+        let t=(r.ticks*37+i*13).to_f64()
+        r.spray.push(Drop {x:r.x,z:RIDER_Z-2.0,dx:sin(t)*0.43-r.vx*0.6,
+            dz: -0.3-cos(t*7.0)*0.28,life:14+i%14})
+    }
+}
+fn Reef.effects(mut r: Reef) {
+    let n=0u64
+    for i in 0..r.spray.len() {
+        let p=r.spray[i]
+        p.life-=1
+        if p.life>0 {
+            p.x+=p.dx
+            p.z+=p.dz
+            r.spray[n]=p
+            n+=1
+        }
+    }
+    r.spray.truncate(n)
+    n=0
+    for i in 0..r.notices.len() {
+        let p=r.notices[i]
+        p.life-=1
+        if p.life>0 { r.notices[n]=p; n+=1 }
+    }
+    r.notices.truncate(n)
+}
+fn Reef.step(mut r: Reef,mut p: Water,input: Controls) -> bool {
+    if r.over() { return true }
+    let steer=input.steer
+    let jump=input.jump
+    if input.target is .Some(x) { steer=(x-r.x)*0.22 }
+    if input.demo {
+        for ring in r.rings {
+            if !ring.done { steer=(ring.x-r.x)*0.22; break }
+        }
+        jump=r.ticks==81
+    }
+    r.ticks+=1
+    if r.air>0 { r.air-=1 }
+    if r.cooldown>0 { r.cooldown-=1 }
+    if r.invuln>0 { r.invuln-=1 }
+    if jump && r.cooldown==0 {
+        r.air=40
+        r.cooldown=54
+        r.cleared=false
+        r.burst(22)
+    }
+    let idx=(32*WIDTH+round(r.x).to_u64())*9
+    let h=max(0.1,p.a[idx+1])
+    let flow=clamp(p.a[idx+2]/h,-2.0,2.0)
+    let push=clamp(p.a[idx+3]/h,-1.0,2.0)
+    r.vx=r.vx*0.83+clamp(steer,-1.0,1.0)*0.112+bit(r.air==0)*flow*0.012
+    r.x=clamp(r.x+r.vx,42.0,102.0)
+    r.speed=0.35+r.ticks.to_f64()/DURATION.to_f64()*0.13+bit(r.air==0)*push*0.038
+    let old=floor(r.scroll)
+    r.scroll+=r.speed
+    let base=floor(r.scroll)
+    if base!=old {
+        p.a.copy_within(0,WIDTH*9,SIZE-WIDTH*9)
+        r.row(mut p,HEIGHT-1,base+95.0)
+    }
+    for x in 35u64..110u64 {
+        let y=18.0+round(3.0*sin(x.to_f64()*0.12+r.ticks.to_f64()*0.032))
+        let i=(y.to_u64()*WIDTH+x)*9
+        p.a[i+3]=p.a[i+1]*(1.55+0.48*sin(r.ticks.to_f64()*0.09+x.to_f64()*0.15))
+    }
+    if r.air==0 && r.ticks%4==0 { p.splash(r.x,RIDER_Z-3.0,0.42) }
+    if !p.advance() { return false }
+    r.effects()
+    if r.air==0 { r.burst(3) }
+    let z=r.scroll+RIDER_Z
+    let hit=false
+    for a in r.rocks {
+        if norm(r.x-a.x,z-a.z)<a.r+0.6 { hit=true; break }
+    }
+    if hit && r.air>3 && r.air<38 { r.cleared=true }
+    else if r.invuln==0 && (hit || (r.air==0 && p.a[(32*WIDTH+round(r.x).to_u64())*9+1]<0.04)) {
+        r.lives-=1
+        r.combo=0
+        r.invuln=105
+        r.burst(52)
+        r.notices.push(Notice {x:r.x,points:0})
+        p.splash(r.x,RIDER_Z,3.0)
+    }
+    if r.air==0 && r.cooldown==14 {
+        r.burst(30)
+        p.splash(r.x,RIDER_Z,1.6)
+        if r.cleared && r.invuln==0 {
+            r.score+=250
+            r.notices.push(Notice {x:r.x,points:250})
+        }
+    }
+    for ring in mut r.rings {
+        if ring.done { continue }
+        if ring.z-z>5.0 { break }
+        if norm(ring.x-r.x,ring.z-z)<4.8 {
+            ring.done=true
+            if r.combo<5 { r.combo+=1 }
+            r.score+=100*r.combo
+            r.notices.push(Notice {x:ring.x,points:100*r.combo})
+        } else if z-ring.z>5.0 { ring.done=true; r.combo=0 }
+    }
+    true
+}

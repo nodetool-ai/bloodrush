@@ -1,0 +1,105 @@
+namespace game2d.roost
+
+// Loft the shell along the chassis. The sidepod, belt, glass and roof
+// each have a separate crease and continuous paint coordinates.
+@derive(Copy)
+struct Rib {
+    z: f64
+    w: f64
+    belt: f64
+    sill: f64
+    roof: f64
+    crown: f64
+}
+fn rib(z: f64,w: f64,belt: f64,sill: f64,roof: f64,crown: f64) -> Rib {
+    Rib {z,w,belt,sill,roof,crown}
+}
+fn Rib.edge(q: Rib,s: f64,i: u64) -> game2d.math3d.Vec3 {
+    if i==0 { return v(q.w*s*0.925,-26.0+smooth(100.0,148.0,abs(q.z))*13.0,q.z) }
+    if i==1 { return v(q.w*s,-17.8+smooth(100.0,148.0,abs(q.z))*10.0,q.z) }
+    if i==2 { return v(q.w*s*0.974,q.belt-5.0,q.z) }
+    if i==3 { return v((q.w-4.9)*s,q.belt,q.z) }
+    if i==4 { return v(q.sill*s,q.belt+1.25,q.z) }
+    if i==5 { return v((q.roof+2.5)*s,q.crown-3.1,q.z) }
+    if i==6 { return v(q.roof*s,q.crown,q.z) }
+    v(0.0,q.crown+2.16,q.z)
+}
+fn shell(mut m: game2d.render3d.IndexedMesh) {
+    m.part=1
+    let ribs=[
+        rib(-151.0,23.0,13.0,15.0,10.0,19.5),
+        rib(-129.0,38.0,16.0,25.0,19.0,24.0),
+        rib(-106.0,59.0,18.0,36.0,28.0,25.0),
+        rib(-87.0,69.0,18.0,39.0,29.0,26.0),
+        rib(-65.0,71.5,17.0,41.0,30.0,29.0),
+        rib(-42.0,71.5,15.0,42.0,32.0,36.0),
+        rib(-32.0,71.5,14.4,42.0,32.1,43.0),
+        rib(-17.0,71.5,14.0,42.0,32.3,53.0),
+        rib(-6.0,71.5,13.3,43.0,32.4,56.0),
+        rib(20.0,71.0,13.8,43.0,32.5,57.5),
+        rib(49.0,70.0,14.0,42.8,31.0,56.0),
+        rib(53.0,69.4,14.2,42.4,30.5,54.0),
+        rib(71.0,67.8,13.9,41.0,30.0,42.5),
+        rib(97.0,63.0,13.5,40.5,29.4,26.5),
+        rib(102.0,59.0,13.3,39.0,28.0,24.0),
+        rib(116.0,46.0,12.0,32.5,24.75,22.0),
+        rib(134.0,32.0,12.0,23.0,17.0,20.0),
+        rib(152.0,21.0,11.0,15.0,10.0,18.0)
+    ]
+    for j in 0u64..2u64 {
+        let s=game2d.vehicle.side(j)
+        for k in 0..ribs.len()-1 {
+            let a=ribs[k]
+            let b=ribs[k+1]
+            for i in 0u64..7u64 {
+                let p=a.edge(s,i)
+                let q=b.edge(s,i)
+                let r=b.edge(s,i+1)
+                let t=a.edge(s,i+1)
+                let pane=i==4 && ((k>=8 && k<=12) || (k>=6 && k<7))
+                let screen=i==6 && k>=11 && k<13
+                let color=if pane || screen {tint()} else if i==0 {lacquer(0x191b21)}
+                    else if i<=2 {finish(0xffffff,9)} else {finish(0xffffff,10)}
+                if s>0.0 { m.quad(q,p,t,r,color) }
+                else { m.quad(p,q,r,t,color) }
+                if m.detail && (pane || screen) {
+                    if pane || i==6 { m.tube(p,q,1.08,black()) }
+                    if pane { m.tube(r,t,1.0,black()) }
+                    if k==8 || k==11 && screen { m.tube(t,p,1.35,black()) }
+                    if k==12 { m.tube(q,r,1.25,black()) }
+                }
+            }
+        }
+        let end=if j==0 {ribs[ribs.len()-1]} else {ribs[0]}
+        for i in 0u64..6u64 {
+            m.quad(end.edge(-s,i),end.edge(s,i),end.edge(s,i+1),end.edge(-s,i+1),team())
+        }
+        m.facet(end.edge(-s,6),end.edge(s,6),end.edge(s,7),team())
+        // The cab has raised lower rails, vent blades and quick-release pins.
+        m.bar(v(s*69.7,-18.0,-88.0),v(s*69.7,-18.0,70.0),4.8,5.0,nylon())
+        m.tube(v(s*70.5,-15.0,-84.0),v(s*70.5,-15.0,57.0),1.25,team())
+        m.bar(v(s*56.8,16.0,92.0),v(s*44.0,15.2,114.0),5.4,2.1,team())
+        m.bar(v(s*23.0,56.7,-2.0),v(s*22.0,57.8,47.0),2.65,2.0,team())
+        if m.detail {
+            for i in 0u64..5u64 {
+                let z=-87.0+6.6*i.to_f64()
+                let y=19.65-(z+87.0)*0.05
+                m.block(game2d.render3d.Pose.at(v(s*48.5,y,z),s*0.27,0.26,0.0),v(16.0,2.24,4.0),black())
+            }
+            let z=s*117.0
+            let y=if s>0.0 {24.5} else {27.0}
+            m.tube(v(0.0,y-3.0,z),v(0.0,y+0.42,z),6.1,nylon())
+            m.tube(v(0.0,y,z),v(0.0,y+3.33,z),2.86,iron())
+            m.tube(v(-7.3,y+1.5,z),v(7.5,y+1.5,z),0.75,alloy())
+            m.cable(v(-7.3,y+1.5,z),v(-16.0,y+1.9,z-2.0),v(-12.0,y+1.95,z+8.0),v(-1.0,y+1.5,z+3.5),0.69,alloy())
+        }
+    }
+    // A black band down the centre of the nose with two cooling inlets.
+    for j in 0u64..2u64 {
+        let s=game2d.vehicle.side(j)
+        m.block(game2d.render3d.Pose.at(v(12.5*s,20.9,125.0),s*0.13,0.097,0.0),v(6.7,3.8,20.0),black())
+    }
+    m.tube(v(49.0,11.0,-43.0),v(49.0,21.0,-43.0),3.7,nylon())
+    m.tube(v(49.0,20.0,-43.0),v(49.0,92.0,-51.0),1.13,paint(0x19191b))
+    m.tube(v(49.0,90.5,-50.84),v(49.0,98.0,-51.65),1.85,team())
+}

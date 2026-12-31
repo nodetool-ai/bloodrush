@@ -1,0 +1,89 @@
+namespace game2d.roost
+
+// The same palette is evaluated for the live car, replay and inspection.
+// Positions in model space are millimetres. Translation in the GPU palette
+// is in metres and the three basis vectors carry any link extension.
+const PARTS: u64 = 56
+const LINK: u64 = 12
+fn wheel_part(i: u64) -> u64 { 8+LINK*i }
+fn read3(data: [f32],k: u64) -> game2d.math3d.Vec3 {
+    v(data[k].to_f64(),data[k+1].to_f64(),data[k+2].to_f64())
+}
+fn matrix(mut out: [f32],i: u64,p: game2d.render3d.Pose) {
+    let _=p.write_matrix(mut out,i,0.001)
+}
+fn shock_eye(i: u64) -> game2d.math3d.Vec3 {
+    let s=game2d.vehicle.side(i)
+    let z=game2d.vehicle.axle(i)*1000.0
+    v(s*32.0,if i<2 {58.0} else {69.0},z+sign(z)*21.0)
+}
+fn rack(steer: f64) -> game2d.math3d.Vec3 { v(-21.0*sin(steer),-1.0,137.0) }
+fn corner(frame: [f32],k: u64,i: u64,root: game2d.render3d.Pose,mut out: [f32],base: u64) {
+    let j=k+game2d.racing.WHEELS+i*game2d.racing.WHEEL_STRIDE
+    let s=game2d.vehicle.side(i)
+    let hub=game2d.vehicle.hub(i,frame[j].to_f64()).scale(1000.0)
+    let z=hub.z
+    let spin=frame[j+5].to_f64()
+    let upright=game2d.render3d.Pose.at(hub,frame[j+2].to_f64(),0.0,frame[j+3].to_f64())
+    let wheel=root.child(upright)
+    let part=base+wheel_part(i)
+    matrix(mut out,part,wheel)
+    matrix(mut out,part+1,wheel.child(game2d.render3d.Pose.at(game2d.math3d.Vec3 {},0.0,spin,0.0)))
+    let n=wheel.pos.scale(0.001).sub(read3(frame,j+16)).normalized()
+    let at=(part+1)*16
+    out[at+3]=n.x.to_f32()
+    out[at+7]=n.y.to_f32()
+    out[at+11]=n.z.to_f32()
+    out[at+15]=frame[j+7]
+    // Lower A arm, camber turnbuckle, dogbone, steering or fixed toe link.
+    let pivot=v(22.0*s,-25.5,z)
+    let ball=upright.point(v(-24.0*s,-13.5,0.0))
+    let low=game2d.render3d.Pose.link(pivot,ball,82.0,0.0)
+    let upper=game2d.render3d.Pose.link(v(27.0*s,12.5,z),upright.point(v(-25.5*s,16.0,0.0)),76.0,0.0)
+    let cv=game2d.render3d.Pose.link(v(16.0*s,-11.0,z),upright.point(v(-12.0*s,0.0,0.0)),100.0,s*spin)
+    let toe=if i<2 {rack(frame[k+31].to_f64()).add(v(28.0*s,0.0,0.0))} else {v(s*24.0,-2.0,z+24.0)}
+    let end=upright.point(v(-25.0*s,1.0,-sign(z)*21.0))
+    matrix(mut out,part+2,root.child(low))
+    matrix(mut out,part+3,root.child(upper))
+    matrix(mut out,part+4,root.child(cv))
+    matrix(mut out,part+5,root.child(game2d.render3d.Pose.link(toe,end,75.0,0.0)))
+    // The top eye is fixed to the carbon tower. The bottom eye follows
+    // the arm. Only the coil scales, the can and piston slide past each other.
+    let top=shock_eye(i)
+    let bottom=low.point(v(0.0,63.0,sign(z)*21.0))
+    let line=game2d.render3d.Pose.between(top,bottom,z_axis())
+    let spring=game2d.render3d.Pose.link(shift(top,line.y,19.0),shift(bottom,line.y,-9.0),73.0,0.0)
+    matrix(mut out,part+6,root.child(spring))
+    matrix(mut out,part+7,root.child(line))
+    matrix(mut out,part+8,root.child(game2d.render3d.Pose.between(bottom,top,z_axis())))
+    let pad=v(s*128.5,frame[8+i].to_f64()*1000.0,z)
+    matrix(mut out,part+9,game2d.render3d.Pose {pos:pad})
+    let bar=low.point(v(0.0,40.0,-sign(z)*22.0))
+    let post=v(s*16.0,-6.0,z-sign(z)*33.0)
+    matrix(mut out,part+10,root.child(game2d.render3d.Pose.link(post,bar,52.0,0.0)))
+    let roller=if i<2 {frame[13]} else {frame[15]}
+    matrix(mut out,part+11,game2d.render3d.Pose.at(v(s*128.5,-36.0,z),0.0,roller.to_f64(),0.0))
+}
+@export("roost_pose")
+pub fn pose(frame: [f32],mut out: [f32]) -> u32 {
+    if frame.len()<HEADER { return 0u32 }
+    let count=game2d.racing.frame_count(frame)
+    if count>6 || frame.len()<HEADER+count*STRIDE || out.len()<count*PARTS*16 { return 0u32 }
+    for i in 0..count {
+        let k=HEADER+i*STRIDE
+        let base=i*PARTS
+        let .Some(root)=game2d.racing.body_pose(frame,i) else { return 0u32 }
+        root.pos=root.pos.scale(1000.0)
+        matrix(mut out,base,root)
+        matrix(mut out,base+1,root)
+        matrix(mut out,base+2,root.child(game2d.render3d.Pose.at(v(0.0,-7.0,0.0),0.0,0.0,frame[k+28].to_f64())))
+        matrix(mut out,base+3,root.child(game2d.render3d.Pose.at(v(-29.5,-7.0,0.0),0.0,0.0,PI/15.0-frame[k+29].to_f64())))
+        let fan=frame[7].to_f64()*1.14+frame[0].to_f64()*1.14
+        matrix(mut out,base+4,root.child(game2d.render3d.Pose.at(v(-39.0,16.0,35.0),fan,0.0,0.0)))
+        matrix(mut out,base+5,root.child(game2d.render3d.Pose {pos:rack(frame[k+31].to_f64())}))
+        matrix(mut out,base+6,root.child(game2d.render3d.Pose.at(v(-33.0,6.0,100.0),frame[k+31].to_f64(),0.0,0.0)))
+        matrix(mut out,base+7,root)
+        for w in 0u64..4u64 { corner(frame,k,w,root,mut out,base) }
+    }
+    (count*PARTS).to_u32()
+}

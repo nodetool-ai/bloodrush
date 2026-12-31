@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>Sunbreak · Bloodrush</title>
+<style>
+*{box-sizing:border-box;user-select:none;touch-action:none}
+body{margin:0;background:#032636;color:#fff4d4;overflow:hidden;font-family:Arial,sans-serif;display:grid;place-items:center;height:100dvh}
+#stage{position:relative;width:min(100vw,150dvh);height:min(100dvh,128vw);overflow:hidden;background:#006774}
+canvas{position:absolute;height:100%;width:auto;left:50%;transform:translateX(-50%)}
+#play{cursor:crosshair}
+header,footer{position:absolute;left:0;right:0;display:flex;align-items:center;justify-content:space-between;padding:clamp(10px,2.4vh,24px);gap:10px;pointer-events:none}
+header{top:0;background:linear-gradient(#002234b8,transparent);text-shadow:1px 2px 3px #002234}
+footer{bottom:0;background:linear-gradient(transparent,#002234ac)}
+button{cursor:pointer;pointer-events:auto;font:italic 1000 17px Arial;color:#02283a;border:2px solid #052c3a;background:#ffdc54;box-shadow:0 4px #052c3a;border-radius:99px;padding:12px 22px}
+button:active{transform:translateY(3px);box-shadow:none}
+button:disabled{opacity:.6}
+#pause{font-style:normal;padding:9px 14px;background:#fff5da}
+small{display:block;font:bold 11px monospace;letter-spacing:2px}
+b{font:italic 1000 clamp(19px,3.8vh,34px) Arial}
+#hearts{color:#ff6445;letter-spacing:2px;-webkit-text-stroke:1px #fff3da}
+#modal{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;background:linear-gradient(#01273544,#00233383,#02283966);text-shadow:0 2px 5px #002739}
+[hidden]{display:none!important}
+#brand{letter-spacing:.28em;color:#ffdf62;font:bold 13px monospace}
+h1{font:italic 1000 min(13.6vw,15vh)/.94 Arial;letter-spacing:-.085em;transform:rotate(-6deg) scaleY(1.23);margin:.23em .14em .31em 0;color:#ffefba;-webkit-text-stroke:.025em #062d3a;text-shadow:0 .045em #ff6938,0 .085em #f44b2a,.035em .115em #052d38}
+p{font-size:clamp(14px,2.2vh,20px);line-height:1.55;font-weight:bold;margin:10px 0 22px}
+#start{font-size:clamp(17px,3vh,28px);padding:.55em 1.65em;transform:rotate(-2deg)}
+#best{margin-top:24px}
+#help{font:bold 12px monospace;text-shadow:1px 1px 4px #002334}
+@media(max-height:460px){header,footer{padding:7px}button{padding:7px 14px}p{margin:4px 0 8px}#best{margin-top:12px}}
+@media(max-aspect-ratio:3/5){#stage{overflow:visible}body{overflow:clip}header{top:-86px}footer{bottom:-90px}#jump{padding:18px 34px}}
+</style>
+<main id="stage">
+<canvas width="1440" height="960"></canvas>
+<canvas id="play" width="1440" height="960" aria-label="Surf down the reef"></canvas>
+<header hidden>
+<div><small>SCORE</small><b id="score"></b></div>
+<div><small>TIME</small><b id="clock"></b></div>
+<b id="hearts"></b><button id="pause" aria-label="Pause">Ⅱ</button>
+</header>
+<footer hidden><span id="help">← → / DRAG TO CARVE</span><button id="jump">JUMP</button></footer>
+<section id="modal">
+<div id="brand">BLOODRUSH &nbsp; / &nbsp; REEF RUN</div>
+<h1>SUNBREAK</h1>
+<p id="detail">Loading the swell…</p>
+<button id="start" disabled>RIDE NOW</button>
+<small id="best"></small>
+<a href="index.html" style="color:white;margin-top:12px">Ride the barrel</a>
+</section>
+</main>
+<script type="module" src="game.js"></script>
+</html>

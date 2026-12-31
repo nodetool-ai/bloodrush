@@ -105,6 +105,7 @@ pub fn Instance.overlay(i: Instance, mut data: Vec<f32>, opacity: f64) {
 pub struct Camera {
     pub eye: game2d.math3d.Vec3
     pub target: game2d.math3d.Vec3
+    pub up: game2d.math3d.Vec3 = game2d.math3d.Vec3 { y: 1.0 }
     pub fov_y: f64 = 0.9
     pub near: f64 = 0.08
     pub far: f64 = 220.0
@@ -122,7 +123,7 @@ pub struct Sun {
 /// Two column-major matrices, followed by eye/time, sun/fog and view direction/lens.
 pub fn Camera.uniforms(c: Camera, aspect: f64, light: Sun, time: f64) -> Vec<f32> {
     let up = game2d.math3d.Vec3 { y: 1.0 }
-    let view = game2d.math3d.Mat4.look_at(c.eye,c.target,up)
+    let view = game2d.math3d.Mat4.look_at(c.eye,c.target,c.up)
     let proj = game2d.math3d.Mat4.perspective(c.fov_y,aspect,c.near,c.far)
     let dir = light.direction.normalized()
     let r = light.radius

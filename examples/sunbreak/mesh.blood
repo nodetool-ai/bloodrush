@@ -1,0 +1,138 @@
+namespace game2d.sunbreak
+
+// The fourth channel is the wet specular weight.
+fn skin() -> game2d.math3d.Vec4 { quad(0.79,0.445,0.296,0.56) }
+fn tan_skin() -> game2d.math3d.Vec4 { quad(0.614,0.289,0.184,0.48) }
+fn shadow() -> game2d.math3d.Vec4 { quad(0.31,0.149,0.095,0.34) }
+fn hair() -> game2d.math3d.Vec4 { quad(0.169,0.092,0.057,0.42) }
+fn gold() -> game2d.math3d.Vec4 { quad(0.451,0.282,0.159,0.58) }
+fn ink() -> game2d.math3d.Vec4 { quad(0.026,0.046,0.069,0.29) }
+fn navy() -> game2d.math3d.Vec4 { quad(0.055,0.101,0.149,0.35) }
+fn slate() -> game2d.math3d.Vec4 { quad(0.095,0.177,0.23,0.33) }
+fn red() -> game2d.math3d.Vec4 { quad(0.93,0.208,0.078,0.31) }
+fn rust() -> game2d.math3d.Vec4 { quad(0.71,0.109,0.046,0.28) }
+fn ivory() -> game2d.math3d.Vec4 { quad(0.982,0.94,0.819,0.56) }
+fn aqua() -> game2d.math3d.Vec4 { quad(0.121,0.705,0.666,0.39) }
+fn tint(c: game2d.math3d.Vec4,t: f64) -> game2d.math3d.Vec4 { quad(c.x*t,c.y*t,c.z*t,c.w) }
+
+struct Mesh {
+    data: Vec<f32> = []
+    indices: Vec<u16> = []
+}
+fn Mesh.point(mut m: Mesh,p: game2d.math3d.Vec3) {
+    m.data.push(p.x.to_f32())
+    m.data.push(p.y.to_f32())
+    m.data.push(p.z.to_f32())
+}
+fn Mesh.tri(mut m: Mesh,a: u64,b: u64,c: u64) {
+    m.indices.push(a.to_u16())
+    m.indices.push(b.to_u16())
+    m.indices.push(c.to_u16())
+}
+fn Mesh.pos(m: Mesh,i: u64) -> game2d.math3d.Vec3 {
+    let k=i*10
+    v(m.data[k].to_f64(),m.data[k+1].to_f64(),m.data[k+2].to_f64())
+}
+const RAIL: u32 = 1
+const SHORTS: u32 = 2
+const PANEL: u32 = 3
+const SHIRT: u32 = 4
+const SLEEVE: u32 = 5
+const SEAM: u32 = 6
+const CROP: u32 = 7
+
+@derive(Copy)
+struct Row { p: game2d.math3d.Vec3,u: game2d.math3d.Vec3,w: game2d.math3d.Vec3,color: game2d.math3d.Vec4,style: u32 = 0,h: f64 = 0.0 }
+fn section(p: game2d.math3d.Vec3,u: game2d.math3d.Vec3,w: game2d.math3d.Vec3,r: f64,d: f64,color: game2d.math3d.Vec4) -> Row {
+    Row {p,u:u.scale(r),w:w.scale(d),color}
+}
+fn Row.fold(r: Row,a: f64) -> f64 {
+    if r.style==RAIL { return 1.0+0.12*sq(sin(2.0*a)) }
+    if r.style==SHORTS || r.style==PANEL { return 1.0+0.039*sin(5.0*a)+0.027*cos(7.0*a+0.8) }
+    if r.style==CROP { return 1.0+0.044*cos(7.0*a+17.0*r.h) }
+    if r.style>=SHIRT {
+        return 1.0+0.021*cos(4.0*a)+0.042*sin(7.0*a+82.0*r.h)*max(0.0,1.0-7.0*abs(r.h-0.2))
+    }
+    1.0
+}
+fn Row.material(r: Row,x: f64,j: u64) -> game2d.math3d.Vec4 {
+    if r.style==RAIL {
+        if abs(x)>0.976 { return red() }
+        if j==8 || j==24 { return quad(0.99,0.69,0.43,0.48) }
+    }
+    if r.style==PANEL && abs(x)>0.84 { return slate() }
+    if r.style==SLEEVE || r.style==SEAM {
+        if abs(x)>0.94 { return navy() }
+        if abs(x)>0.86 { return rust() }
+    }
+    r.color
+}
+fn Row.at(r: Row,a: f64) -> game2d.math3d.Vec3 {
+    let f=r.fold(a)
+    shift(shift(r.p,r.u,cos(a)*f),r.w,sin(a)*f)
+}
+
+// Sweep elliptical sections, then differentiate the actual displaced skin
+// along the rows and around each ring for continuous lighting at the joints.
+fn Mesh.loft(mut m: Mesh,rows: Vec<Row>,n: u64) {
+    let first=m.data.len()/10
+    for row in rows {
+        for j in 0..n {
+            let a=j.to_f64()*(TAU/n.to_f64())
+            let c=row.material(cos(a),j)
+            m.point(row.at(a))
+            m.point(game2d.math3d.Vec3 {})
+            m.point(v(c.x,c.y,c.z))
+            m.data.push(c.w.to_f32())
+        }
+    }
+    for i in 0..rows.len() {
+        for j in 0..n {
+            let id=first+i*n+j
+            let next=if j+1==n {id+1-n} else {id+1}
+            let prev=if j==0 {id+n-1} else {id-1}
+            let more=i+1<rows.len()
+            if more {
+                m.tri(id,next,id+n)
+                m.tri(next,next+n,id+n)
+            }
+            let across=m.pos(next).sub(m.pos(prev))
+            let along=m.pos(if more {id+n} else {id}).sub(m.pos(if i>0 {id-n} else {id}))
+            let normal=across.cross(along)
+            let sign=if normal.dot(m.pos(id).sub(rows[i].p))<0.0 {-1.0} else {1.0}
+            let f=sign/max(0.000000001,std.f64.sqrt(normal.len_sq()))
+            m.data[id*10+3]=(normal.x*f).to_f32()
+            m.data[id*10+4]=(normal.y*f).to_f32()
+            m.data[id*10+5]=(normal.z*f).to_f32()
+        }
+    }
+}
+fn Mesh.tube(mut m: Mesh,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,profile: Vec<game2d.math3d.Vec3>,color: game2d.math3d.Vec4,n: u64,hint: game2d.math3d.Vec3) {
+    let d=b.sub(a).normalized()
+    let w=d.cross(if abs(d.dot(hint))>0.97 {axis_z()} else {hint}).normalized()
+    let u=w.cross(d)
+    let rows: Vec<Row> = []
+    for q in profile { rows.push(section(lerp3(a,b,q.x),u,w,q.y,q.z,color)) }
+    m.loft(rows,n)
+}
+fn Mesh.oval(mut m: Mesh,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,r: f64,h: f64,c: game2d.math3d.Vec4,hint: game2d.math3d.Vec3,n: u64) {
+    m.tube(a,b,[v(0.0,0.03*r,0.03*h),v(0.12,0.65*r,0.65*h),v(0.32,0.93*r,0.93*h),
+        v(0.56,r,h),v(0.83,0.77*r,0.77*h),v(1.0,0.03*r,0.03*h)],c,n,hint)
+}
+@derive(Copy)
+struct Profile { t: f64,r: f64,h: f64,color: game2d.math3d.Vec4,style: u32 }
+fn part(t: f64,r: f64,h: f64,color: game2d.math3d.Vec4,style: u32) -> Profile { Profile {t,r,h,color,style} }
+fn Mesh.limb(mut m: Mesh,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,c: game2d.math3d.Vec3,profile: Vec<Profile>,n: u64) {
+    let first=b.sub(a).normalized()
+    let second=c.sub(b).normalized()
+    let u=first.cross(second).normalized()
+    let rows: Vec<Row> = []
+    for q in profile {
+        let w=lerp3(first,second,clamp((q.t-0.8)*2.5,0.0,1.0)).normalized().cross(u)
+        let p=if q.t<1.0 {lerp3(a,b,q.t)} else {lerp3(b,c,q.t-1.0)}
+        let row=section(p,u,w,q.r,q.h,q.color)
+        row.style=q.style
+        rows.push(row)
+    }
+    m.loft(rows,n)
+}

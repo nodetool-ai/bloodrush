@@ -1,0 +1,24 @@
+namespace game2d.math3d
+
+pub fn Vec3.lerp(a: Vec3,b: Vec3,t: f64) -> Vec3 { a.add(b.sub(a).scale(t)) }
+pub fn Vec3.offset(a: Vec3,axis: Vec3,d: f64) -> Vec3 { a.add(axis.scale(d)) }
+pub fn Vec3.horizontal(a: Vec3) -> Vec3 { Vec3.new(a.x,0.0,a.z) }
+pub fn Vec3.length(a: Vec3) -> f64 { std.f64.sqrt(a.len_sq()) }
+/// Rotate around a unit axis in radians (Rodrigues' formula).
+pub fn Vec3.rotated(a: Vec3,axis: Vec3,angle: f64) -> Vec3 {
+    let c=std.f64.cos(angle)
+    a.scale(c).add(axis.cross(a).scale(std.f64.sin(angle))).add(axis.scale(axis.dot(a)*(1.0-c)))
+}
+
+/// Deterministic sequence for procedural geometry. All u32 seeds are valid.
+@derive(Copy)
+pub struct Sampler { pub state: u32 }
+@overflow(wrap)
+pub fn Sampler.unit(mut r: Sampler) -> f64 {
+    r.state+=0x9e3779b9u32
+    let a=r.state
+    a=(a^(a>>16))*0x21f0aaadu32
+    a=(a^(a>>15))*0x735a2d97u32
+    (a^(a>>15)).to_f64()/4294967296.0
+}
+pub fn Sampler.range(mut r: Sampler,a: f64,b: f64) -> f64 { a+(b-a)*r.unit() }

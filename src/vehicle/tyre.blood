@@ -1,0 +1,68 @@
+namespace game2d.vehicle
+
+// The steering rack has a finite servo slew. The shorter inside radius
+// produces a larger angle at the inside wheel. Rear toe helps yaw stability.
+fn Wheel.align(mut w: Wheel,i: u64,steer: f64,setup: Setup,model: Model) {
+    let s=side(i)
+    let bump=w.travel-0.016
+    let tangent=std.f64.tan(steer)
+    let ackermann=std.f64.atan(model.base*tangent/(model.base-0.5*model.track*s*tangent))
+    w.steer=if i<2 {ackermann+s*(0.004-0.33*bump)} else {-s*(0.022+0.16*bump)}
+    w.camber=s*(setup.camber+1.39*bump)
+}
+
+// A relaxation length delays footprint shear. Share the contact patch
+// between acceleration and cornering with a smooth peak and sliding tail.
+fn Wheel.grip(mut w: Wheel,along: f64,across: f64,incline: f64,road: Ground,model: Model) {
+    let roll=w.omega*(model.radius-0.52*w.squash)
+    let speed=max(abs(along),0.95)
+    let ratio=clamp((roll-along)/speed,-3.0,3.0)
+    let alpha=std.f64.atan2(-across,speed)
+    let decay=if w.load>0.0 {min(0.96,speed*DT/0.024)} else {0.24}
+    let relaxation=if w.load>0.0 {min(0.9,speed*DT/0.032)} else {0.24}
+    w.slip+=decay*((if w.load>0.0 {ratio} else {0.0})-w.slip)
+    w.slip_angle+=relaxation*((if w.load>0.0 {alpha} else {0.0})-w.slip_angle)
+    let limit=road.grip*w.load*clamp(1.07-0.008*w.load,0.76,1.08)
+    let longitudinal=w.slip/(0.125+0.086*road.loose)
+    let lateral=(w.slip_angle+0.048*incline)/(0.135+0.076*road.loose)
+    let combined=root(sq(longitudinal)+sq(lateral))
+    let peak=if combined<=1.0 {2.0/(1.0+sq(combined))}
+        else {(0.77+0.23/(1.0+0.57*sq(combined-1.0)))/combined}
+    w.fx=limit*longitudinal*peak
+    w.fy=limit*lateral*peak
+    w.use=combined*peak
+    w.loose=road.loose
+    let work=abs(w.fx*(roll-along))+abs(w.fy*across)
+    w.heat+=DT*(work*0.34-(w.heat-24.0)*(0.8+0.055*speed))/42.0
+}
+
+fn Wheel.patch(mut w: Wheel,b: game2d.physics3d.RigidBody,up: game2d.math3d.Vec3,center: game2d.math3d.Vec3,road: Ground,model: Model) {
+    let normal=road.normal
+    let distance=center.sub(road.point).dot(normal)
+    let depth=model.radius-distance
+    let relative=b.surface_speed(center).add(up.scale(w.rate)).sub(road.velocity)
+    // The carcass deforms a few millimetres. Compression is progressive
+    // and may push, never pull, when the tire separates on rebound.
+    let flex=clamp(depth,0.0,0.019)
+    let damping=relative.dot(normal)*12.8*clamp(depth/0.0018,0.0,1.0)
+    w.load=clamp(model.tyre_rate*flex+220000.0*sq(max(0.0,flex-0.009))-damping,0.0,185.0)
+    w.squash=flex
+    w.contact=center.sub(normal.scale(model.radius-flex))
+    let axis=b.rotation.rotate(v(cos(w.steer),0.0,-sin(w.steer)))
+    let forward=axis.cross(normal).normalized()
+    let left=normal.cross(forward)
+    let contact_speed=b.surface_speed(w.contact).add(up.scale(w.rate)).sub(road.velocity)
+    w.grip(contact_speed.dot(forward),contact_speed.dot(left),axis.dot(normal)+w.camber,road,model)
+    w.force=normal.scale(w.load).add(forward.scale(w.fx)).add(left.scale(w.fy))
+}
+
+fn Wheel.shock(mut w: Wheel,other: f64,setup: Setup,bump_stop: f64) -> f64 {
+    let bar=(w.travel-other)*setup.bar
+    let stop=max(0.0,w.travel-bump_stop)
+    w.spring_force=setup.spring*w.travel+310000.0*sq(stop)
+    let oil=if w.rate>0.0 {setup.compression} else {setup.rebound}
+    // Digressive oil piston with an extra rubber bump stop at full stroke.
+    w.damper_force=w.rate*(oil/(1.0+0.36*abs(w.rate))+stop*820.0)
+    w.spring_force+w.damper_force+bar
+}
+

@@ -1,0 +1,115 @@
+namespace game2d.roost
+
+@export("roost_new")
+pub fn create(id: u32) -> u64 {
+    if id>2 { return 0u64 }
+    let .Some(g)=Game.new(id) else { return 0u64 }
+    std.hot.box_new_shared(move g)
+}
+@export("roost_drop")
+pub fn destroy(handle: u64) -> bool { std.hot.try_box_drop<Game>(handle) }
+@export("roost_start")
+pub fn start(handle: u64,mode: u32) -> bool {
+    if mode>PRACTICE { return false }
+    std.hot.try_with_box_mut<Game,bool>(handle,{ mut g => g.start(mode); true }) ?? false
+}
+@export("roost_rig")
+pub fn rig(handle: u64,id: u32) -> bool {
+    if id>3 { return false }
+    std.hot.try_with_box_mut<Game,bool>(handle,{ mut g =>
+        if g.mode!=BENCH { return false }
+        if !g.rig.select(mut g.race.racers[0].car,id) { return false }
+        g.film.clear()
+        true
+    }) ?? false
+}
+@export("roost_setup")
+pub fn setup(handle: u64,spring: f64,compression: f64,rebound: f64,bar: f64,ratio: f64,share: f64,
+        lock: f64,traction: f64,camber: f64) -> bool {
+    let tune=game2d.vehicle.Setup {spring:clamp(spring,270.0,680.0),compression:clamp(compression,6.0,32.0),
+        rebound:clamp(rebound,8.0,48.0),bar:clamp(bar,0.0,220.0),reduction:clamp(ratio,8.0,13.2),
+        front_share:clamp(share,0.25,0.65),lock:clamp(lock,0.0,0.026),traction:saturate(traction),
+        camber:clamp(camber,0.0,6.0)*PI/180.0}
+    std.hot.try_with_box_mut<Game,bool>(handle,{ mut g =>
+        g.setup=tune
+        g.race.racers[0].car.setup=tune
+        true
+    }) ?? false
+}
+@export("roost_step")
+pub fn step(handle: u64,drive: f64,steer: f64,brake: f64,flags: u32,assist: u32) -> bool {
+    let cmd=Command {throttle:clamp(drive,-1.0,1.0),steer:clamp(steer,-1.0,1.0),
+        brake:saturate(brake),handbrake:(flags & 1)!=0,recover:(flags & 2)!=0,record:(flags & 4)!=0,assist}
+    std.hot.try_with_box_mut<Game,bool>(handle,{ mut g => g.update(cmd); true }) ?? false
+}
+
+const HEADER: u64 = game2d.racing.HEADER
+const STRIDE: u64 = game2d.racing.STRIDE
+
+@export("roost_state")
+pub fn state(handle: u64,mut out: [f32]) -> u32 {
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    let count=g.race.snapshot(g.mode,g.rig,mut out)
+    std.hot.box_put(handle,move g)
+    count
+}
+@export("roost_course")
+pub fn course(handle: u64,mut out: [f32]) -> u32 {
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    let n=g.race.course.write(mut out)
+    std.hot.box_put(handle,move g)
+    n
+}
+
+// Kind 0 is the full buggy, 1 the opponent LOD. Scene batches follow.
+// data[0] stores the required float count even for a short host buffer.
+@export("roost_mesh")
+pub fn mesh(handle: u64,kind: u32,mut data: [f32],mut indices: [u32]) -> u32 {
+    if data.len()<2 { return 0u32 }
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    let capacity=if kind==0 {1800000u64} else if kind==1 {480000u64} else {980000u64}
+    let m=game2d.render3d.IndexedMesh.reserve(capacity/12,capacity/4,kind==0)
+    if kind<=1 { buggy(mut m) }
+    if kind==2 { platform(mut m) }
+    if kind==3 { road(mut m,g.race.course,g.id) }
+    if kind==4 { trackside(mut m,g.race.course) }
+    if kind==5 { terrain(mut m,g.race.course,g.id) }
+    if kind==6 { pits(mut m,g.race.course) }
+    if kind==7 { dyno_rollers(mut m) }
+    if kind==8 { distant(mut m) }
+    std.hot.box_put(handle,move g)
+    m.write(mut data,mut indices)
+}
+
+@export("roost_samples")
+pub fn samples(handle: u64,mut out: [f32]) -> u32 {
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    let size=g.film.write(mut out)
+    std.hot.box_put(handle,move g)
+    size
+}
+
+@export("roost_trails")
+pub fn trails(before: [f32],frame: [f32],mut out: [f32]) -> u32 {
+    let style=game2d.racing.Tracks {}
+    style.emit(before,frame,mut out)
+}
+
+@export("roost_exposure")
+pub fn exposure(before: [f32],after: [f32],samples: [f32],step: u32,mut out: [f32]) -> u32 {
+    if before.len()<HEADER { return 0u32 }
+    game2d.racing.exposure(before,after,samples,0,step.to_u64(),before[5]==BENCH.to_f32(),mut out)
+}
+
+@export("roost_pack")
+pub fn pack(car: [f32],mut out: [i16]) -> bool {
+    let codec=game2d.racing.GhostCodec {}
+    codec.pack(car,mut out)
+}
+@export("roost_unpack")
+pub fn unpack(words: [i16],mut car: [f32]) -> bool {
+    let codec=game2d.racing.GhostCodec {}
+    codec.unpack(words,mut car)
+}
+@export("roost_layout")
+pub fn stream_layout(mut out: [f32]) -> bool { game2d.racing.layout(mut out) }

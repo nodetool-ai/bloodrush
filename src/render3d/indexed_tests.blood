@@ -1,0 +1,72 @@
+namespace game2d.render3d
+
+test "indexed primitives retain part, paint, UV and outward normals through upload" {
+    let m=IndexedMesh.reserve(24,36,true)
+    let red=Paint {rgb:0xff0000,finish:7,ao:0.75}
+    m.part=31
+    m.box(point(0.0,0.0,0.0),point(1.0,2.0,3.0),red)
+    assert m.count()==24 && m.indices.len()==36
+    let data=Vec.filled<f32>(24*INDEXED_STRIDE+2,0.0)
+    let indices=Vec.filled<u32>(36,100u32)
+    assert m.write(mut data.slice_mut(0,2),mut indices.slice_mut(0,36))==0
+    assert data[0]==288.0f32 && data[1]==36.0f32 && indices[0]==100
+    assert m.write(mut data.slice_mut(0,290),mut indices.slice_mut(0,36))==36
+    for i in 0u64..24u64 {
+        let k=2+i*INDEXED_STRIDE
+        assert data[k+8]==red.rgb.to_f32() && data[k+9]==7.0f32
+        assert data[k+10]==31.0f32 && data[k+11]==0.75f32
+    }
+    let bank=MeshBank {}
+    let mesh=bank.indexed(m)
+    assert mesh.first==0 && mesh.count==36
+    for i in 0..mesh.count {
+        let k=i*8
+        let p=point(bank.vertices[k].to_f64(),bank.vertices[k+1].to_f64(),bank.vertices[k+2].to_f64())
+        let n=point(bank.vertices[k+4].to_f64(),bank.vertices[k+5].to_f64(),bank.vertices[k+6].to_f64())
+        assert n.dot(p)>0.0
+    }
+    m.indices[2]=24
+    assert bank.indexed(m).count==0 && bank.start()==36
+}
+
+test "extrusion stays finite at vertical and repeated knots" {
+    let m=IndexedMesh {}
+    let col=Paint {rgb:0x102030}
+    let a=point(0.0,0.0,0.0)
+    let b=point(1.0,0.0,0.0)
+    let c=point(1.0,1.0,0.0)
+    m.wire([a,a],0.2,6,col)
+    m.taper(a,b,0.1,0.1,2,col)
+    m.tube(a,a,0.1,col)
+    assert m.count()==0
+    m.wire([a,a,b,c],0.05,6,col)
+    m.cable(a,b,c,point(1.0,1.0,2.0),0.025,col)
+    m.helix(2.0,0.18,6.0,0.015,0.03,64,5,col)
+    m.lathe_x(-1.0,0.0,0.2,1.0,0.3,col)
+    assert m.indices.len()>0
+    for i in m.indices { assert i.to_u64()<m.count() }
+    for i in 0..m.count() {
+        let k=i*INDEXED_STRIDE+3
+        let n=point(m.data[k].to_f64(),m.data[k+1].to_f64(),m.data[k+2].to_f64())
+        assert std.f64.abs(n.len_sq()-1.0)<1e-5
+    }
+}
+
+test "link endpoints, palette scaling and local camera mounts follow the parent" {
+    let a=point(100.0,200.0,300.0)
+    let b=point(122.0,219.0,310.0)
+    let link=Pose.link(a,b,25.0,0.55)
+    assert link.point(point(0.0,25.0,0.0)).sub(b).len_sq()<1e-18
+    let aligned=Pose.between(a,b,b.sub(a))
+    assert std.f64.abs(aligned.x.cross(aligned.y).dot(aligned.z)-1.0)<1e-10
+    let data=Vec.filled<f32>(32,0.0)
+    assert !link.write_matrix(mut data.slice_mut(0,31),1,0.001)
+    assert data[28]==0.0f32
+    assert link.write_matrix(mut data.slice_mut(0,32),1,0.001)
+    assert data[28]==0.1f32 && data[29]==0.2f32 && data[30]==0.3f32 && data[31]==1.0f32
+    let cam=Camera.attached(aligned,point(0.0,0.0,0.0),point(0.0,0.0,1.0),std.f64.HALF_PI)
+    assert cam.eye==a && cam.up==aligned.y
+    assert cam.write_view(mut data.slice_mut(0,12)) && data[3]==90.0f32
+    let orbit=Camera.orbit(a,0.0,0.0,2.0,1.0)
+    assert orbit.eye==point(100.0,200.0,302.0)
+}

@@ -1,0 +1,90 @@
+namespace game2d.sunbreak
+
+// Board-local metres. +Z runs down the stringer, +X towards the right rail.
+fn axis_x() -> game2d.math3d.Vec3 { v(1.0,0.0,0.0) }
+fn axis_y() -> game2d.math3d.Vec3 { v(0.0,1.0,0.0) }
+fn axis_z() -> game2d.math3d.Vec3 { v(0.0,0.0,1.0) }
+fn shift(p: game2d.math3d.Vec3,d: game2d.math3d.Vec3,t: f64) -> game2d.math3d.Vec3 { p.add(d.scale(t)) }
+fn lerp3(a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,t: f64) -> game2d.math3d.Vec3 { shift(a,b.sub(a),t) }
+fn forward(yaw: f64) -> game2d.math3d.Vec3 { v(sin(yaw),0.0,cos(yaw)) }
+@derive(Copy)
+struct Frame { up: game2d.math3d.Vec3,right: game2d.math3d.Vec3,front: game2d.math3d.Vec3 }
+fn frame(up: game2d.math3d.Vec3,yaw: f64) -> Frame {
+    let right=up.cross(forward(yaw)).normalized()
+    Frame {up,right,front:right.cross(up)}
+}
+@derive(Copy)
+struct Leg { hip: game2d.math3d.Vec3,knee: game2d.math3d.Vec3,ankle: game2d.math3d.Vec3,arch: game2d.math3d.Vec3,foot: game2d.math3d.Vec3 }
+@derive(Copy)
+struct Arm { shoulder: game2d.math3d.Vec3,elbow: game2d.math3d.Vec3,wrist: game2d.math3d.Vec3,lower: game2d.math3d.Vec3,sign: f64 }
+struct Pose {
+    centre: game2d.math3d.Vec3
+    hips: Frame
+    spine: game2d.math3d.Vec3
+    chest: Frame
+    collar: game2d.math3d.Vec3
+    head: game2d.math3d.Vec3
+    face: Frame
+    legs: Vec<Leg> = []
+    arms: Vec<Arm> = []
+    turn: f64
+}
+
+// Solve each knee in its own flexion plane with both soles on the deck.
+fn knee(hip: game2d.math3d.Vec3,ankle: game2d.math3d.Vec3,pole: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+    let delta=ankle.sub(hip)
+    let axis=delta.normalized()
+    let across=shift(pole,axis,-axis.dot(pole)).normalized()
+    let along=(sq(0.435)-sq(0.414)+delta.len_sq())/(2.0*std.f64.sqrt(delta.len_sq()))
+    let height=std.f64.sqrt(max(0.0,sq(0.435)-sq(along)))
+    shift(shift(hip,axis,along),across,height)
+}
+fn Game.pose(g: Game) -> Pose {
+    let s=g.rider
+    let turn=clamp(if g.mode==OPEN {g.ocean.turn} else {s.angle*1.55},-1.0,1.0)
+    let side=abs(turn)
+    let air=clamp(4.0*s.air,0.0,1.0)
+    let roll=s.roll
+    if g.mode==BARREL {
+        let q=g.barrel.swell
+        let x=min(0.0,s.x)
+        roll=std.f64.atan(q.y*x/(q.x*std.f64.sqrt(sq(q.x)-sq(x))))
+    }
+    let bank=clamp(roll,-0.78,0.78)*(1.0-0.73*air)
+    let pitch=clamp(s.pitch,-0.68,0.68)*(1.0-air)
+    let load=clamp((s.speed-8.0)/8.0,-0.7,1.0)
+    let bend=clamp(0.17+0.43*side+0.75*s.crouch+0.82*s.landing+0.13*load+
+        0.22*abs(pitch)+0.043*sin(s.time()*3.5),0.0,1.0)
+    let centre=v(-0.105-0.087*bend+0.116*turn+0.13*bank,0.799-0.216*bend,
+        -0.068+0.044*load+0.055*pitch-0.025*side)
+    let hips=frame(axis_y(),1.23+0.16*turn)
+    let spine=v(0.114+0.47*turn+0.8*bank+0.12*bend,1.0-0.28*bend,
+        0.365+0.49*bend+0.57*pitch+0.052*load).normalized()
+    let chest=frame(spine,0.69+0.45*turn-0.12*bend)
+    let collar=shift(centre,spine,0.55)
+    let face=frame(v(0.047+0.52*bank+0.12*turn,1.0,0.04+0.21*bend+0.56*pitch).normalized(),0.14+0.69*turn)
+    let head=shift(shift(shift(collar,spine,0.066),face.up,0.122),face.front,0.068)
+    let pose=Pose {centre,hips,spine,chest,collar,face,head,turn}
+    for i in 0u64..2u64 {
+        let lead=i==0
+        let sign=if lead {-1.0} else {1.0}
+        let foot=if lead {forward(0.79)} else {shift(forward(1.55),axis_y(),-0.07-0.24*bend).normalized()}
+        let arch=if lead {v(0.0,0.057,0.245)} else {v(0.0,0.063-foot.y*0.093,-0.421)}
+        let ankle=shift(shift(arch,axis_y(),0.081),foot,-0.056)
+        let hip=shift(centre,hips.right,sign*0.096)
+        let pole=if lead {v(0.96+0.19*turn,-0.26,0.78)} else {v(0.57+0.14*turn,-0.43,0.78+0.18*bend)}
+        pose.legs.push(Leg {hip,knee:knee(hip,ankle,pole),ankle,arch,foot})
+        let shoulder=shift(shift(collar,spine,-0.049),chest.right,0.193*sign)
+        let inside=turn*sign
+        let reach=if lead {0.46} else {-0.47}
+        let balance=0.06*sin(s.time()*2.7+sign)
+        let upper=v(sign*(0.72-0.33*inside-0.2*bend),-0.55-0.68*inside-0.18*bend+balance+
+            (if lead {0.14} else {-0.04}),reach-0.33+0.18*turn).normalized()
+        let lower=v(sign*(0.34-0.18*inside),-0.73-0.4*inside+0.21*air-balance+
+            (if lead {0.23} else {-0.05}),reach+0.77+0.12*bend).normalized()
+        let elbow=shift(shoulder,upper,0.31)
+        let wrist=shift(elbow,lower,0.269)
+        pose.arms.push(Arm {shoulder,elbow,wrist,lower,sign})
+    }
+    pose
+}

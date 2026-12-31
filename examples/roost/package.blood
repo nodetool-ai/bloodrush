@@ -1,0 +1,12 @@
+Package {
+    name: "game2d.roost"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "game2d.math3d" }
+        Dep { name: "game2d.physics3d" }
+        Dep { name: "game2d.render3d" }
+        Dep { name: "game2d.vehicle" }
+        Dep { name: "game2d.racing" }
+    ]
+    ffi: Ffi { symbols: ["roost_*"] }
+}

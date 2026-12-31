@@ -1,0 +1,64 @@
+namespace game2d.water
+
+test "still lake over a shelf stays balanced and dry land stays dry" {
+    let b = Basin { width: 8, height: 5 }
+    let a = Vec.filled<f64>(b.storage(),0.0)
+    for k in 0u64..40u64 {
+        a[9*k] = (k%8).to_f64()*0.25
+        a[9*k+1] = std.f64.max(0.0,1.0-a[9*k])
+    }
+    assert b.advance(mut a.slice_mut(0,b.storage()),0.2,64) == 0.0
+    for k in 0u64..40u64 {
+        assert a[9*k+1] == std.f64.max(0.0,1.0-a[9*k])
+        assert a[9*k+2] == 0.0 && a[9*k+3] == 0.0
+    }
+    assert b.sample(a.slice(0,b.storage()),8,0) is .None
+}
+
+test "a kick respects the timestep budget and conserves water at walls" {
+    let b = Basin { width: 12, height: 12 }
+    let a = Vec.filled<f64>(b.storage(),0.0)
+    for k in 0u64..144u64 { a[9*k+1] = 0.5 }
+    b.splash(mut a.slice_mut(0,b.storage()),0.0,0.0,0.6,3.0)
+    assert a[11] > 0.0
+    let rest = b.advance(mut a.slice_mut(0,b.storage()),0.3,1)
+    assert rest > 0.0 && rest < 0.3
+    assert b.advance(mut a.slice_mut(0,b.storage()),rest,128) == 0.0
+    let total = 0.0
+    for k in 0u64..144u64 {
+        assert a[9*k+1] >= 0.0
+        total += a[9*k+1]
+    }
+    assert std.f64.abs(total-72.0) < 1e-10
+}
+
+test "foam launched above the surface settles, slows and dissolves" {
+    let f=Foam.new(3)
+    f.emit(FoamParticle {x:0.0,z:0.0,vx:2.0,vz:1.0,life:1.0,diameter:0.2,opacity:0.7,seed:0.3,rise:1.8})
+    f.advance(0.1)
+    assert f.particles.len()==1
+    let flying=f.particles[0]
+    assert flying.x==0.2 && flying.z==0.1 && flying.lift>0.1
+    f.advance(0.3)
+    assert f.particles[0].lift==0.0 && f.particles[0].rise==0.0
+    f.advance(0.1)
+    assert f.particles[0].vx>0.0 && f.particles[0].vx<2.0
+    f.advance(0.5)
+    assert f.particles.len()==0
+}
+
+test "foam capacity is bounded and surviving particles retain their motion" {
+    let f=Foam.new(2)
+    let p=FoamParticle {x:0.0,z:0.0,vx:1.0,vz:0.0,life:0.5,diameter:0.2,opacity:0.7,seed:0.3}
+    f.emit(p)
+    f.emit(p)
+    p.life=1.5
+    p.x=5.0
+    f.emit(p)
+    assert f.particles.len()==2
+    f.advance(0.6)
+    assert f.particles.len()==1 && f.particles[0].x==5.6
+    let empty=Foam.new(0)
+    empty.emit(p)
+    assert empty.particles.len()==0
+}

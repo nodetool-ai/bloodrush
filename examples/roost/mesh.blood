@@ -1,0 +1,26 @@
+namespace game2d.roost
+
+// Finishes, decal layers and hardware specific to the buggy.
+fn paint(rgb: u32) -> game2d.render3d.Paint { game2d.render3d.Paint {rgb} }
+fn finish(rgb: u32,id: u32) -> game2d.render3d.Paint { game2d.render3d.Paint {rgb,finish:id} }
+fn metal(rgb: u32) -> game2d.render3d.Paint { finish(rgb,1) }
+fn lacquer(rgb: u32) -> game2d.render3d.Paint { finish(rgb,2) }
+fn rubber() -> game2d.render3d.Paint { finish(0x28272a,3) }
+fn carbon() -> game2d.render3d.Paint { finish(0x35373b,4) }
+fn team() -> game2d.render3d.Paint { finish(0xffffff,5) }
+fn tint() -> game2d.render3d.Paint { finish(0x172935,6) }
+fn neon(rgb: u32) -> game2d.render3d.Paint { finish(rgb,7) }
+fn label(id: u32) -> game2d.render3d.Paint { finish(0xffffff,32+id) }
+fn black() -> game2d.render3d.Paint { paint(0x212329) }
+fn nylon() -> game2d.render3d.Paint { paint(0x32353b) }
+fn iron() -> game2d.render3d.Paint { metal(0x51555f) }
+fn brass() -> game2d.render3d.Paint { metal(0xf0af45) }
+fn alloy() -> game2d.render3d.Paint { metal(0xc3c8d0) }
+fn steel() -> game2d.render3d.Paint { metal(0x8c939b) }
+fn red() -> game2d.render3d.Paint { metal(0xe2361c) }
+
+fn screw(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,n: game2d.math3d.Vec3,r: f64) {
+    if !m.detail { return }
+    m.taper(p,shift(p,n,0.42*r),r,r*0.87,9,steel())
+    m.taper(shift(p,n,0.415*r),shift(p,n,0.441*r),0.47*r,0.47*r,6,paint(0x121314))
+}

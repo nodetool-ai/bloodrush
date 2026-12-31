@@ -1,0 +1,61 @@
+namespace game2d.render3d
+
+/// +Y follows the segment. The hint fixes the roll by indicating local +Z.
+/// Coincident endpoints return an untranslated basis at a.
+pub fn Pose.between(a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,hint: game2d.math3d.Vec3) -> Pose {
+    let y=b.sub(a).normalized()
+    if y.len_sq()==0.0 { return Pose {pos:a} }
+    let up=hint.normalized()
+    if up.len_sq()==0.0 || std.f64.abs(y.dot(up))>0.995 {
+        up=if std.f64.abs(y.x)<0.995 { point(1.0,0.0,0.0) } else { point(0.0,0.0,1.0) }
+    }
+    let x=y.cross(up).normalized()
+    Pose {pos:a,x,y,z:x.cross(y)}
+}
+
+/// Stretch a +Y link from its rest length between two moving attachments.
+/// A zero length link collapses along Y. Twist is in radians about +Y.
+pub fn Pose.link(a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,rest: f64,twist: f64) -> Pose {
+    let f=Pose.between(a,b,point(0.0,0.0,1.0))
+    let scale=if rest>0.0 { b.sub(a).length()/rest } else { 0.0 }
+    Pose {pos:a,x:f.x.rotated(f.y,twist),y:f.y.scale(scale),z:f.z.rotated(f.y,twist)}
+}
+
+fn write_column(mut out: [f32],k: u64,v: game2d.math3d.Vec3,w: f64) {
+    out[k]=v.x.to_f32()
+    out[k+1]=v.y.to_f32()
+    out[k+2]=v.z.to_f32()
+    out[k+3]=w.to_f32()
+}
+
+/// Write a column-major affine transform into the selected palette slot.
+/// Only translation is converted to world units. Short buffers are untouched.
+pub fn Pose.write_matrix(p: Pose,mut out: [f32],slot: u64,units: f64) -> bool {
+    if slot>=out.len()/16 { return false }
+    let k=slot*16
+    write_column(mut out,k,p.x,0.0)
+    write_column(mut out,k+4,p.y,0.0)
+    write_column(mut out,k+8,p.z,0.0)
+    write_column(mut out,k+12,p.pos.scale(units),1.0)
+    true
+}
+
+/// Azimuth and elevation are in radians, measured from +Z toward +X and +Y.
+pub fn Camera.orbit(target: game2d.math3d.Vec3,az: f64,el: f64,distance: f64,fov_y: f64) -> Camera {
+    let dir=point(std.f64.sin(az),0.0,std.f64.cos(az)).scale(std.f64.cos(el)).add(point(0.0,std.f64.sin(el),0.0))
+    Camera {eye:target.offset(dir,distance),target,fov_y}
+}
+
+/// Write eye and vertical FOV in degrees, then padded target and up vectors.
+pub fn Camera.write_view(c: Camera,mut out: [f32]) -> bool {
+    if out.len()<12 { return false }
+    write_column(mut out,0,c.eye,c.fov_y*180.0/std.f64.PI)
+    write_column(mut out,4,c.target,0.0)
+    write_column(mut out,8,c.up,0.0)
+    true
+}
+
+/// Rigidly mount a camera using local-space eye and aim points.
+pub fn Camera.attached(body: Pose,eye: game2d.math3d.Vec3,target: game2d.math3d.Vec3,fov_y: f64) -> Camera {
+    Camera {eye:body.point(eye),target:body.point(target),up:body.y,fov_y}
+}

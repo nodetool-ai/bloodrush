@@ -1,0 +1,193 @@
+namespace game2d.racing
+
+/// Road geometry in metres and the design speed profile in SI units.
+/// Zero roughness, berm, bank gain and width variation give a smooth strip.
+pub struct Road {
+    pub spacing: f64 = 0.086
+    pub half: f64 = 2.1
+    pub variation: f64 = 0.0
+    pub bank_gain: f64 = 0.46
+    pub bank_limit: f64 = 0.127
+    pub berm: f64 = 1.0
+    pub roughness: f64 = 1.0
+    pub grip: f64 = 1.16
+    pub loose: f64 = 0.23
+    pub rolling: f64 = 0.031
+    pub shoulder: f64 = 1.0
+    pub lateral_accel: f64 = 8.03
+    pub braking: f64 = 6.86
+    pub min_speed: f64 = 3.82
+    pub max_speed: f64 = 16.2
+}
+
+fn Road.valid(r: Road) -> bool {
+    if r.half<=abs(r.variation) || r.min_speed>r.max_speed || r.grip<=0.0 || r.lateral_accel<=0.0 { return false }
+    let params=[r.half,abs(r.variation),abs(r.bank_gain),r.bank_limit,r.berm,r.roughness,r.grip,r.loose,
+        r.rolling,r.shoulder,r.lateral_accel,r.braking,r.min_speed,r.max_speed]
+    for x in params { if !std.f64.is_finite(x) || x<0.0 { return false } }
+    true
+}
+
+pub fn tabletop(s: f64,base: f64,ramp: f64,top: f64,down: f64,height: f64) -> f64 {
+    if ramp<=0.0 || down<=0.0 || top<0.0 { return 0.0 }
+    let start=s-base
+    let end=ramp+top
+    if start<=0.0 || start>=end+down { return 0.0 }
+    height*smooth(0.0,ramp,start)*(1.0-smooth(end,end+down,start))
+}
+pub fn rollers(s: f64,period: f64,count: f64,height: f64) -> f64 {
+    if period<=0.0 || s<0.0 || s>period*count { return 0.0 }
+    height*sq(sin(PI*s/period))
+}
+
+@derive(Copy)
+pub struct Station {
+    pub p: game2d.math3d.Vec3
+    pub f: game2d.math3d.Vec3 = game2d.math3d.Vec3 { z:1.0 }
+    pub curve: f64 = 0.0
+    pub bank: f64 = 0.0
+    pub speed: f64 = 17.0
+    pub half: f64 = 2.1
+    pub s: f64 = 0.0
+    pub roughness: f64 = 1.0
+    pub berm: f64 = 1.0
+}
+pub struct Course {
+    pub profile: Road
+    pub nodes: Vec<Station> = []
+    // Dense shoulders for the kerbs. Physics and graphics share the positions
+    // and diagonal of every triangle, including those across the lap seam.
+    pub edge: Vec<f64> = [-1.0,-0.965,-0.918,-0.875,-0.833,-0.788,-0.736,-0.661,-0.56,-0.44,-0.30,-0.15,
+        0.0,0.15,0.30,0.44,0.56,0.661,0.736,0.788,0.833,0.875,0.918,0.965,1.0]
+    pub road: Vec<game2d.math3d.Vec3> = []
+    pub length: f64
+    pub step: f64
+}
+
+/// Make a closed circuit using only the control point elevations.
+pub fn Course.closed(path: [game2d.math3d.Vec3],profile: Road) -> Option<Course> {
+    Course.build(path,profile,{ _s,_length => 0.0 })
+}
+
+/// Add a height function, evaluated exactly once per station at construction.
+/// It receives the distance along the circuit and the complete horizontal length.
+pub fn Course.build(path: [game2d.math3d.Vec3],profile: Road,relief: (f64,f64) -> f64) -> Option<Course> {
+    if !profile.valid() { return .None }
+    let .Some(curve)=game2d.math3d.ClosedPath.sample(path,profile.spacing,96) else { return .None }
+    let count=curve.points.len()
+    let length=curve.length
+    let step=curve.step
+    let course=Course {profile:profile.clone(),length,step,nodes:Vec.with_capacity<Station>(count)}
+    course.road=Vec.with_capacity<game2d.math3d.Vec3>(count*course.edge.len())
+    let cycles=floor(length/(TAU*4.0)+0.5)
+    for i in 0..count {
+        let s=i.to_f64()*step
+        let p=curve.points[i]
+        p.y+=relief(s,length)
+        if !std.f64.is_finite(p.y) { return .None }
+        course.nodes.push(Station {p,s,half:profile.half+profile.variation*sin(TAU*cycles*s/length),
+            berm:profile.berm,roughness:profile.roughness*smooth(0.0,0.7,min(s,length-s))})
+    }
+    for i in 0..count {
+        let a=course.nodes[(i+count-1)%count].p
+        let b=course.nodes[(i+1)%count].p
+        course.nodes[i].f=planar(b.sub(a)).normalized()
+        if course.nodes[i].f.len_sq()==0.0 { return .None }
+    }
+    let span=if count>=20 {9u64} else {(count-1)/2}
+    for i in 0..count {
+        let a=course.nodes[(i+count-span)%count].f
+        let b=course.nodes[(i+span)%count].f
+        let curve=atan2(left_of(a).dot(b),a.dot(b))/(2.0*span.to_f64()*step)
+        course.nodes[i].curve=curve
+        course.nodes[i].bank=clamp(-profile.bank_gain*curve,-profile.bank_limit,profile.bank_limit)
+        let limit=sqrt(profile.lateral_accel/max(abs(curve),0.000001))
+        course.nodes[i].speed=clamp(limit,profile.min_speed,profile.max_speed)
+        let a=course.nodes[i]
+        for side in course.edge { course.road.push(a.point(a.half*side)) }
+    }
+    // A backwards braking pass anticipates tight turns beyond the next apex.
+    for j in 1..=count*2 {
+        let i=count-1-(j-1)%count
+        let next=course.nodes[(i+1)%count].speed
+        let maximum=sqrt(next*next+2.0*profile.braking*step)
+        if course.nodes[i].speed>maximum { course.nodes[i].speed=maximum }
+    }
+    .Some(move course)
+}
+pub fn Course.at(c: Course,s: f64) -> Station {
+    let x=wrap(s,c.length)/c.step
+    let i=floor(x).to_u64()%c.nodes.len()
+    let t=x-floor(x)
+    let a=c.nodes[i]
+    let b=c.nodes[(i+1)%c.nodes.len()]
+    Station {p:blend(a.p,b.p,t),f:blend(a.f,b.f,t).normalized(),
+        curve:mix(a.curve,b.curve,t),bank:mix(a.bank,b.bank,t),
+        speed:mix(a.speed,b.speed,t),half:mix(a.half,b.half,t),s:wrap(s,c.length),
+        berm:a.berm,roughness:mix(a.roughness,b.roughness,t)}
+}
+pub fn Station.offset(a: Station,p: game2d.math3d.Vec3) -> f64 { left_of(a.f).dot(p.sub(a.p)) }
+pub fn Station.project(a: Station,p: game2d.math3d.Vec3) -> f64 {
+    a.f.dot(p.sub(a.p))/max(0.39,1.0-a.curve*a.offset(p))
+}
+pub fn Course.locate(c: Course,p: game2d.math3d.Vec3,hint: f64) -> f64 {
+    let a=c.at(hint)
+    let s=hint+clamp(a.project(p),-1.0,1.0)
+    s+clamp(c.at(s).project(p),-0.35,0.35)
+}
+pub fn Station.height(a: Station,x: f64) -> f64 {
+    let side=abs(x)/a.half
+    let rough=smooth(0.41,1.03,side)
+    let berm=sq(max(0.0,side-0.7))*(0.31+0.46*abs(a.curve))
+    // Shallow sinusoidal washboard, ruts and a ridged inside kerb. The
+    // renderer samples this exact profile when constructing the track.
+    let noise=(0.0011+0.0039*rough)*(sin(a.s*6.14+x*3.1)+0.56*sin(17.2*a.s-6.82*x))
+    let curb=if side>0.78 {
+        0.018*smooth(0.105,0.223,a.curve*x)*smooth(0.78,0.89,side)*(0.73+0.27*cos(18.0*a.s))
+    } else {0.0}
+    a.p.y+a.bank*x+a.berm*berm+a.roughness*(noise+curb)
+}
+pub fn Station.point(a: Station,x: f64) -> game2d.math3d.Vec3 {
+    let p=shift(a.p,left_of(a.f),x)
+    p.y=a.height(x)
+    p
+}
+pub fn Course.ground(c: Course,s: f64,x: f64) -> game2d.vehicle.Ground {
+    let f=wrap(s,c.length)/c.step
+    let i=floor(f).to_u64()%c.nodes.len()
+    let a=c.nodes[i]
+    let next=(i+1)%c.nodes.len()
+    let t=f-floor(f)
+    let width=c.edge.len()
+    let side=x/mix(a.half,c.nodes[next].half,t)
+    let loose=c.profile.shoulder*smooth(0.48,0.98,abs(side))
+    let lo=0u64
+    let hi=width-1
+    while hi-lo>1 {
+        let mid=(lo+hi)/2
+        if side<c.edge[mid] { hi=mid } else { lo=mid }
+    }
+    let u=saturate((side-c.edge[lo])/(c.edge[hi]-c.edge[lo]))
+    let origin=c.road[i*width+lo]
+    let end=c.road[next*width+hi]
+    let corner=if u<=t {c.road[next*width+lo]} else {c.road[i*width+hi]}
+    let along=if u<=t {corner.sub(origin)} else {end.sub(corner)}
+    let across=if u<=t {end.sub(corner)} else {corner.sub(origin)}
+    let normal=along.cross(across).normalized()
+    let p=origin.add(along.scale(t)).add(across.scale(u))
+    let grip=c.profile.grip-0.36*loose-0.046*c.profile.roughness*sin(a.s*0.78+2.12*x)
+    game2d.vehicle.Ground {point:p,normal,grip:max(0.0,grip),loose:saturate(c.profile.loose+0.76*loose),
+        rolling:c.profile.rolling+loose*0.095}
+}
+
+/// Approximate horizontal distance to the centreline, for placing scenery.
+pub fn Course.clearance(c: Course,p: game2d.math3d.Vec3,stride: u64) -> f64 {
+    let nearest=planar(c.nodes[0].p.sub(p)).len_sq()
+    let i=0u64
+    while i<c.nodes.len() {
+        let a=c.nodes[i]
+        nearest=min(nearest,planar(a.p.sub(p)).len_sq())
+        i+=if stride>0 && stride<c.nodes.len() {stride} else {1u64}
+    }
+    sqrt(nearest)
+}

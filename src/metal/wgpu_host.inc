@@ -12,6 +12,7 @@
 #include <SDL3/SDL.h>
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
+#include "wgpu_pass.h"
 
 static WGPUInstance wgpuInst;
 static WGPUAdapter wgpuAdapter;
@@ -599,7 +600,7 @@ static void updateLetterboxRect(bool resizable) {
     platformUpdateSurfaceLayout(sdlWindow, g2Width, g2Height, resizable);
 }
 
-static int setupRenderer(uint64_t w, uint64_t h, const char *shader, const char *path, bool use3d) {
+static int setupRenderer(uint64_t w, uint64_t h, const char *shader, const char *path, bool use3d, bool custom) {
     profEnsureEnv();
     if (!w || !h || w > 8192 || h > 8192 || w * h > 16777216)
         return report("invalid render target size");
@@ -611,7 +612,7 @@ static int setupRenderer(uint64_t w, uint64_t h, const char *shader, const char 
         capturePath = strdup(path);
         if (!capturePath) return 1;
         if (ensureWgpuDevice() != 0) return 1;
-        if (use3d ? setup3d(w, h) : setup2d(w, h, shader)) return 1;
+        if (!custom && (use3d ? setup3d(w, h) : setup2d(w, h, shader))) return 1;
         outputTex = makeTex2d(g2Width, g2Height, g2SurfaceFormat, 1,
             WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc);
         outputView = makeView2d(outputTex, g2SurfaceFormat);
@@ -651,10 +652,10 @@ static int setupRenderer(uint64_t w, uint64_t h, const char *shader, const char 
         }
     }
     SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (resizable) flags |= SDL_WINDOW_RESIZABLE;
+    if (resizable && !custom) flags |= SDL_WINDOW_RESIZABLE;
     sdlWindow = SDL_CreateWindow("Game2D • WebGPU", initW, initH, flags);
     if (!sdlWindow) return report(SDL_GetError());
-    if (resizable) {
+    if (resizable && !custom) {
         SDL_SetWindowMinimumSize(sdlWindow, 480, (int)(480.0 * (double)h / (double)w));
         SDL_SetWindowAspectRatio(sdlWindow, (float)w / (float)h, (float)w / (float)h);
     }
@@ -721,12 +722,36 @@ static int setupRenderer(uint64_t w, uint64_t h, const char *shader, const char 
     }
 #endif
 
-    if (use3d ? setup3d(w, h) : setup2d(w, h, shader)) return 1;
+    if (!custom && (use3d ? setup3d(w, h) : setup2d(w, h, shader))) return 1;
     updateLetterboxRect(resizable);
     windowOpen = true;
     windowFocused = true;
     nextFrameTime = 0.0;
     return 0;
+}
+
+int g2_open_pass(G2Context *ctx, uint32_t w, uint32_t h, const char *path) {
+    if (!ctx || rendererOpen) return report("invalid custom renderer");
+    rendererOpen = true;
+    if (setupRenderer(w, h, NULL, path, true, true)) {
+        g2_close();
+        return 1;
+    }
+    *ctx = (G2Context){wgpuDev, wgpuQueue, wgpuAdapter, g2SurfaceFormat, sdlWindow};
+    return 0;
+}
+
+int g2_begin_pass(G2Frame *frame) {
+    *frame = (G2Frame){0};
+    int status = acquireTargetView(&frame->target, &frame->surface);
+    if (!status) frame->encoder = wgpuDeviceCreateCommandEncoder(wgpuDev, NULL);
+    return status;
+}
+
+int g2_finish_pass(G2Frame *frame) {
+    int status = finishWgpuFrame(frame->encoder, frame->target, frame->surface);
+    *frame = (G2Frame){0};
+    return status;
 }
 
 static int openRenderer(uint64_t w, uint64_t h, const char *s, size_t n,
@@ -736,7 +761,7 @@ static int openRenderer(uint64_t w, uint64_t h, const char *s, size_t n,
     char *path = m ? copyCStr(p, m) : NULL;
     if ((n && !shader) || (m && !path)) { free(shader); free(path); return report("invalid UTF-8 path"); }
     rendererOpen = true;
-    int status = setupRenderer(w, h, shader, path, use3d);
+    int status = setupRenderer(w, h, shader, path, use3d, false);
     free(shader);
     free(path);
     if (status) g2_close();

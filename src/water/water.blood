@@ -1,0 +1,144 @@
+namespace game2d.water
+
+/// Row-major cells. Each holds bed elevation, depth, X/Z discharge,
+/// foam mass and four scratch values. Positions are in metres.
+@derive(Copy)
+pub struct Basin {
+    pub width: u64
+    pub height: u64
+    pub spacing: f64 = 0.1
+    pub gravity: f64 = 9.81
+    pub drag: f64 = 0.18
+}
+
+pub fn Basin.storage(b: Basin) -> u64 { b.width*b.height*9 }
+
+priv fn inverse(h: f64) -> f64 {
+    if h <= 0.00001 { return 0.0 }
+    1.0/h
+}
+
+/// Radial velocity kick with compact support. Leaves volume unchanged.
+pub fn Basin.splash(b: Basin, mut a: [f64], x: f64, z: f64, radius: f64, speed: f64) {
+    if radius <= 0.0 || a.len() != b.storage() { return }
+    for k in 0..b.width*b.height {
+        let i = k*9
+        let dx = ((k%b.width).to_f64()*b.spacing-x)/radius
+        let dz = ((k/b.width).to_f64()*b.spacing-z)/radius
+        let w = 1.0-dx*dx-dz*dz
+        if w > 0.0 {
+            let kick = 3.5*speed*w*w*a[i+1]
+            a[i+2] += dx*kick
+            a[i+3] += dz*kick
+        }
+    }
+}
+
+// Reflect normal discharge at a slip wall. Rest pressure has already
+// been subtracted on every face of the control volume.
+priv fn wall(b: Basin, mut a: [f64], i: u64, n: u64, sign: f64) {
+    let q = a[i+n]
+    let u = q*inverse(a[i+1])
+    a[i+n+4] -= q*(sign*u+std.f64.abs(u)+std.f64.sqrt(b.gravity*a[i+1]))
+}
+
+// Hydrostatic reconstruction over the higher bed, followed by a
+// two-wave HLL flux. Compute each shared face once for both cells.
+priv fn face(b: Basin, mut a: [f64], i: u64, j: u64, n: u64) {
+    let t = 5u64-n
+    let bed = std.f64.max(a[i],a[j])
+    let l = std.f64.max(0.0,a[i]+a[i+1]-bed)
+    let r = std.f64.max(0.0,a[j]+a[j+1]-bed)
+    if l == 0.0 && r == 0.0 {
+        if a[i+1] > 0.0 { wall(b,mut a,i,n,1.0) }
+        if a[j+1] > 0.0 { wall(b,mut a,j,n,-1.0) }
+        return
+    }
+    let il = inverse(a[i+1])
+    let ir = inverse(a[j+1])
+    let u = a[i+n]*il
+    let v = a[j+n]*ir
+    let cl = std.f64.sqrt(b.gravity*l)
+    let cr = std.f64.sqrt(b.gravity*r)
+    let plus = std.f64.max(0.0,std.f64.max(u+cl,v+cr))
+    let minus = std.f64.max(0.0,std.f64.max(cl-u,cr-v))
+    let inv = 1.0/(plus+minus)
+    let left = plus*(u+minus)*l*inv
+    let right = minus*(v-plus)*r*inv
+    let flux = left+right
+    let adv = left*u+right*v
+    let pressure = 0.5*b.gravity*(l-r)*(l+r)*inv
+    // Pressure differences include the bed source, preserving still lakes.
+    a[i+5] -= flux
+    a[j+5] += flux
+    a[i+n+4] -= adv-minus*pressure
+    a[j+n+4] += adv+plus*pressure
+    let donor = if flux >= 0.0 { i } else { j }
+    let transport = flux*inverse(a[donor+1])
+    let shear = transport*a[donor+t]
+    let foam = transport*a[donor+4]
+    a[i+t+4] -= shear
+    a[j+t+4] += shear
+    a[i+8] -= foam
+    a[j+8] += foam
+}
+
+/// Advance up to seconds, returning unconsumed time if the substep
+/// budget runs out. Use the same budget and time step for replay.
+pub fn Basin.advance(b: Basin, mut a: [f64], seconds: f64, budget: u64) -> f64 {
+    let remaining = seconds
+    if a.len() != b.storage() || b.spacing <= 0.0 || b.gravity <= 0.0 { return remaining }
+    for _ in 0..budget {
+        if remaining <= 0.0 { break }
+        let fastest = 0.00001
+        for k in 0..b.width*b.height {
+            let i = k*9
+            let h = a[i+1]
+            let speed = std.f64.max(std.f64.abs(a[i+2]),std.f64.abs(a[i+3]))*inverse(h)
+            fastest = std.f64.max(fastest,speed+std.f64.sqrt(b.gravity*h))
+            for s in 5u64..9u64 { a[i+s] = 0.0 }
+        }
+        let dt = std.f64.min(remaining,0.42*b.spacing/fastest)
+        let ratio = dt/b.spacing
+        for k in 0..b.width*b.height {
+            let i = k*9
+            if k%b.width == 0 { wall(b,mut a,i,2,-1.0) }
+            if k < b.width { wall(b,mut a,i,3,-1.0) }
+            if k%b.width+1 < b.width { face(b,mut a,i,i+9,2) }
+            else { wall(b,mut a,i,2,1.0) }
+            if k+b.width < b.width*b.height { face(b,mut a,i,i+b.width*9,3) }
+            else { wall(b,mut a,i,3,1.0) }
+        }
+        for k in 0..b.width*b.height {
+            let i = k*9
+            let h = std.f64.max(0.0,a[i+1]+ratio*a[i+5])
+            let damping = if h > 0.00001 { 1.0/(1.0+dt*b.drag) } else { 0.0 }
+            a[i+1] = h
+            a[i+2] = (a[i+2]+ratio*a[i+6])*damping
+            a[i+3] = (a[i+3]+ratio*a[i+7])*damping
+            // Advect foam as a passive tracer, seed in strong compression.
+            let source = std.f64.max(0.0,a[i+5]/b.spacing-0.8*h)
+            a[i+4] = std.f64.clamp((a[i+4]+ratio*a[i+8]+dt*source)/(1.0+dt*1.6),0.0,h)
+        }
+        remaining -= dt
+    }
+    remaining
+}
+
+@derive(Copy)
+pub struct Sample {
+    pub surface: f64
+    pub depth: f64
+    pub vx: f64
+    pub vz: f64
+    pub foam: f64
+}
+
+/// Query a cell for gameplay, buoyancy or rendering.
+pub fn Basin.sample(b: Basin, a: [f64], column: u64, row: u64) -> Option<Sample> {
+    if column >= b.width || row >= b.height || a.len() != b.storage() { return .None }
+    let i = (row*b.width+column)*9
+    let h = a[i+1]
+    let inv = inverse(h)
+    .Some(Sample { surface: a[i]+h, depth: h, vx: a[i+2]*inv, vz: a[i+3]*inv, foam: a[i+4]*inv })
+}

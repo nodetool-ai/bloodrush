@@ -1,0 +1,200 @@
+namespace game2d.sunbreak
+
+const OPEN: u32 = 0
+const BARREL: u32 = 1
+const REEF: u32 = 2
+
+// One independent game per handle. No JS-owned solver storage, clocks or RNG.
+struct Game {
+    mode: u32
+    rider: Rider = Rider {}
+    ocean: Ocean
+    barrel: Barrel
+    reef: Reef = Reef {}
+    water: Water
+    foam: Whitewater
+}
+fn Game.new(mode: u32,seed: u32) -> Game {
+    let g=Game {mode,foam:Whitewater.new(mode,seed),water:Water.new(),ocean:Ocean {seed},barrel:Barrel {seed}}
+    if mode==OPEN { g.ocean.start(mut g.rider,g.water) }
+    else if mode==BARREL { g.barrel.start(mut g.rider,mut g.water) }
+    else { g.reef.start(mut g.water) }
+    // Give the break a short history on the first frame.
+    if mode!=REEF {
+        for i in 0u64..36u64 {
+            g.foam.tick(g.rider,g.ocean,g.barrel,mode==OPEN,(35-i).to_f64()/60.0)
+        }
+    }
+    g
+}
+fn Game.update(mut g: Game,input: Controls) -> bool {
+    if g.mode!=REEF {
+        let ok=if g.mode==OPEN {g.ocean.step(mut g.rider,mut g.water,input)}
+            else {g.barrel.step(mut g.rider,mut g.water,input)}
+        if ok { g.foam.tick(g.rider,g.ocean,g.barrel,g.mode==OPEN,0.0) }
+        return ok
+    }
+    if g.reef.over() { return true }
+    if input.demo && g.reef.ticks>=269 {
+        g.reef=Reef {}
+        g.foam=Whitewater.new(REEF,g.ocean.seed)
+        g.reef.start(mut g.water)
+        return true
+    }
+    if !g.reef.step(mut g.water,input) { return false }
+    g.foam.reef(g.reef,g.water)
+    true
+}
+
+@export("sunbreak_new")
+pub fn create(mode: u32,seed: u32) -> u64 {
+    if mode>REEF { return 0u64 }
+    std.hot.box_new_shared(Game.new(mode,seed))
+}
+@export("sunbreak_drop")
+pub fn destroy(handle: u64) -> bool { std.hot.try_box_drop<Game>(handle) }
+
+@export("sunbreak_step")
+pub fn step(handle: u64,steer: f64,drive: f64,flags: u32,target: f64,look: f64,zoom: f64,energy: f64) -> bool {
+    let input=Controls {steer,drive,look,zoom,energy,tuck:(flags & 1)!=0,
+        jump:(flags & 2)!=0,high:(flags & 4)!=0,demo:(flags & 8)!=0,
+        target:if (flags & 16)!=0 {.Some(target)} else {.None}}
+    std.hot.try_with_box_mut<Game,bool>(handle,{ mut g => g.update(input) }) ?? false
+}
+
+// The browser decodes these records in sunbreak.mjs. f64 preserves world
+// coordinates for distant islands. WebGL streams have separate f32 buffers.
+fn put(mut out: [f64],i: u64,q: game2d.math3d.Vec4) {
+    out[i]=q.x; out[i+1]=q.y; out[i+2]=q.z; out[i+3]=q.w
+}
+fn Ocean.write(o: Ocean,mut out: [f64]) {
+    put(mut out,16,quad(o.x,o.z,o.distance,o.heading))
+    put(mut out,20,quad(o.course,o.turn,o.energy,o.yaw))
+    put(mut out,24,quad(o.tilt,o.high,o.look,o.zoom))
+    out[28]=o.col.to_f64()*232.0
+    out[29]=o.row.to_f64()*232.0
+    out[30]=o.land.len().to_f64()
+    for i in 0..o.waves.len() { put(mut out,32+4*i,o.waves[i]) }
+    for i in 0..o.trail.len() {
+        let q=o.trail[i]
+        put(mut out,96+4*i,quad(q.x-o.x,q.y-o.z,q.z,q.w))
+    }
+    for i in 0..o.land.len() {
+        let a=o.land[i]
+        let k=224+7*i
+        put(mut out,k,quad(a.x,a.z,a.r,a.h))
+        out[k+4]=a.phase; out[k+5]=a.id.to_f64(); out[k+6]=bit(a.near)
+    }
+}
+fn Barrel.write(b: Barrel,mut out: [f64]) {
+    put(mut out,16,quad(b.travel,b.lead,b.offset,b.score))
+    put(mut out,20,quad(bit(b.bonus),b.spray,b.trick.to_f64(),b.points))
+    out[24]=b.timer.to_f64()
+    put(mut out,28,b.swell)
+    for i in 0u64..21u64 { put(mut out,32+i*4,b.track(i)) }
+}
+fn Reef.write(r: Reef,mut out: [f64]) {
+    put(mut out,0,quad(r.x,r.vx,r.ticks.to_f64(),r.scroll))
+    put(mut out,4,quad(r.lives.to_f64(),r.score.to_f64(),r.combo.to_f64(),r.air.to_f64()))
+    put(mut out,8,quad(r.cooldown.to_f64(),r.invuln.to_f64(),r.speed,bit(r.over())))
+    put(mut out,12,quad(r.rings.len().to_f64(),r.rocks.len().to_f64(),r.spray.len().to_f64(),r.notices.len().to_f64()))
+    out[16]=RIDER_Z
+    out[17]=DURATION.to_f64()
+    out[18]=DX
+    let k=19u64
+    for ring in r.rings {
+        out[k]=ring.x; out[k+1]=ring.z; out[k+2]=bit(ring.done); k+=3
+    }
+    for rock in r.rocks {
+        out[k]=rock.x; out[k+1]=rock.z; out[k+2]=rock.r; k+=3
+    }
+    for p in r.spray {
+        out[k]=p.x; out[k+1]=p.z; out[k+2]=p.life.to_f64(); k+=3
+    }
+    for p in r.notices {
+        out[k]=p.x; out[k+1]=p.points.to_f64(); out[k+2]=p.life.to_f64(); k+=3
+    }
+}
+
+fn Game.state(g: Game,mut out: [f64]) -> bool {
+    if g.mode==REEF { g.reef.write(mut out) }
+    else {
+        let r=g.rider
+        put(mut out,0,quad(r.time(),r.speed,r.air,r.pitch))
+        put(mut out,4,quad(r.roll,r.bank,r.landing,bit(r.ready())))
+        put(mut out,8,quad(r.x,r.y,r.angle,r.crouch))
+        put(mut out,12,quad(r.eye.x,r.eye.y,r.eye.z,g.water.u))
+        out[31]=g.water.w
+        if g.mode==OPEN { g.ocean.write(mut out) } else { g.barrel.write(mut out) }
+    }
+    true
+}
+@export("sunbreak_state")
+pub fn state(handle: u64,mut out: [f64]) -> bool {
+    if out.len()<2048 { return false }
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else { return false }
+    let ok=g.state(mut out)
+    std.hot.box_put(handle,move g)
+    ok
+}
+fn Game.surface(g: Game,mut out: [f32]) -> bool {
+    let reef=g.mode==REEF
+    let channels=if reef {4u64} else {2u64}
+    if out.len()<WIDTH*HEIGHT*channels { return false }
+    let a=g.water.a.slice(0,SIZE)
+    for k in 0..WIDTH*HEIGHT {
+        let i=k*9
+        let j=k*channels
+        let h=a[i+1]
+        out[j]=(a[i]+h).to_f32()
+        if reef {
+            out[j+1]=h.to_f32()
+            // A soft base of submerged air under the visible particles.
+            out[j+2]=(0.43*a[i+4]/max(0.001,h)).to_f32()
+            out[j+3]=a[i].to_f32()
+        } else { out[j+1]=(a[i+4]/max(0.01,h)).to_f32() }
+    }
+    true
+}
+@export("sunbreak_surface")
+pub fn surface(handle: u64,mut out: [f32]) -> bool {
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else { return false }
+    let ok=g.surface(mut out)
+    std.hot.box_put(handle,move g)
+    ok
+}
+fn Game.sections(g: Game,mut out: [f32]) -> bool {
+    if g.mode!=BARREL { return false }
+    for i in 0u64..385u64 {
+        let q=g.barrel.section(g.rider.time(),(i.to_f64()-40.0)/8.0)
+        out[i*4]=q.x.to_f32(); out[i*4+1]=q.y.to_f32()
+        out[i*4+2]=q.z.to_f32(); out[i*4+3]=q.w.to_f32()
+    }
+    true
+}
+@export("sunbreak_sections")
+pub fn sections(handle: u64,mut out: [f32]) -> bool {
+    if out.len()<1540 { return false }
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else { return false }
+    let ok=g.sections(mut out)
+    std.hot.box_put(handle,move g)
+    ok
+}
+
+// Kind 0 is the animated rider. Higher IDs select a one-based island in
+// the current chart. data[0] stores the float count, excluding the header.
+@export("sunbreak_mesh")
+pub fn mesh(handle: u64,kind: u32,detail: bool,mut data: [f32],mut indices: [u16]) -> u32 {
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else { return 0u32 }
+    let m=Mesh {data:Vec.with_capacity<f32>(100000),indices:Vec.with_capacity<u16>(54000)}
+    if kind==0 && g.mode!=REEF { m.surfer(g) }
+    else if kind>0 && kind.to_u64()<=g.ocean.land.len() {
+        m.terrain(g.ocean.land[kind.to_u64()-1],detail)
+    }
+    std.hot.box_put(handle,move g)
+    if data.len()<=m.data.len() || indices.len()<m.indices.len() { return 0u32 }
+    data[0]=m.data.len().to_f32()
+    for i in 0..m.data.len() { data[i+1]=m.data[i] }
+    for i in 0..m.indices.len() { indices[i]=m.indices[i] }
+    m.indices.len().to_u32()
+}

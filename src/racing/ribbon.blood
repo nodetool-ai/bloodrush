@@ -1,0 +1,27 @@
+namespace game2d.racing
+
+/// Emit the same positions and triangle diagonals queried by Course.ground.
+/// UVs are normalized signed offset and distance in metres. The final row
+/// repeats the seam for continuous UVs. Curvature can replace the AO channel.
+pub fn Course.ribbon(c: Course,mut m: game2d.render3d.IndexedMesh,material: game2d.render3d.Paint,curvature: bool) {
+    let width=c.edge.len()
+    let count=c.nodes.len()
+    for i in 0..=count {
+        let a=c.nodes[i%count]
+        let prev=c.nodes[(i+count-1)%count]
+        let next=c.nodes[(i+1)%count]
+        let s=i.to_f64()*c.step
+        let paint=material
+        if curvature { paint.ao=a.curve }
+        for j in 0..width {
+            let x=a.half*c.edge[j]
+            let p=c.road[(i%count)*width+j]
+            let left=a.point(x+0.033).sub(a.point(x-0.033))
+            let f=next.point(x).sub(prev.point(x))
+            let n=f.cross(left).normalized()
+            let k=m.count()
+            m.vertex(p,n,c.edge[j],s,paint)
+            if i>0 && j>0 { m.pair(k-1-width,k-1,k,k-width) }
+        }
+    }
+}

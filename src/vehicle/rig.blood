@@ -1,0 +1,91 @@
+namespace game2d.vehicle
+
+pub const REST: u32 = 0
+pub const ARTICULATE: u32 = 1
+pub const DROP: u32 = 2
+pub const DYNO: u32 = 3
+pub const DRUM_RADIUS: f64 = 0.036
+
+/// A coupled pair of drums on one axle. Speed is linear at the circumference.
+@derive(Copy)
+pub struct Drum {
+    pub speed: f64 = 0.0
+    pub angle: f64 = 0.0
+}
+fn Drum.advance(mut d: Drum,force: f64,mass: f64,radius: f64) {
+    let resistance=d.speed*(0.075+0.013*abs(d.speed))
+    let dv=(force-resistance)*DT/mass
+    d.angle-=(d.speed+0.5*dv)*DT/radius
+    d.speed+=dv
+}
+
+/// A stationary four-post rig in world axes. Use select to initialise the
+/// car, then step once per physics substep. The four measured planes are
+/// also the inputs to the solver. No renderer or driving simulation needed.
+pub struct Rig {
+    pub mode: u32 = REST
+    pub steps: u64 = 0
+    pub front: Drum = Drum {}
+    pub rear: Drum = Drum {}
+    pub drop_height: f64 = 0.29
+    pub amplitude: f64 = 0.016
+    pub frequency: f64 = 9.0
+    pub radius: f64 = DRUM_RADIUS
+    /// Translational mass per drum pair. Zero automatically matches the vehicle.
+    pub inertia_mass: f64 = 0.0
+}
+
+pub fn Rig.select(mut r: Rig,mut car: Car,mode: u32) -> bool {
+    if mode>DYNO || !positive(r.radius) || !nonnegative(r.drop_height) || !nonnegative(r.amplitude) ||
+        !nonnegative(r.frequency) || !nonnegative(r.inertia_mass) { return false }
+    r.mode=mode
+    r.steps=0
+    r.front=Drum {}
+    r.rear=Drum {}
+    let height=if mode==DROP {r.drop_height} else {0.0}
+    car.reposition(v(0.0,height,0.0),0.0,false)
+    true
+}
+
+pub fn Rig.step(mut r: Rig,mut car: Car,input: Driver,mut planes: [Ground]) -> bool {
+    if planes.len()!=4 || r.mode>DYNO || !positive(r.radius) { return false }
+    let t=(r.steps/SUBSTEPS).to_f64()/60.0+(r.steps%SUBSTEPS+1).to_f64()*DT
+    r.steps+=1
+    let roll=r.mode==DYNO
+    let drive=if roll {max(0.0,input.throttle)} else {0.0}
+    let d=Driver {throttle:drive,steer:input.steer,brake:input.brake}
+    let ramp=clamp(t/0.32,0.0,1.0)
+    let amp=if r.mode==ARTICULATE {r.amplitude} else {0.0}
+    for i in 0u64..4u64 {
+        let phase=if i==0 || i==3 {0.0} else {std.f64.PI}
+        let h=amp*(1.0-cos(r.frequency*t+phase))
+        let y=h*std.f64.smoothstep(0.0,1.0,ramp)
+        let vy=amp*r.frequency*sin(r.frequency*t+phase)*std.f64.smoothstep(0.0,1.0,ramp)+h*6.0*ramp*(1.0-ramp)/0.32
+        let belt=if i<2 {r.front.speed} else {r.rear.speed}
+        planes[i]=Ground {point:v(0.0,y,0.0),velocity:v(0.0,vy,-belt),
+            grip:if roll {1.28} else {1.15},loose:if roll {0.0} else {0.45},
+            rolling:if roll {0.014} else {0.037}}
+    }
+    car.step(d,planes)
+    // Hold planar translation and yaw while leaving heave, pitch and roll free.
+    car.body.center.x=0.0
+    car.body.center.z=0.0
+    car.body.velocity.x=0.0
+    car.body.velocity.z=0.0
+    car.body.spin.y=0.0
+    let q=car.body.rotation.xyz
+    car.body.rotation.xyz.y=0.0
+    car.body.rotation.w=root(1.0-q.x*q.x-q.z*q.z)
+    if roll {
+        let mass=if r.inertia_mass>0.0 {r.inertia_mass} else {car.model.mass()*0.5}
+        r.front.advance(car.wheels[0].force.z+car.wheels[1].force.z,mass,r.radius)
+        r.rear.advance(car.wheels[2].force.z+car.wheels[3].force.z,mass,r.radius)
+    }
+    true
+}
+
+/// Mechanical power at the two axles in watts, negative while braking.
+pub fn Rig.watts(r: Rig,car: Car) -> f64 {
+    let w=car.wheels
+    (w[0].force.z+w[1].force.z)*r.front.speed+(w[2].force.z+w[3].force.z)*r.rear.speed
+}

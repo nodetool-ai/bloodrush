@@ -1,0 +1,266 @@
+namespace game2d.roost
+
+// The aluminium pan steps in around the bulkheads. The carbon braces,
+// drivetrain and electrical parts remain when the polycarbonate lid is off.
+fn pan(mut m: game2d.render3d.IndexedMesh) {
+    m.part=0
+    m.box(v(0.0,-32.0,0.0),v(105.0,5.0,236.0),iron())
+    m.box(v(0.0,-31.0,0.0),v(52.0,7.0,368.0),iron())
+    m.box(v(0.0,-34.2,0.0),v(48.0,2.0,346.0),metal(0x946435))
+    for j in 0u64..2u64 {
+        let s=game2d.vehicle.side(j)
+        m.box(v(58.0*s,-31.0,-4.0),v(16.0,5.0,206.0),nylon())
+        m.block(game2d.render3d.Pose.at(v(66.0*s,-22.0,-4.0),0.0,0.0,-s*0.22),v(4.0,20.0,206.0),black())
+        m.bar(v(66.0*s,-25.0,98.0),v(26.0*s,-29.0,134.0),8.0,9.0,black())
+        m.bar(v(66.0*s,-25.0,-105.0),v(25.0*s,-29.0,-136.0),8.0,9.0,black())
+        if m.detail {
+            for i in 0u64..8u64 {
+                let z=-98.0+27.5*i.to_f64()
+                screw(mut m,v(s*50.0,-34.5,z),v(0.0,-1.0,0.0),3.0)
+                screw(mut m,v(s*61.0,-28.5,z),y_axis(),2.45)
+            }
+        }
+        let z=162.0*s
+        // Front and rear differential case, hinge pins and shock tower.
+        m.taper(v(-19.0,-11.0,z),v(19.0,-11.0,z),19.6,19.6,16,nylon())
+        m.box(v(0.0,-12.0,z),v(43.0,37.0,35.0),black())
+        m.box(v(0.0,7.0,z),v(41.0,6.0,40.5),carbon())
+        m.box(v(0.0,-23.0,z+s*27.0),v(58.0,14.5,6.7),iron())
+        m.box(v(0.0,-23.0,z-s*30.0),v(60.0,14.0,6.0),iron())
+        m.tube(v(0.0,-7.0,z),v(0.0,-7.0,z-s*34.0),10.0,nylon())
+        let eye=shock_eye(j*2)
+        let plane=eye.z-8.5*s
+        m.bar(v(-36.0,eye.y,plane),v(36.0,eye.y,plane),12.8,5.8,carbon())
+        m.bar(v(-27.0,13.0,plane),v(27.0,13.0,plane),13.0,6.0,carbon())
+        for h in 0u64..2u64 {
+            let a=game2d.vehicle.side(h)
+            let top=v(31.5*a,eye.y,plane)
+            m.bar(v(a*17.0,-4.0,plane),top,10.0,5.8,carbon())
+            m.bar(v(-19.0*a,10.0,plane),v(22.0*a,eye.y,plane),8.5,5.65,carbon())
+            m.bar(v(a*14.5,5.0,z-s*12.0),v(a*14.5,33.0,plane),7.8,5.75,nylon())
+            m.tube(shift(top,z_axis(),-5.0*s),shift(top,z_axis(),12.0*s),3.3,brass())
+            screw(mut m,shift(top,z_axis(),-5.0*s),z_axis().scale(-s),3.5)
+            screw(mut m,v(14.5*a,10.0,z-s*12.0),y_axis(),3.4)
+            screw(mut m,v(22.0*a,-23.0,z+s*30.5),z_axis().scale(s),3.6)
+            screw(mut m,v(16.0*a,12.0,plane+s*3.0),z_axis().scale(s),3.0)
+            if m.detail {
+                for q in 0u64..3u64 {
+                    let x=22.0+q.to_f64()*3.5
+                    m.tube(v(a*x,eye.y,plane-3.1),v(a*x,eye.y,plane+3.1),1.2,paint(0x0d0e0e))
+                }
+            }
+        }
+        m.tube(v(0.0,9.5,z),v(0.0,29.5,z),5.2,black())
+        m.tube(v(0.0,26.5,z),v(0.0,30.5,z),6.2,nylon())
+        m.tube(v(-8.0,29.0,z),v(9.0,29.0,z),0.91,alloy())
+    }
+    // Front bumper with slotted guard and skid.
+    m.block(game2d.render3d.Pose.at(v(0.0,-24.0,203.0),0.0,-0.415,0.0),v(42.0,5.9,45.0),black())
+    m.box(v(0.0,-13.0,225.0),v(72.0,13.0,8.0),nylon())
+    for i in 0u64..2u64 {
+        let s=game2d.vehicle.side(i)
+        m.bar(v(s*36.0,-13.0,225.0),v(s*61.0,-12.0,217.0),11.7,8.0,nylon())
+        m.bar(v(s*61.0,-12.0,217.0),v(s*15.0,-23.5,192.0),8.7,7.7,nylon())
+        screw(mut m,v(s*13.0,-13.0,229.1),z_axis(),2.6)
+        m.box(v(s*44.5,-11.0,-128.0),v(7.5,13.5,6.8),black())
+        m.box(v(s*44.5,-8.0,-131.6),v(6.0,4.0,1.3),finish(0xfc2314,15))
+    }
+}
+fn gear(mut m: game2d.render3d.IndexedMesh,z: f64,r: f64,count: u64,col: game2d.render3d.Paint) {
+    let a=v(0.0,0.0,z)
+    m.taper(shift(a,z_axis(),-3.0),shift(a,z_axis(),3.0),r-0.89,r-0.89,28,col)
+    m.tube(shift(a,z_axis(),-4.1),shift(a,z_axis(),4.1),r*0.57,iron())
+    m.tube(shift(a,z_axis(),-5.3),shift(a,z_axis(),5.3),r*0.31,brass())
+    for i in 0..count {
+        let t=TAU*i.to_f64()/count.to_f64()
+        let p=v(r*cos(t),r*sin(t),z)
+        m.block(game2d.render3d.Pose.at(p,0.0,0.0,t),v(2.26,1.42,5.8),col)
+    }
+}
+fn powertrain(mut m: game2d.render3d.IndexedMesh) {
+    m.part=2
+    m.tube(v(0.0,0.0,-136.0),v(0.0,0.0,136.0),2.95,alloy())
+    for i in 0u64..2u64 {
+        let s=game2d.vehicle.side(i)
+        m.tube(v(0.0,0.0,127.0*s),v(0.0,0.0,116.0*s),6.35,iron())
+        m.tube(v(0.0,0.0,24.0*s),v(0.0,0.0,36.0*s),5.8,iron())
+        m.tube(v(-7.3,0.0,121.0*s),v(7.3,0.0,121.0*s),1.96,alloy())
+        m.tube(v(0.0,0.0,109.0*s),v(0.0,0.0,113.0*s),3.68,red())
+    }
+    m.tube(v(0.0,0.0,-26.0),v(0.0,0.0,23.0),10.51,iron())
+    m.tube(v(0.0,0.0,-16.0),v(0.0,0.0,14.0),12.7,metal(0x707982))
+    gear(mut m,-3.0,22.25,46,iron())
+    m.part=3
+    gear(mut m,-3.0,7.25,15,brass())
+    m.tube(v(0.0,0.0,-18.0),v(0.0,0.0,4.0),2.57,alloy())
+    m.part=0
+    for i in 0u64..2u64 {
+        let z=23.0*game2d.vehicle.side(i)
+        m.box(v(0.0,-12.0,z),v(26.0,36.0,5.0),iron())
+        screw(mut m,v(8.0,6.0,z),y_axis(),2.9)
+        screw(mut m,v(-8.0,6.0,z),y_axis(),2.9)
+    }
+    m.box(v(-27.5,-9.0,-12.0),v(52.0,41.0,5.8),metal(0xab5e1c))
+    m.taper(v(-29.5,-7.0,-16.0),v(-29.5,-7.0,-91.0),20.8,20.8,28,iron())
+    for i in 0u64..16u64 {
+        let z=-17.0-4.6*i.to_f64()
+        let ring=if i<2 || i>12 {red()} else {metal(0x505664)}
+        m.taper(v(-29.5,-7.0,z),v(-29.5,-7.0,z-2.37),22.0,22.0,24,ring)
+    }
+    m.tube(v(-29.5,-7.0,-87.5),v(-29.5,-7.0,-93.0),18.6,red())
+    m.tube(v(-29.5,-7.0,-91.7),v(-29.5,-7.0,-95.0),6.53,steel())
+    m.panel(v(-29.5,15.2,-50.0),v(0.0,0.0,43.0),v(14.0,0.0,0.0),label(4))
+    m.bar(v(0.0,9.0,-23.0),v(0.0,26.0,-142.0),6.5,7.5,carbon())
+    m.bar(v(0.0,9.0,23.0),v(0.0,24.0,142.0),6.5,7.5,carbon())
+    m.tube(v(0.0,23.0,-143.0),v(0.0,22.0,-167.0),5.45,nylon())
+    m.tube(v(0.0,24.0,143.0),v(0.0,22.0,167.0),5.45,nylon())
+    // Steering servo, output spline, double bellcrank and floating rack.
+    m.box(v(-33.0,-13.7,93.0),v(32.0,31.0,39.0),nylon())
+    m.box(v(-33.0,-7.0,93.0),v(33.0,10.0,40.0),red())
+    m.tube(v(-33.0,1.0,100.0),v(-33.0,8.0,100.0),7.0,brass())
+    m.part=6
+    m.bar(v(0.0,0.0,0.0),v(0.0,0.0,21.0),8.0,4.0,iron())
+    screw(mut m,v(0.0,4.0,0.0),y_axis(),3.2)
+    m.part=5
+    m.box(game2d.math3d.Vec3 {},v(61.0,7.0,7.0),metal(0xbe3521))
+    m.bar(v(-29.0,0.0,0.0),v(-33.0,7.0,-16.0),4.2,5.4,steel())
+    for i in 0u64..2u64 { screw(mut m,v(28.0*game2d.vehicle.side(i),3.6,0.0),y_axis(),3.1) }
+}
+
+
+fn electrics(mut m: game2d.render3d.IndexedMesh) {
+    m.part=0
+    // Four-cell hard case and retaining straps.
+    m.box(v(38.0,-11.0,-17.0),v(47.0,36.0,137.0),black())
+    m.box(v(38.0,6.7,-17.0),v(45.0,1.8,134.5),nylon())
+    m.box(v(38.0,2.4,-17.0),v(47.8,2.55,138.0),paint(0xdf411d))
+    m.panel(v(38.0,7.7,-17.0),v(0.0,0.0,126.0),v(41.0,0.0,0.0),label(3))
+    for j in 0u64..2u64 {
+        let s=game2d.vehicle.side(j)
+        let z=-17.0+47.0*s
+        m.box(v(38.0,9.3,z),v(53.0,3.0,11.0),carbon())
+        m.box(v(38.0,11.3,z),v(13.0,1.35,12.2),nylon())
+        m.box(v(38.0,12.0,z),v(7.0,0.62,9.2),iron())
+        m.box(v(38.0,-19.0,z),v(54.0,19.5,15.0),nylon())
+        for h in 0u64..2u64 { m.box(v(38.0+25.35*game2d.vehicle.side(h),-8.5,z),v(2.4,34.4,11.0),carbon()) }
+    }
+    // ESC heatsink and a spinning fan, with raised safety cage.
+    m.box(v(-39.0,-11.0,35.0),v(41.0,34.0,44.0),iron())
+    for i in 0u64..9u64 {
+        m.box(v(-39.0,3.0,16.0+i.to_f64()*4.7),v(44.0,13.4,2.1),metal(0x68707c))
+    }
+    m.box(v(-39.0,10.4,35.0),v(40.0,2.7,40.0),black())
+    m.tube(v(-39.0,11.3,35.0),v(-39.0,12.3,35.0),18.6,paint(0x101115))
+    m.part=4
+    m.sleeve(-5.0,4.0,5.6,nylon())
+    m.sleeve(3.9,4.3,4.6,red())
+    for i in 0u64..8u64 {
+        let t=i.to_f64()*TAU/8.0
+        m.block(game2d.render3d.Pose.at(heading(t).scale(11.0),t+0.29,0.06,0.36),v(5.4,1.33,12.5),paint(0x525861))
+    }
+    m.part=0
+    for i in 0u64..4u64 {
+        let t=TAU*i.to_f64()*0.25
+        let p=v(-39.0,16.0,35.0)
+        let corner=shift(p,heading(t+PI*0.25),25.0)
+        m.block(game2d.render3d.Pose.at(shift(p,heading(t),19.6),t,0.0,0.0),v(41.7,11.0,2.5),nylon())
+        m.bar(shift(corner,y_axis(),5.3),shift(p,y_axis(),5.3),1.6,1.85,iron())
+        screw(mut m,shift(corner,y_axis(),5.85),y_axis(),2.33)
+    }
+    m.box(v(30.0,-12.0,79.0),v(32.0,26.0,34.0),nylon())
+    m.panel(v(30.0,1.3,79.0),v(26.0,0.0,0.0),v(0.0,0.0,-11.0),label(5))
+    m.box(v(28.0,0.5,90.0),v(12.0,3.0,5.0),black())
+    m.box(v(33.0,2.0,90.0),v(2.0,1.25,2.0),neon(0x46fe9e))
+    // Three motor phases, 4 mm plugs and two textured high-current leads.
+    for i in 0u64..3u64 {
+        let z=19.0+i.to_f64()*7.8
+        let h=i.to_f64()*5.9
+        let p=v(-52.0,9.0,z)
+        let q=v(-45.0+h,-1.0,-93.0)
+        m.cable(p,v(-66.0,37.0-h,z-4.0),v(-58.0,27.0-h,-121.0),q,2.36,paint(0x27272c))
+        m.tube(v(-52.0,6.0,z),p,3.3,brass())
+        m.tube(p,shift(p,v(-0.5,1.0,0.0),5.0),2.72,paint(if i==0 {0xff5221} else if i==1 {0xf3b91e} else {0x1985ea}))
+        m.tube(q,shift(q,z_axis(),5.0),3.0,brass())
+    }
+    for i in 0u64..2u64 {
+        let x=i.to_f64()*9.0
+        let p=v(30.0+x,9.0,40.0)
+        m.tube(v(30.0+x,6.5,40.0),p,3.7,brass())
+        m.cable(p,v(38.0+x,35.0,39.0+x),v(-21.0,37.0,51.0+x),
+            v(-28.0+x*0.3,8.0,54.0),2.75,paint(if i==0 {0xca2317} else {0x15161a}))
+        m.cable(v(-38.0+x*0.5,2.0,74.0),v(-12.0,23.0,60.0+x),v(12.0,15.0,75.0+x),
+            v(25.0+x,1.5,90.0),1.35,paint(if i==0 {0xf8621c} else {0x323336}))
+    }
+    m.box(v(-5.0,28.0,50.0),v(15.0,8.0,15.0),paint(0xef9917))
+    m.box(v(-5.0,28.0,50.0),v(3.5,9.0,15.6),nylon())
+}
+fn wing(mut m: game2d.render3d.IndexedMesh) {
+    m.part=0
+    for i in 0u64..2u64 {
+        let s=game2d.vehicle.side(i)
+        m.bar(v(20.0*s,6.0,-172.0),v(27.5*s,74.0,-236.0),10.0,8.0,black())
+        m.bar(v(20.0*s,38.0,-177.0),v(27.5*s,69.0,-204.0),11.0,7.0,nylon())
+        m.bar(v(20.0*s,38.0,-177.0),v(27.5*s,74.0,-236.0),7.0,7.0,nylon())
+        m.bar(v(27.5*s,74.0,-236.0),v(27.5*s,69.0,-204.0),7.0,7.5,nylon())
+        m.tube(v(27.5*s,72.0,-218.0),v(27.5*s,81.0,-218.0),6.4,red())
+        screw(mut m,v(27.5*s,81.0,-218.0),y_axis(),4.3)
+        let x=114.5*s
+        let c=v(x,90.0,-220.0)
+        m.block(game2d.render3d.Pose.at(c,0.0,0.29,0.0),v(3.0,29.0,75.0),lacquer(0x23252a))
+        m.panel(v(x+1.6*s,90.0,-220.0),v(0.0,s*18.7,-s*62.7),v(0.0,23.0,6.86),label(1))
+        m.block(game2d.render3d.Pose.at(v(78.0*s,84.0,-228.0),0.0,0.29,0.0),v(2.4,13.8,52.0),carbon())
+    }
+    m.block(game2d.render3d.Pose.at(v(0.0,78.0,-218.0),0.0,0.253,0.0),v(228.0,4.4,69.0),carbon())
+    m.block(game2d.render3d.Pose.at(v(0.0,90.0,-250.0),0.0,0.73,0.0),v(228.0,4.0,15.0),nylon())
+    m.box(v(0.0,96.0,-255.0),v(228.0,5.0,2.9),team())
+    m.panel(v(0.0,85.6,-237.0),v(-125.0,0.0,0.0),v(0.0,-5.51,21.3),label(0))
+    m.box(v(0.0,68.0,-186.5),v(228.0,4.89,6.0),lacquer(0x27272b))
+    m.box(v(0.0,13.5,-185.0),v(54.0,9.0,7.5),black())
+    for i in 0u64..9u64 {
+        m.box(v((i.to_f64()-4.0)*5.5,13.5,-189.0),v(4.6,4.4,1.56),finish(0xf30906,15))
+    }
+    for i in 0u64..2u64 {
+        let s=game2d.vehicle.side(i)
+        m.box(v(s*90.0,68.0,-186.5),v(39.0,5.1,6.21),team())
+    }
+}
+fn buggy(mut m: game2d.render3d.IndexedMesh) {
+    pan(mut m)
+    wing(mut m)
+    if m.detail { powertrain(mut m); electrics(mut m) }
+    for i in 0u64..4u64 { suspension(mut m,i) }
+    shell(mut m)
+}
+
+
+// Beyond a few metres the tyre tread is subpixel. Keep the four animated
+// hubs, shocks and the livery, but avoid the small fasteners and spokes.
+fn distant(mut m: game2d.render3d.IndexedMesh) {
+    m.part=0
+    m.box(v(0.0,-29.0,0.0),v(129.0,9.0,217.0),black())
+    m.box(v(0.0,-23.0,0.0),v(51.0,22.0,397.0),nylon())
+    m.box(v(0.0,-21.0,202.0),v(86.0,13.4,39.0),nylon())
+    for i in 0u64..4u64 {
+        let s=game2d.vehicle.side(i)
+        let z=game2d.vehicle.axle(i)*1000.0
+        let p=shock_eye(i)
+        m.bar(v(13.0*s,-11.0,z),p,12.0,11.0,carbon())
+        let k=wheel_part(i)
+        m.part=k+1
+        m.taper(v(-22.0,0.0,0.0),v(22.0,0.0,0.0),54.0,54.0,14,rubber())
+        m.taper(v(21.9*s,0.0,0.0),v(22.6*s,0.0,0.0),37.0,36.0,12,steel())
+        m.taper(v(22.5*s,0.0,0.0),v(22.9*s,0.0,0.0),32.0,32.0,12,iron())
+        m.taper(v(22.8*s,0.0,0.0),v(24.4*s,0.0,0.0),9.2,8.0,6,brass())
+        m.part=k+2
+        m.box(v(0.0,42.0,0.0),v(8.0,86.0,33.0),black())
+        m.part=k+4
+        m.sleeve(0.0,100.0,4.35,iron())
+        m.part=k+6
+        m.sleeve(0.0,73.0,9.8,lacquer(0xffc42c))
+        m.part=k+7
+        m.sleeve(0.0,20.0,9.5,iron())
+        m.part=0
+    }
+    wing(mut m)
+    shell(mut m)
+}

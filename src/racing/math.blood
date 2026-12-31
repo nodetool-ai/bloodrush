@@ -1,0 +1,28 @@
+namespace game2d.racing
+
+const PI: f64 = 3.141592653589793
+const TAU: f64 = 6.283185307179586
+fn v(x: f64,y: f64,z: f64) -> game2d.math3d.Vec3 { game2d.math3d.Vec3.new(x,y,z) }
+fn y_axis() -> game2d.math3d.Vec3 { v(0.0,1.0,0.0) }
+fn abs(x: f64) -> f64 { std.f64.abs(x) }
+fn min(a: f64,b: f64) -> f64 { std.f64.min(a,b) }
+fn max(a: f64,b: f64) -> f64 { std.f64.max(a,b) }
+fn clamp(x: f64,a: f64,b: f64) -> f64 { std.f64.clamp(x,a,b) }
+fn saturate(x: f64) -> f64 { clamp(x,0.0,1.0) }
+fn sq(x: f64) -> f64 { x*x }
+fn sign(x: f64) -> f64 { std.f64.signum(x) }
+fn sqrt(x: f64) -> f64 { std.f64.sqrt(max(0.0,x)) }
+fn sin(x: f64) -> f64 { std.f64.sin(x) }
+fn cos(x: f64) -> f64 { std.f64.cos(x) }
+fn atan2(x: f64,z: f64) -> f64 { std.f64.atan2(x,z) }
+fn floor(x: f64) -> f64 { std.f64.floor(x) }
+fn wrap(x: f64,len: f64) -> f64 { game2d.math3d.wrap(x,len) }
+fn delta(x: f64,len: f64) -> f64 { game2d.math3d.wrapped_delta(x,len) }
+fn mix(a: f64,b: f64,t: f64) -> f64 { a+(b-a)*t }
+fn blend(a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,t: f64) -> game2d.math3d.Vec3 { a.lerp(b,t) }
+fn smooth(a: f64,b: f64,x: f64) -> f64 { std.f64.smoothstep(a,b,x) }
+fn len(a: game2d.math3d.Vec3) -> f64 { a.length() }
+fn planar(a: game2d.math3d.Vec3) -> game2d.math3d.Vec3 { a.horizontal() }
+fn left_of(f: game2d.math3d.Vec3) -> game2d.math3d.Vec3 { v(f.z,0.0,-f.x) }
+fn heading(angle: f64) -> game2d.math3d.Vec3 { v(sin(angle),0.0,cos(angle)) }
+fn shift(p: game2d.math3d.Vec3,axis: game2d.math3d.Vec3,d: f64) -> game2d.math3d.Vec3 { p.offset(axis,d) }

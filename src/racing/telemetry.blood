@@ -1,0 +1,134 @@
+namespace game2d.racing
+
+// A read-only pose stream in floats. All offsets are in floats, not bytes.
+// The tick header carries a caller-defined mode and optional test rig.
+// Neither the recorder nor the reader advances physics.
+pub const HEADER: u64 = 32
+pub const WHEELS: u64 = 48
+pub const WHEEL_STRIDE: u64 = 24
+pub const STRIDE: u64 = WHEELS+4*WHEEL_STRIDE
+pub const SAMPLE: u64 = STRIDE+8
+pub const SAMPLES: u64 = (game2d.vehicle.SUBSTEPS-1)*SAMPLE
+pub const STATION_STRIDE: u64 = 8
+
+fn put(mut out: [f32],i: u64,x: f64,y: f64,z: f64,w: f64) {
+    out[i]=x.to_f32(); out[i+1]=y.to_f32()
+    out[i+2]=z.to_f32(); out[i+3]=w.to_f32()
+}
+fn put3(mut out: [f32],i: u64,p: game2d.math3d.Vec3,w: f64) { put(mut out,i,p.x,p.y,p.z,w) }
+
+/// Reject truncated buffers and non-integral counts before any conversion.
+pub fn frame_count(frame: [f32]) -> u64 {
+    if frame.len()<HEADER || !std.f32.is_finite(frame[4]) || frame[4]<1.0f32 ||
+        frame[4].to_f64()>((frame.len()-HEADER)/STRIDE).to_f64() { return 0u64 }
+    let count=frame[4].to_u64()
+    if count.to_f32()!=frame[4] { return 0u64 }
+    count
+}
+
+fn read3(data: [f32],k: u64) -> game2d.math3d.Vec3 {
+    v(data[k].to_f64(),data[k+1].to_f64(),data[k+2].to_f64())
+}
+fn root_frame(frame: [f32],k: u64) -> game2d.render3d.Pose {
+    let q=game2d.physics3d.Rotation {xyz:read3(frame,k+4),w:frame[k+7].to_f64()}
+    game2d.render3d.Pose {pos:read3(frame,k),x:q.rotate(v(1.0,0.0,0.0)),y:q.rotate(y_axis()),z:q.rotate(v(0.0,0.0,1.0))}
+}
+/// The chassis in world metres. Suitable for both live and recorded frames.
+pub fn body_pose(frame: [f32],index: u64) -> Option<game2d.render3d.Pose> {
+    if index>=frame_count(frame) { return .None }
+    .Some(root_frame(frame,HEADER+index*STRIDE))
+}
+
+fn Entry.pack(a: Entry,mut out: [f32],k: u64,rank: u64) {
+    let car=a.car
+    let body=car.body
+    let m=car.motor
+    put3(mut out,k,body.center,a.s)
+    put3(mut out,k+4,body.rotation.xyz,body.rotation.w)
+    put3(mut out,k+8,body.velocity,car.velocity)
+    put3(mut out,k+12,body.spin,a.offset)
+    put3(mut out,k+16,car.accel,car.lateral)
+    put(mut out,k+20,m.rpm,m.amps,m.volts,m.temperature)
+    put(mut out,k+24,m.charge,m.torque,m.throttle,m.brake)
+    put(mut out,k+28,m.shaft,m.motor_angle,m.limiting,car.steering)
+    put(mut out,k+32,car.air,a.crash,a.skid,a.dust)
+    put(mut out,k+36,a.laps.to_f64(),a.lap_start.to_f64(),a.last.to_f64(),a.best.to_f64())
+    put(mut out,k+40,a.finish.to_f64(),rank.to_f64(),a.recoveries.to_f64(),a.ghost.to_f64())
+    put(mut out,k+44,a.jump,a.hang,car.contacts.to_f64(),car.distance)
+    for i in 0u64..4u64 {
+        let w=car.wheels[i]
+        let j=k+WHEELS+i*WHEEL_STRIDE
+        put(mut out,j,w.travel,w.rate,w.steer,w.camber)
+        put(mut out,j+4,w.omega,w.angle,w.load,w.squash)
+        put(mut out,j+8,w.slip,w.slip_angle,w.fx,w.fy)
+        put(mut out,j+12,w.spring_force,w.damper_force,w.torque,w.heat)
+        // The contact solver sampled before its last integration step.
+        // Reconstruct from the displayed hub so trails and the tyre
+        // footprint agree even at full speed.
+        let contact=shift(car.hub_center(i),a.planes[i].normal,w.squash-car.model.radius)
+        put3(mut out,j+16,contact,w.use)
+        put3(mut out,j+20,w.force,w.loose)
+    }
+}
+
+fn Entry.write_rig(a: Entry,rig: game2d.vehicle.Rig,mut out: [f32],k: u64) {
+    for i in 0u64..4u64 { out[k+i]=a.planes[i].point.y.to_f32() }
+    put(mut out,k+4,rig.front.speed,rig.front.angle,rig.rear.speed,rig.rear.angle)
+}
+
+/// Returns floats written or zero when no field or insufficient storage.
+pub fn Race.snapshot(g: Race,mode: u32,rig: game2d.vehicle.Rig,mut out: [f32]) -> u32 {
+    let n=HEADER+STRIDE*g.racers.len()
+    if g.racers.len()==0 || out.len()<n { return 0u32 }
+    put(mut out,0,g.ticks.to_f64(),g.countdown.to_f64(),g.course.length,g.laps.to_f64())
+    put(mut out,4,g.racers.len().to_f64(),mode.to_f64(),rig.mode.to_f64(),(rig.steps/game2d.vehicle.SUBSTEPS).to_f64())
+    for i in 16u64..HEADER { out[i]=0.0f32 }
+    g.racers[0].write_rig(rig,mut out,8)
+    for i in 0..g.racers.len() { g.racers[i].pack(mut out,HEADER+STRIDE*i,g.rank(i)) }
+    n.to_u32()
+}
+
+/// Returns the number of stations, each STATION_STRIDE floats.
+pub fn Course.write(c: Course,mut out: [f32]) -> u32 {
+    let n=c.nodes.len()
+    if out.len()<STATION_STRIDE*n { return 0u32 }
+    for i in 0..n {
+        let a=c.nodes[i]
+        put3(mut out,i*STATION_STRIDE,a.p,a.s)
+        put(mut out,i*STATION_STRIDE+4,a.curve,a.bank,a.speed,a.half)
+    }
+    n.to_u32()
+}
+
+/// Holds one tick's intermediate samples for one participant. The ordinary
+/// 60 Hz frame already includes the eighth sample. No allocation until used.
+pub struct Recorder {
+    pub driver: u64 = 0
+    pub data: Vec<f32> = []
+    pub count: u64 = 0
+}
+pub fn Recorder.clear(mut r: Recorder) { r.count=0 }
+pub fn Recorder.ready(r: Recorder) -> bool { r.count==game2d.vehicle.SUBSTEPS-1 }
+pub fn Recorder.capture(mut r: Recorder,race: Race,rig: game2d.vehicle.Rig,j: u64) {
+    if j==0 { r.clear() }
+    if j>=game2d.vehicle.SUBSTEPS-1 || j!=r.count || r.driver>=race.racers.len() { return }
+    if r.data.len()==0 { r.data=Vec.filled<f32>(SAMPLES,0.0) }
+    let a=race.racers[r.driver]
+    a.write_rig(rig,mut r.data.slice_mut(0,SAMPLES),j*SAMPLE+STRIDE)
+    a.pack(mut r.data.slice_mut(0,SAMPLES),j*SAMPLE,race.rank(r.driver))
+    r.count+=1
+}
+pub fn Recorder.write(r: Recorder,mut out: [f32]) -> u32 {
+    if out.len()<SAMPLES || !r.ready() { return 0u32 }
+    for i in 0..SAMPLES { out[i]=r.data[i] }
+    SAMPLES.to_u32()
+}
+
+/// Transfer the ABI sizes to a host. Values are float counts except for
+/// SUBSTEPS (a ratio) and GHOST_WORDS (a count of signed 16-bit integers).
+pub fn layout(mut out: [f32]) -> bool {
+    if out.len()<8 { return false }
+    let sizes=[HEADER,STRIDE,WHEELS,WHEEL_STRIDE,game2d.vehicle.SUBSTEPS,SAMPLE,FOOTPRINT,GHOST_WORDS]
+    for i in 0u64..8u64 { out[i]=sizes[i].to_f32() }
+    true
+}

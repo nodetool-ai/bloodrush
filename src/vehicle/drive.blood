@@ -1,0 +1,66 @@
+namespace game2d.vehicle
+
+// Back EMF limits phase current before the pack reaches peak discharge.
+fn Power.drive(mut m: Power,d: Driver,setup: Setup,omega: f64,slip: f64,e: Electric) {
+    let kv=e.kv*TAU/60.0
+    m.throttle=approach(m.throttle,clamp(d.throttle,-1.0,1.0),DT*7.6)
+    m.brake=approach(m.brake,clamp(d.brake,0.0,1.0),DT*16.0)
+    let shaft=omega*setup.reduction
+    let emf=shaft/kv
+    let voltage=3.3*e.cells+0.9*e.cells*m.charge
+    let direction=if m.throttle<0.0 {-1.0} else {1.0}
+    let thermal=clamp(1.0-(m.temperature-85.0)*0.023,0.22,1.0)
+    let cutoff=clamp(m.charge*22.0,0.0,1.0)
+    let limit=setup.traction*clamp((abs(slip)-0.103)*3.65,0.0,0.95)
+    m.limiting=approach(m.limiting,limit,DT*(if limit>m.limiting {17.0} else {4.0}))
+    let request=abs(m.throttle)*(1.0-m.brake)
+    let max_amps=max(0.0,(voltage-direction*emf)/(e.winding+e.resistance))
+    let phase=min(max_amps,request*e.phase_limit*thermal*cutoff*(1.0-m.limiting))
+    let duty=clamp((phase*e.winding+emf*direction)/max(1.0,voltage-e.resistance*phase),0.0,1.0)
+    m.amps=duty*phase+0.54
+    m.volts=voltage-e.resistance*m.amps
+    m.charge=max(0.0,m.charge-m.amps*DT/(e.capacity*3600.0))
+    m.rpm=abs(shaft)*60.0/TAU
+    let heat=phase*phase*e.winding+0.00000165*sq(shaft)
+    m.temperature+=DT*(heat-(m.temperature-24.0)*(1.5+0.00052*abs(shaft)))/113.0
+    m.torque=direction*phase*setup.reduction*e.efficiency/kv
+    m.shaft+=shaft*DT*e.pinion_ratio
+    m.motor_angle+=shaft*DT
+}
+
+/// Viscous limited slip at the centre and each axle. Transfers sum to zero.
+fn Car.transmission(mut c: Car,d: Driver,road_speed: f64) {
+    let front=0.5*(c.wheels[0].omega+c.wheels[1].omega)
+    let rear=0.5*(c.wheels[2].omega+c.wheels[3].omega)
+    let omega=0.5*(front+rear)
+    let relative=c.velocity-road_speed
+    let slip=(omega*c.model.radius-relative)/max(2.0,abs(relative))
+    c.motor.drive(d,c.setup,omega,slip,c.model.drive)
+    let lock=c.setup.lock
+    let centre=clamp(lock*1.72*(rear-front),-0.58,0.58)
+    let to_front=c.motor.torque*c.setup.front_share+centre
+    let to_rear=c.motor.torque-to_front
+    for axle_index in 0u64..2u64 {
+        let i=axle_index*2
+        let delta=c.wheels[i+1].omega-c.wheels[i].omega
+        let coupling=clamp(lock*delta,-0.31,0.31)
+        let torque=if i==0 {to_front*0.5} else {to_rear*0.5}
+        c.wheels[i].torque=torque+coupling
+        c.wheels[i+1].torque=torque-coupling
+    }
+}
+
+// Spin the tire and its share of the reflected rotor inertia. A stopped
+// brake can react to torque up to the commanded limit without reversing.
+fn Wheel.drive(mut w: Wheel,setup: Setup,brake: f64,road: Ground,model: Model) -> f64 {
+    let inertia=model.wheel_inertia+model.drive.rotor_inertia*sq(setup.reduction)*0.25
+    let old=w.omega
+    let bearing=0.000076*old
+    let drag=road.rolling*w.load*model.radius+0.0012
+    let radius=model.radius-0.52*w.squash
+    let torque=w.torque-w.fx*radius-bearing
+    w.omega=approach(old+torque*DT/inertia,0.0,(brake+drag)*DT/inertia)
+    w.angle+=0.5*(old+w.omega)*DT
+    model.wheel_inertia*(w.omega-old)
+}
+

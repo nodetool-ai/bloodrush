@@ -1,0 +1,115 @@
+namespace game2d.vehicle
+
+fn flat(mut car: Car,input: Driver,n: u64) {
+    let road=Vec.filled<Ground>(4,Ground {})
+    for _ in 0..n { car.step(input,road.slice(0,4)) }
+}
+
+test "static sag balances the complete mass and the four springs support the sprung mass" {
+    let setup=Setup {}
+    let c=Car.new(game2d.math3d.Vec3 {},0.0,setup)
+    flat(mut c,Driver {},480)
+    let load=0.0
+    let spring=0.0
+    for w in c.wheels {
+        load+=w.load
+        spring+=w.spring_force
+        assert abs(w.travel-setup.sag())<0.0002
+    }
+    assert abs(load-MASS*GRAVITY)<0.01
+    assert abs(spring-SPRUNG*GRAVITY)<0.01
+    assert abs(c.body.center.y-setup.ride())<0.0001
+    assert c.speed()<0.0001
+}
+
+test "launch transfers load rearward and the brakes recover the stop" {
+    let c=Car.new(game2d.math3d.Vec3 {},0.0,Setup {})
+    flat(mut c,Driver {throttle:1.0},96)
+    assert c.wheels[2].load>c.wheels[0].load
+    assert c.motor.amps>0.0 && c.motor.volts<16.8
+    flat(mut c,Driver {throttle:1.0},864)
+    assert c.speed()>12.0 && c.speed()<19.0
+    assert abs(c.body.center.x)<0.035
+    assert c.motor.rpm>22000.0 && c.motor.temperature>24.0
+    flat(mut c,Driver {brake:1.0},84)
+    assert c.wheels[0].load>c.wheels[2].load
+    flat(mut c,Driver {brake:1.0},1356)
+    assert c.speed()<0.075
+}
+
+test "drop unloads the tires and returns to a stable ride height" {
+    let c=Car.new(v(0.0,0.38,0.0),0.6,Setup {})
+    flat(mut c,Driver {},90)
+    assert c.contacts==0 && c.air>0.15 && c.wheels[0].travel<0.001
+    flat(mut c,Driver {},960)
+    assert abs(c.body.center.y-c.setup.ride())<0.001
+    assert c.contacts==4 && c.speed()<0.01
+}
+
+test "steering has Ackermann geometry and combined slip shares a finite grip budget" {
+    let c=Car.new(game2d.math3d.Vec3 {},0.0,Setup {})
+    flat(mut c,Driver {throttle:0.6},180)
+    flat(mut c,Driver {throttle:0.65,steer:0.64},90)
+    assert c.wheels[0].steer>c.wheels[1].steer
+    assert c.heading()>0.05
+    for w in c.wheels {
+        assert w.use<=1.00001
+        assert root(sq(w.fx)+sq(w.fy))<=1.25*w.load
+    }
+}
+
+test "limited slip redistributes axle torque without creating work" {
+    let c=Car.new(game2d.math3d.Vec3 {},0.0,Setup {})
+    c.wheels[0].omega=124.0
+    c.wheels[1].omega=94.0
+    c.wheels[2].omega=72.0
+    c.wheels[3].omega=76.0
+    c.transmission(Driver {},0.0)
+    let net=0.0
+    let work=0.0
+    for w in c.wheels {
+        net+=w.torque
+        work+=w.torque*w.omega
+    }
+    assert abs(net)<0.000001
+    assert work<0.0
+    assert c.wheels[0].torque<c.wheels[1].torque
+    assert c.wheels[3].torque<c.wheels[2].torque
+    assert c.wheels[2].torque>0.0
+}
+
+test "wheel spin and braking give opposite pitch reactions in free flight" {
+    let c=Car.new(v(0.0,2.0,0.0),0.0,Setup {traction:0.0})
+    flat(mut c,Driver {throttle:1.0},54)
+    let spin=c.body.spin.x
+    assert c.contacts==0
+    assert spin< -0.02 && c.forward().y>0.0
+    let omega=c.wheels[0].omega
+    flat(mut c,Driver {brake:1.0},65)
+    assert c.contacts==0
+    assert c.body.spin.x>spin
+    assert c.wheels[0].omega<omega
+}
+
+test "moving contact patch supplies the reference speed for traction control" {
+    let c=Car.new(game2d.math3d.Vec3 {},0.0,Setup {})
+    for w in mut c.wheels { w.omega=5.0/RADIUS }
+    c.transmission(Driver {throttle:1.0},-5.0)
+    assert c.motor.limiting==0.0
+    c.transmission(Driver {throttle:1.0},0.0)
+    assert c.motor.limiting>0.0
+}
+
+test "bump and rebound damping oppose stroke and the anti-roll terms cancel" {
+    let setup=Setup {}
+    let l=Wheel {travel:0.024,rate:0.52}
+    let r=Wheel {travel:0.008,rate:-0.52}
+    let model=Model {}
+    let a=l.shock(r.travel,setup,model.bump_stop)
+    let b=r.shock(l.travel,setup,model.bump_stop)
+    assert l.damper_force>0.0 && r.damper_force<0.0
+    assert abs(r.damper_force)>abs(l.damper_force)
+    assert a>l.spring_force+l.damper_force
+    assert b<r.spring_force+r.damper_force
+    assert abs(a+b-l.spring_force-r.spring_force-l.damper_force-r.damper_force)<0.000001
+}

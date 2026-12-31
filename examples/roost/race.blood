@@ -1,0 +1,36 @@
+namespace game2d.roost
+
+const GRID: u64 = 150
+const LAPS: u64 = 3
+const GARAGE: u32 = 0
+const RACE: u32 = 1
+const TRIAL: u32 = 2
+const SHOW: u32 = 3
+const BENCH: u32 = 4
+const PRACTICE: u32 = 5
+
+@derive(Copy)
+struct Command {
+    throttle: f64 = 0.0
+    steer: f64 = 0.0
+    brake: f64 = 0.0
+    handbrake: bool = false
+    recover: bool = false
+    record: bool = false
+    assist: u32 = 1
+}
+
+fn grid_slot(c: game2d.racing.Course,id: u64,solo: bool,setup: game2d.vehicle.Setup) -> game2d.racing.Entry {
+    let order=if solo {0u64} else if id==0 {4u64} else {id-1}
+    let s= -0.48-order.to_f64()*0.68
+    let lane=if solo {0.0} else if order%2==0 {-0.53} else {0.53}
+    let pace=if id==0 {1.0} else {0.975-0.037*(id-1).to_f64()}
+    c.grid(id,s,lane,pace,setup)
+}
+
+fn Game.ai(g: Game,i: u64) -> game2d.vehicle.Driver {
+    let a=g.race.racers[i]
+    let lane=if a.id==0 {0.0} else {0.45*sin(a.id.to_f64()*3.92+a.s*0.075)}
+    lane=mix(a.lane,lane,smooth(1.0,9.0,a.s))
+    g.race.rival(i,lane)
+}

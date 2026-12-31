@@ -1,0 +1,62 @@
+namespace game2d.roost
+
+struct Game {
+    id: u32
+    race: game2d.racing.Race
+    mode: u32 = GARAGE
+    setup: game2d.vehicle.Setup = game2d.vehicle.Setup {}
+    rig: game2d.vehicle.Rig = game2d.vehicle.Rig {}
+    film: game2d.racing.Recorder = game2d.racing.Recorder {}
+}
+
+fn Game.new(id: u32) -> Option<Game> {
+    let .Some(course)=circuit(id) else { return .None }
+    let g=Game {id,race:game2d.racing.Race.new(move course)}
+    g.start(GARAGE)
+    .Some(move g)
+}
+fn Game.start(mut g: Game,mode: u32) {
+    g.mode=mode
+    g.rig=game2d.vehicle.Rig {}
+    g.film.clear()
+    let laps=if mode==PRACTICE {0u64} else {LAPS}
+    let countdown=if mode==RACE || mode==TRIAL {GRID} else {0u64}
+    let solo=mode!=RACE && mode!=SHOW
+    g.race.start(laps,countdown)
+    let count=if solo {1u64} else {5u64}
+    for i in 0..count {
+        let setup=if i==0 {g.setup} else {game2d.vehicle.Setup {}}
+        let a=grid_slot(g.race.course,i,solo,setup)
+        if mode==GARAGE || mode==BENCH {
+            a.car=game2d.vehicle.Car.new(game2d.math3d.Vec3 {},0.0,setup)
+            a.s=0.0
+            a.offset=0.0
+        }
+        g.race.racers.push(move a)
+    }
+}
+fn Game.update(mut g: Game,input: Command) {
+    g.film.clear()
+    if g.mode==GARAGE || g.mode==BENCH { g.workshop(input); return }
+    if g.race.racers[0].finish!=0 { return }
+    if !g.race.begin() { return }
+    if input.recover && g.mode!=SHOW { g.race.racers[0].reset(g.race.course,g.race.recovery) }
+    let driver=game2d.vehicle.Driver {throttle:input.throttle,steer:input.steer,brake:input.brake,handbrake:input.handbrake}
+    for i in 0..g.race.racers.len() {
+        let d=if i==0 && g.mode!=SHOW {g.race.racers[0].player(g.race.course,driver,input.assist)} else {g.ai(i)}
+        g.race.racers[i].input=d
+    }
+    for j in 0..game2d.vehicle.SUBSTEPS {
+        g.race.substep()
+        if input.record { g.film.capture(g.race,g.rig,j) }
+    }
+    g.race.end_tick()
+}
+
+fn Game.workshop(mut g: Game,input: Command) {
+    let d=game2d.vehicle.Driver {throttle:input.throttle,steer:input.steer,brake:input.brake}
+    for j in 0..game2d.vehicle.SUBSTEPS {
+        let _=g.rig.step(mut g.race.racers[0].car,d,mut g.race.racers[0].planes.slice_mut(0,4))
+        if input.record { g.film.capture(g.race,g.rig,j) }
+    }
+}

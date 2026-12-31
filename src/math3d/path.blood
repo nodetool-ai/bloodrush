@@ -1,0 +1,58 @@
+namespace game2d.math3d
+
+/// Uniform Catmull-Rom span from b to c. Adjacent spans share tangents.
+pub fn catmull_rom(a: Vec3,b: Vec3,c: Vec3,d: Vec3,t: f64) -> Vec3 {
+    let v0=c.sub(a).scale(0.5)
+    let v1=d.sub(b).scale(0.5)
+    let e=t*t*(3.0-2.0*t)
+    b.lerp(c,e).add(v0.scale(t*((1.0-t)*(1.0-t)))).sub(v1.scale(t*t*(1.0-t)))
+}
+
+/// A closed curve with uniform *horizontal* spacing. Y is interpolated
+/// without changing distances on the map. The seam is not duplicated.
+pub struct ClosedPath {
+    pub points: Vec<Vec3> = []
+    pub length: f64
+    pub step: f64
+}
+
+/// Supply distinct consecutive controls, omitting a redundant closing point.
+/// Bound both temporary arc length samples and the final allocation.
+pub fn ClosedPath.sample(path: [Vec3],spacing: f64,subdivisions: u64) -> Option<ClosedPath> {
+    let n=path.len()
+    if n<3 || subdivisions<1 || n>1048576/subdivisions || !std.f64.is_finite(spacing) || spacing<=0.0 { return .None }
+    let trace=Vec.with_capacity<Vec3>(n*subdivisions+1)
+    let distance=Vec.with_capacity<f64>(n*subdivisions+1)
+    trace.push(path[0])
+    distance.push(0.0)
+    let length=0.0
+    for i in 0..n {
+        if !std.f64.is_finite(path[i].y) || path[i].sub(path[(i+1)%n]).horizontal().len_sq()==0.0 { return .None }
+        for j in 1..=subdivisions {
+            let p=catmull_rom(path[(i+n-1)%n],path[i],path[(i+1)%n],path[(i+2)%n],j.to_f64()/subdivisions.to_f64())
+            let span=p.sub(trace[trace.len()-1]).horizontal().length()
+            if !std.f64.is_finite(span) || !std.f64.is_finite(p.y) { return .None }
+            if span==0.0 { continue }
+            length+=span
+            trace.push(p)
+            distance.push(length)
+        }
+    }
+    let samples=std.f64.floor(length/spacing)
+    if samples<3.0 || samples>65536.0 { return .None }
+    let count=samples.to_u64()
+    let step=length/count.to_f64()
+    let points=Vec.with_capacity<Vec3>(count)
+    let cursor=1u64
+    for i in 0..count {
+        let s=i.to_f64()*step
+        while cursor+1<distance.len() && distance[cursor]<s { cursor+=1 }
+        let a=distance[cursor-1]
+        points.push(trace[cursor-1].lerp(trace[cursor],(s-a)/(distance[cursor]-a)))
+    }
+    .Some(ClosedPath {length,step,points:move points})
+}
+
+/// Positive modulus and shortest signed displacement on a closed interval.
+pub fn wrap(x: f64,length: f64) -> f64 { x-length*std.f64.floor(x/length) }
+pub fn wrapped_delta(x: f64,length: f64) -> f64 { wrap(x+length*0.5,length)-length*0.5 }

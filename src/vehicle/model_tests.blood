@@ -1,0 +1,86 @@
+namespace game2d.vehicle
+
+test "a second chassis and three-cell drive use their own suspension and electrical parameters" {
+    let model=Model {base:0.36,track:0.292,radius:0.061,sprung:3.26,unsprung:0.175,tyre_rate:4800.0,
+        drive:Electric {kv:1780.0,cells:3.0,capacity:3.8,phase_limit:96.0}}
+    let tune=Setup {spring:505.0,bar:112.0}
+    let .Some(c)=model.spawn(v(0.0,0.0,0.0),0.0,tune) else { assert false; return }
+    assert abs(c.motor.volts-12.6)<1e-8 && abs(c.body.inverse_mass-1.0/3.26)<1e-8
+    assert abs(c.hub_center(0).z-c.hub_center(3).z-model.base)<1e-8
+    assert abs(model.hub(0,model.pivot).x-model.track*0.5)<1e-8
+    assert abs(c.wheels[0].squash-model.mass()*9.81/4.0/model.tyre_rate)<1e-8
+    flat(mut c,Driver {},480)
+    let load=0.0
+    for w in c.wheels { load+=w.load }
+    assert abs(load-model.mass()*GRAVITY)<0.02
+    assert abs(c.body.center.y-model.ride(tune))<0.0002
+    flat(mut c,Driver {throttle:1.0},480)
+    assert c.motor.volts<12.6 && c.motor.volts>9.9 && c.motor.amps>0.0
+    assert c.motor.charge<1.0 && c.speed()>4.0
+    let mileage=c.distance
+    let charge=c.motor.charge
+    c.reposition(v(1.0,2.0,3.0),0.5,true)
+    assert c.model.base==model.base && c.body.center.x==1.0
+    assert abs(c.heading()-0.5)<1e-6
+    assert c.motor.charge==charge && c.distance==mileage && c.motor.throttle==0.0
+    c.reposition(v(0.0,0.0,0.0),0.0,false)
+    assert c.motor.charge==1.0 && c.distance==0.0
+}
+
+test "model validation refuses collapsed arms, impossible sag and invalid motor data" {
+    let model=Model {}
+    assert model.valid(Setup {})
+    assert !model.valid(Setup {spring:0.0})
+    assert !model.valid(Setup {spring:10.0})
+    assert !model.valid(Setup {front_share:1.1})
+    model.drive.capacity=0.0
+    assert model.spawn(v(0.0,0.0,0.0),0.0,Setup {}).is_none()
+    model.drive=Electric {}
+    model.arm=0.01
+    assert !model.valid(Setup {})
+    model.arm=0.09
+    model.base=0.01
+    assert !model.valid(Setup {})
+}
+
+test "test rig moves opposite diagonal posts and applies real contact velocities" {
+    let car=Car.new(v(1.0,2.0,3.0),1.0,Setup {})
+    let r=Rig {amplitude:0.012,drop_height:0.08}
+    let p=Vec.filled<Ground>(4,Ground {})
+    assert r.select(mut car,ARTICULATE)
+    assert !r.step(mut car,Driver {},mut p.slice_mut(0,3))
+    assert r.steps==0
+    for _ in 0..200 { assert r.step(mut car,Driver {throttle:1.0},mut p.slice_mut(0,4)) }
+    assert car.motor.rpm==0.0
+    assert p[0].point.y==p[3].point.y && p[1].point.y==p[2].point.y
+    assert abs(p[0].point.y+p[1].point.y-0.024)<1e-9
+    assert abs(p[0].velocity.y+p[1].velocity.y)<1e-9
+    assert abs(car.wheels[0].travel-car.wheels[1].travel)>0.008
+    assert !r.select(mut car,DYNO+1) && r.mode==ARTICULATE && r.steps==200
+    assert r.select(mut car,DROP)
+    assert r.steps==0 && abs(car.body.center.y-car.setup.ride()-0.08)<1e-8
+    for _ in 0..20 { assert r.step(mut car,Driver {},mut p.slice_mut(0,4)) }
+    assert car.air>0.0 && car.contacts==0
+}
+
+test "dyno measures motor output and negative wheel power while braking" {
+    let c=Car.new(v(0.0,0.0,0.0),0.0,Setup {})
+    let rig=Rig {}
+    let p=Vec.filled<Ground>(4,Ground {})
+    assert rig.select(mut c,DYNO)
+    let peak=0.0
+    for _ in 0..960 {
+        assert rig.step(mut c,Driver {throttle:1.0},mut p.slice_mut(0,4))
+        peak=max(peak,rig.watts(c))
+    }
+    assert peak>350.0 && peak<500.0
+    assert c.body.center.x==0.0 && c.body.center.z==0.0
+    assert rig.front.speed>10.0 && rig.rear.speed>10.0
+    let brake=0.0
+    for _ in 0..160 {
+        assert rig.step(mut c,Driver {brake:1.0},mut p.slice_mut(0,4))
+        brake=min(brake,rig.watts(c))
+    }
+    assert brake< -10.0
+    assert rig.select(mut c,REST) && rig.front.speed==0.0 && rig.rear.angle==0.0
+}

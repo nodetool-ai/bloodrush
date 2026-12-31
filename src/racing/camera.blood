@@ -1,0 +1,64 @@
+namespace game2d.racing
+
+pub const CHASE: u32 = 0
+pub const STAND: u32 = 2
+pub const TRACKSIDE: u32 = 3
+
+/// Chase framing in metres and degrees. The camera has no integration
+/// history, so a recorded frame and a live frame yield the same result.
+@derive(Copy)
+pub struct Follow {
+    pub speed_scale: f64 = 18.0
+    pub follow_heading: f64 = 0.54
+    pub distance: f64 = 0.91
+    pub speed_distance: f64 = 0.146
+    pub height: f64 = 0.294
+    pub speed_height: f64 = 0.070
+    pub fov: f64 = 46.5
+    pub fov_gain: f64 = 5.2
+}
+
+/// Follow the vehicle or sight down the course. Keep the low views above
+/// the road and inside the barriers on the outside of a corner.
+pub fn Follow.camera(rig: Follow,c: Course,view: u32,p: game2d.math3d.Vec3,direction: game2d.math3d.Vec3,
+        s: f64,offset: f64,velocity: f64,zoom: f64) -> game2d.render3d.Camera {
+    let forward=planar(direction).normalized()
+    let here=c.at(s)
+    let speed=saturate(abs(velocity)/max(0.001,rig.speed_scale))
+    let path=planar(shift(here.f,c.at(s+0.94).f,0.39)).normalized()
+    let f=blend(path,forward,rig.follow_heading).normalized()
+    if view==STAND {
+        // High driver's stand. Smoothly move along the perimeter of the track.
+        let eye=shift(shift(p,y_axis(),5.84*zoom),heading(0.73),-3.32*zoom)
+        return game2d.render3d.Camera {eye,target:shift(p,path,0.79),fov_y:49.0*PI/180.0}
+    }
+    if view==TRACKSIDE {
+        // Keep the dolly on the same side through opposite bends.
+        let eye=p.add(left_of(f).scale(0.59*zoom)).sub(f.scale(0.54*zoom))
+        eye.y=p.y+0.18*zoom
+        return game2d.render3d.Camera {eye:clear_eye(c,eye,s),target:shift(p,f,0.097),fov_y:35.0*PI/180.0}
+    }
+    let dist=(rig.distance+rig.speed_distance*speed)*zoom
+    let elevation=(rig.height+rig.speed_height*speed)*zoom
+    let eye=shift(p,f,-dist)
+    let behind=c.at(s-dist)
+    let ahead=c.at(s+0.97)
+    let bottom=behind.height(clamp(behind.offset(eye),-behind.half,behind.half))
+    let floor=here.height(offset)
+    let lead=clamp(0.32*(ahead.p.y-here.p.y),-0.066,0.087)
+    eye.y=max(bottom+0.218,mix(p.y,floor+0.074,0.16)+elevation-lead*0.42)
+    let target=shift(p,f,(0.486+0.098*speed)*zoom)
+    target.y+=0.061+lead
+    // Round the animated lens in the same units as the packed snapshot.
+    let degrees=(rig.fov+speed*rig.fov_gain).to_f32()
+    game2d.render3d.Camera {eye:clear_eye(c,eye,s),target,fov_y:degrees.to_f64()*PI/180.0}
+}
+fn clear_eye(c: Course,eye: game2d.math3d.Vec3,s: f64) -> game2d.math3d.Vec3 {
+    let a=c.at(c.locate(eye,s))
+    let x=a.offset(eye)
+    let bound=max(0.0,a.half-0.14)
+    let edge=clamp(x,-bound,bound)
+    let p=shift(eye,left_of(a.f),edge-x)
+    p.y=max(p.y,a.height(edge)+0.146+0.63*abs(x-edge))
+    p
+}

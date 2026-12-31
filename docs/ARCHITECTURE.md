@@ -14,10 +14,14 @@ Dependencies flow strictly downward across workspace packages (`workspace.blood`
 | `game2d.render2d` | `src/render2d/` | Stateless `Frame2D -> DrawList` compiler, deterministic zero-FFI software rasterizer & binary PPM P6 renderer with SHA-256 frame digest, procedural canvases and sprite atlases |
 | `game2d.gpu` | `src/gpu/` | Native GPU backend using `pkg/ui` and `pkg/ui.app` |
 | `game2d.math3d` | `src/math3d/` | Right-handed vectors, view and projection matrices |
-| `game2d.physics3d` | `src/physics3d/` | Continuous box sweeps and sliding against static boxes |
+| `game2d.physics3d` | `src/physics3d/` | Continuous box sweeps and sliding, rigid body integration, contact impulses, mesh collisions and joints |
+| `game2d.vehicle` | [src/vehicle](../src/vehicle) | Rigid chassis, four unsprung masses, tyre contacts, combined slip, dampers, steering, differentials and brushless motor at 480 Hz |
+| `game2d.water` | `src/water/` | Conservative shallow-water flow, terrain, wetting and drying, splashes, foam transport and a bounded pool of foam particles |
 | `game2d.sim3d` | `src/sim3d/` | Configurable 60 Hz character controller with serializable state |
 | `game2d.render3d` | `src/render3d/` | Procedural, OBJ and glTF meshes, animation, skinning, cameras, lights and instancing |
 | `game2d.metal` | `src/metal/` | WebGPU (`wgpu-native`) + SDL3 windowing, 2D effects, HDR 3D rendering, WGSL fabric/SSS shaders, GPU compute skinning, cascaded shadows, temporal filtering, capture, and CPU/GPU profiler HUD |
+| `game2d.sunbreak` | [examples/sunbreak](../examples/sunbreak/README.md) | Three 60 Hz surf modes, moving water simulation, seeded islands, procedural surfer and a WebAssembly interface for the WebGL 2 host |
+| `game2d.roost` | [examples/roost](../examples/roost/README.md) | RC car races, driver AI, shared track and contact mesh, four workshop rigs, substep recording, articulated models and cameras for a WebGL 2 host |
 | `game2d.skyward` | `examples/skyward/` | A seven-island 3D platformer with checkpoints and a scripted playthrough |
 | `game2d.bloodfall` | [examples/bloodfall](../examples/bloodfall/README.md) | 3D samurai duels, eight fighters, GPU-skinned garments, 3-column cloth & *kusazuri* physics, 28 Sword Arts drills, replay editor, camera tracks and pinned agent feedback |
 | `game2d.chrono` | `examples/chrono_dash/core/` | Chrono Dash gameplay, rewind, sprites and audio shared by the Blood host and Apple FFI |

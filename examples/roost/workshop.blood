@@ -1,0 +1,53 @@
+namespace game2d.roost
+
+// The four feet are on their own palette entries. The reference plane
+// used by the tyre solver is the non-slip rubber top of each platen.
+fn platform(mut m: game2d.render3d.IndexedMesh) {
+    for i in 0u64..4u64 {
+        m.part=wheel_part(i)+9
+        m.box(v(0.0,-6.8,0.0),v(100.0,12.0,124.0),iron())
+        m.box(v(0.0,-1.0,0.0),v(97.0,2.0,121.0),finish(0x28282a,3))
+        m.box(v(0.0,-9.5,0.0),v(101.0,3.8,125.0),team())
+        m.sleeve(-71.0,-12.5,38.0,iron())
+        m.sleeve(-73.0,-42.5,42.5,metal(0x777e84))
+        m.sleeve(-42.5,-38.5,43.5,brass())
+        for j in 0u64..4u64 {
+            let x=game2d.vehicle.side(j)
+            let z=sign(game2d.vehicle.axle(j))
+            screw(mut m,v(43.0*x,-0.5,z*55.0),y_axis(),3.4)
+        }
+        for j in 0u64..11u64 {
+            m.box(v(0.0,-0.8,10.6*(j.to_f64()-5.0)),v(77.0,1.67,3.6),black())
+        }
+    }
+}
+
+fn dyno_rollers(mut m: game2d.render3d.IndexedMesh) {
+    for i in 0u64..4u64 {
+        m.part=wheel_part(i)+9
+        m.box(v(0.0,-73.0,0.0),v(129.0,14.0,125.0),black())
+        m.box(v(0.0,-70.0,0.0),v(130.0,4.0,126.0),team())
+        for h in 0u64..2u64 {
+            let s=game2d.vehicle.side(h)
+            let x=s*56.0
+            m.box(v(x,-50.0,0.0),v(10.0,46.0,86.0),iron())
+            m.tube(v(x-6.0,-36.0,0.0),v(x+6.0,-36.0,0.0),15.0,steel())
+            m.tube(v(x,-36.0,0.0),v(x+s*9.0,-36.0,0.0),9.0,brass())
+            screw(mut m,v(x+s*9.0,-36.0,0.0),x_axis().scale(s),5.2)
+            m.bar(v(x,-69.0,-55.0),v(x,-29.0,-33.0),11.0,8.0,nylon())
+            m.bar(v(x,-69.0,55.0),v(x,-29.0,33.0),11.0,8.0,nylon())
+        }
+        m.part=wheel_part(i)+11
+        let r=game2d.vehicle.DRUM_RADIUS*1000.0
+        m.taper(v(-51.0,0.0,0.0),v(51.0,0.0,0.0),r,r,36,steel())
+        for j in 0u64..11u64 {
+            let x=j.to_f64()*9.0-45.0
+            m.taper(v(x-0.51,0.0,0.0),v(x+0.51,0.0,0.0),r+0.09,r+0.09,36,iron())
+        }
+        for j in 0u64..4u64 {
+            let t=TAU*j.to_f64()/4.0
+            let p=radial(t).scale(r)
+            m.block(game2d.render3d.Pose.at(p,0.0,t,0.0),v(98.0,0.38,4.2),if j==0 {team()} else {iron()})
+        }
+    }
+}

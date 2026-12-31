@@ -1,0 +1,93 @@
+namespace game2d.racing
+
+pub const MANUAL: u32 = 0
+pub const SPORT: u32 = 1
+pub const GUIDED: u32 = 2
+
+/// Steering and target speed for a lane, shared by AI and driving assists.
+@derive(Copy)
+pub struct Line { pub steer: f64,pub speed: f64 }
+pub fn Entry.line(a: Entry,c: Course,lane: f64) -> Line {
+    let car=a.car
+    let speed=max(0.0,car.velocity)
+    let look=clamp(0.65+0.31*speed,1.28,4.4)
+    let start=c.at(a.s)
+    let aim=c.at(a.s+look)
+    let apex=clamp(0.95*aim.curve,-0.31,0.31)
+    let target=aim.point(lane+apex)
+    let vector=planar(target.sub(car.body.center))
+    let error=atan2(vector.dot(car.left()),vector.dot(car.forward()))
+    let distance=max(0.76,len(vector))
+    let curvature=2.0*sin(error)/distance
+    let yaw=car.body.spin.y
+    let response=std.f64.atan(car.model.base*curvature)
+    let delta_yaw=clamp(curvature*speed-yaw,-2.5,2.5)
+    let angle=response+0.033*delta_yaw+clamp(0.026*car.lateral,-0.063,0.063)
+    let steer=if abs(error)>1.24 {sign(error)} else {clamp(angle/car.model.max_steer,-1.0,1.0)}
+    let desired=min(start.speed,c.at(a.s+0.16*speed).speed+0.64)
+    // Resolve a large heading error at low speed before returning to race pace.
+    let safe=desired*(1.0-0.52*smooth(0.28,1.34,abs(error)))*(1.0-0.35*smooth(1.0,1.9,abs(a.offset)))
+    Line {steer,speed:max(2.75,safe)}
+}
+
+/// The game chooses a preferred lane and relative pace. Resolve traffic
+/// across the lap seam and obey the braking envelope for the course.
+pub fn Race.rival(g: Race,i: u64,lane: f64) -> game2d.vehicle.Driver {
+    if i>=g.racers.len() { return game2d.vehicle.Driver {} }
+    let a=g.racers[i]
+    let avoid=0.0
+    let follow=40.0
+    for j in 0..g.racers.len() {
+        let b=g.racers[j]
+        if i==j || b.ghost>0 || b.finish>0 { continue }
+        let gap=delta(b.s-a.s,g.course.length)
+        if gap< -0.25 || gap>3.7 { continue }
+        let closeness=(1.0-smooth(0.22,0.96,abs(b.offset-a.offset)))*(1.0-smooth(0.8,3.7,gap))
+        let side=if abs(a.offset-b.offset)<0.10 {if b.offset>0.0 {-1.0} else {1.0}}
+            else {sign(a.offset-b.offset)}
+        avoid+=side*0.94*closeness
+        if gap>0.0 && gap<1.17 && abs(a.offset-b.offset)<0.37 {
+            follow=min(follow,max(2.4,b.car.velocity+2.6*(gap-0.75)))
+        }
+    }
+    let reach=min(1.19,max(0.0,g.course.at(a.s).half-a.car.model.track))
+    let line=a.line(g.course,clamp(lane+avoid,-reach,reach))
+    let target=if a.finish!=0 {line.speed*0.68} else {min(follow,line.speed*a.pace)}
+    a.regulate(line.steer,target,1.0)
+}
+
+pub fn Entry.regulate(a: Entry,steer: f64,target: f64,pedal: f64) -> game2d.vehicle.Driver {
+    let error=target-a.car.velocity
+    let throttle=clamp(0.118+0.49*error,0.0,pedal)
+    let brake=clamp(-0.64*error,0.0,1.0)
+    if a.car.air>0.026 {
+        // Settle an airborne nose with the reaction torque from the wheels.
+        let pitch=a.car.forward().y
+        throttle=clamp(0.18-3.1*pitch+0.31*a.car.body.spin.x,0.0,0.73*pedal)
+        brake=clamp(2.8*pitch-0.35*a.car.body.spin.x,0.0,0.58)
+    }
+    game2d.vehicle.Driver {steer,throttle,brake}
+}
+
+pub fn Entry.player(a: Entry,c: Course,input: game2d.vehicle.Driver,assist: u32) -> game2d.vehicle.Driver {
+    let speed=abs(a.car.velocity)
+    let forward=input.throttle
+    let brake=input.brake
+    if forward*a.car.velocity< -0.34 { brake=max(brake,abs(forward)); forward=0.0 }
+    let scale=0.094+0.906/(1.0+0.122*speed*speed)
+    let steer=input.steer*scale
+    if assist!=MANUAL && a.car.velocity>=0.0 {
+        let guide=assist==GUIDED
+        let reach=min(1.25,max(0.0,c.at(a.s).half-a.car.model.track))
+        let line=a.line(c,if guide {clamp(input.steer*reach,-reach,reach)} else {clamp(a.offset,-0.86,0.86)})
+        let blend=if guide {1.0} else {0.38*(1.0-0.67*abs(input.steer))*smooth(1.25,3.5,speed)}
+        steer=mix(steer,line.steer,blend)
+        if forward>0.0 {
+            let limit=line.speed*(if guide {1.007} else {1.14})
+            let cmd=a.regulate(steer,limit,forward)
+            forward=cmd.throttle
+            brake=max(brake,cmd.brake)
+        }
+    }
+    game2d.vehicle.Driver {throttle:forward,brake,steer:clamp(steer,-1.0,1.0),handbrake:input.handbrake}
+}

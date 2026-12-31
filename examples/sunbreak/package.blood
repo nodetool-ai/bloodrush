@@ -1,0 +1,6 @@
+Package {
+    name: "game2d.sunbreak"
+    version: "0.1.0"
+    deps: [Dep { name: "game2d.math3d" }, Dep { name: "game2d.water" }]
+    ffi: Ffi { symbols: ["sunbreak_*"] }
+}

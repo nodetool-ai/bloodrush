@@ -1,0 +1,104 @@
+namespace game2d.vehicle
+
+// Skip the tire springs when the chassis itself hits the ground. Use the
+// rigid solver's point effective mass so a scrape can pivot the car.
+fn Car.skid(mut c: Car,i: u64,road: Ground) {
+    let n=road.normal
+    let y=if c.up().dot(n)>0.0 {-c.model.floor} else {c.model.roof}
+    let offset=c.body.rotation.rotate(v(side(i)*c.model.skid_half,y,c.model.axle(i)*1.13))
+    let point=c.body.center.add(offset)
+    let depth=road.point.sub(point).dot(n)
+    if depth<=0.0 { return }
+    let velocity=c.body.surface_speed(point).sub(road.velocity)
+    let vn=velocity.dot(n)
+    let speed=max(0.0,-vn*1.08+min(0.42,depth*39.0))
+    let impulse=speed/c.body.effective(point,n)
+    c.body.impulse(n.scale(impulse),point)
+    let sliding=velocity.sub(n.scale(vn))
+    let tangent=sliding.normalized()
+    let force=min(0.53*impulse,root(sliding.len_sq())/c.body.effective(point,tangent))
+    c.body.impulse(tangent.scale(-force),point)
+    c.body.center=c.body.center.add(n.scale(min(0.004,depth*0.3)))
+    c.impact=max(c.impact,impulse)
+}
+
+fn Car.aero(mut c: Car) {
+    let velocity=c.body.velocity
+    let speed=root(velocity.len_sq())
+    let drag=velocity.scale(-c.model.drag*speed*DT)
+    c.body.impulse(drag,c.body.center)
+    let flow=max(0.0,c.velocity)
+    let load=c.up().scale(-c.setup.downforce*sq(flow)*DT)
+    c.body.impulse(load,c.body.center.sub(c.forward().scale(c.model.wing_arm)))
+    let pitch=c.left().dot(c.body.spin)
+    // Tailplane damping reacts to the airspeed normal to the wing.
+    c.body.angular_impulse(c.left().scale(-0.00051*flow*pitch*DT))
+}
+
+/// One 1/480 s substep. Supply one road sample per hub. The host updates
+/// the contact planes between substeps, including while airborne.
+pub fn Car.step(mut c: Car,d: Driver,roads: [Ground]) {
+    if roads.len()!=4 { return }
+    let up=c.up()
+    let before=c.body.velocity
+    let spin=c.body.spin
+    let old=c.body.clone()
+    c.velocity=before.dot(c.forward())
+    c.lateral=before.dot(c.left())
+    c.steering=approach(c.steering,c.model.max_steer*clamp(d.steer,-1.0,1.0),DT*c.model.servo_rate)
+    let conveyor=game2d.math3d.Vec3 {}
+    for r in roads { conveyor=conveyor.add(r.velocity) }
+    c.transmission(d,0.25*conveyor.dot(c.forward()))
+    c.impact*=0.958
+    c.contacts=0
+    // Solve all contacts against the same snapshot. Project the unsprung
+    // motion onto each strut axis. Only the spring, damper and roll bar feed
+    // that component into the chassis until the travel limit is reached.
+    for i in 0u64..4u64 {
+        let w=c.wheels[i]
+        let center=c.hub_center(i)
+        w.align(i,c.steering,c.setup,c.model)
+        w.patch(old,up,center,roads[i],c.model)
+        let reaction=w.shock(c.wheels[i^1u64].travel,c.setup,c.model.bump_stop)
+        let axial=w.force.dot(up)
+        let transverse=w.force.sub(up.scale(axial)).scale(c.model.sprung/c.model.mass())
+        c.body.impulse(transverse.scale(DT),w.contact)
+        c.body.impulse(up.scale(reaction*DT),center)
+        w.rate+=(axial-reaction)*DT/c.model.unsprung
+        let bias=if i<2 {c.model.front_brake} else {c.model.rear_brake}
+        let brake=if d.handbrake && i>=2 {c.model.handbrake} else {c.motor.brake*bias}
+        let momentum=w.drive(c.setup,brake,roads[i],c.model)
+        let axis=old.rotation.rotate(v(cos(w.steer),0.0,-sin(w.steer)))
+        let gyro=spin.cross(axis).scale(-w.omega*c.model.wheel_inertia*DT)
+        c.body.angular_impulse(gyro.sub(axis.scale(momentum)))
+        if w.load>0.01 { c.contacts+=1 }
+        c.wheels[i]=w
+    }
+    c.aero()
+    for i in 0u64..4u64 { c.skid(i,roads[i]) }
+    // Both masses share gravity. Remove the other acceleration of each
+    // upper pickup from the wheel's stroke rate, including angular motion.
+    let dv=c.body.velocity.sub(before)
+    let dw=c.body.spin.sub(spin)
+    for i in 0u64..4u64 {
+        let w=c.wheels[i]
+        let offset=old.rotation.rotate(c.model.hub(i,w.travel))
+        let pickup=dv.add(dw.cross(offset)).add(spin.cross(spin.cross(offset)).scale(DT))
+        w.rate-=pickup.dot(up)
+        let trial=w.travel+w.rate*DT
+        if trial<0.0 || trial>c.model.stroke {
+            let center=c.body.center.add(offset)
+            let impulse=w.rate/(1.0/c.model.unsprung+c.body.effective(center,up))
+            c.body.impulse(up.scale(impulse),center)
+            c.impact=max(c.impact,abs(impulse))
+            w.rate=0.0
+        }
+        w.travel=clamp(trial,0.0,c.model.stroke)
+        c.wheels[i]=w
+    }
+    c.body.integrate(v(0.0,-GRAVITY,0.0),DT)
+    if c.contacts==0 { c.air+=DT } else { c.air=0.0 }
+    c.distance+=root(sq(c.body.velocity.x)+sq(c.body.velocity.z))*DT
+    c.accel=c.accel.scale(0.963).add(c.body.velocity.sub(before).scale(0.037/DT))
+}
+

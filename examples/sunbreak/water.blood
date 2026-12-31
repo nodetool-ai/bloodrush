@@ -1,0 +1,139 @@
+namespace game2d.sunbreak
+
+// The same world-aligned Tide window serves all three rides.
+const WIDTH: u64 = 144
+const HEIGHT: u64 = 96
+const SIZE: u64 = 124416
+const DX: f64 = 0.14
+fn basin() -> game2d.water.Basin { game2d.water.Basin { width: WIDTH, height: HEIGHT, spacing: DX } }
+fn sin(x: f64) -> f64 { std.f64.sin(x) }
+fn cos(x: f64) -> f64 { std.f64.cos(x) }
+fn abs(x: f64) -> f64 { std.f64.abs(x) }
+fn min(a: f64,b: f64) -> f64 { std.f64.min(a,b) }
+fn max(a: f64,b: f64) -> f64 { std.f64.max(a,b) }
+fn clamp(x: f64,a: f64,b: f64) -> f64 { std.f64.clamp(x,a,b) }
+fn mix(a: f64,b: f64,t: f64) -> f64 { a+(b-a)*t }
+fn smooth(a: f64,b: f64,x: f64) -> f64 { std.f64.smoothstep(a,b,x) }
+fn floor(x: f64) -> f64 { std.f64.floor(x) }
+fn round(x: f64) -> f64 { floor(x+0.5) }
+fn sq(x: f64) -> f64 { x*x }
+fn norm(x: f64,y: f64) -> f64 { std.f64.sqrt(x*x+y*y) }
+fn bit(b: bool) -> f64 { if b {1.0} else {0.0} }
+fn single(x: f64) -> f64 { x.to_f32().to_f64() }
+fn v(x: f64,y: f64,z: f64) -> game2d.math3d.Vec3 { game2d.math3d.Vec3.new(x,y,z) }
+fn quad(x: f64,y: f64,z: f64,w: f64) -> game2d.math3d.Vec4 { game2d.math3d.Vec4.new(x,y,z,w) }
+
+struct Controls {
+    steer: f64 = 0.0
+    drive: f64 = 0.0
+    tuck: bool = false
+    jump: bool = false
+    high: bool = false
+    look: f64 = 0.0
+    zoom: f64 = 1.0
+    energy: f64 = 1.0
+    target: Option<f64> = .None
+    demo: bool = false
+}
+
+struct Rider {
+    tick: u64 = 0
+    speed: f64 = 8.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    angle: f64 = 0.0
+    crouch: f64 = 0.0
+    pitch: f64 = 0.0
+    roll: f64 = 0.0
+    bank: f64 = 0.0
+    air: f64 = 0.0
+    vertical: f64 = 0.0
+    altitude: f64 = 0.0
+    landing: f64 = 0.0
+    cooldown: u64 = 0
+    eye: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+fn Rider.time(s: Rider) -> f64 { s.tick.to_f64()/60.0 }
+fn Rider.ready(s: Rider) -> bool { s.air == 0.0 && s.cooldown == 0 }
+fn Rider.begin(mut s: Rider, tuck: bool) {
+    s.tick += 1
+    s.crouch = mix(s.crouch,bit(tuck || s.air>0.0),0.16)
+    if s.cooldown > 0 { s.cooldown -= 1 }
+}
+
+struct Water {
+    a: Vec<f64>
+    col: i64 = 0
+    row: i64 = 0
+    u: f64 = 72.0
+    w: f64 = 48.0
+}
+fn Water.new() -> Water {
+    let water = Water { a: Vec.filled<f64>(SIZE,0.0) }
+    water.clear(0,WIDTH*HEIGHT)
+    water
+}
+fn Water.clear(mut p: Water, start: u64,end: u64) {
+    for k in start..end {
+        let i=k*9
+        p.a[i] = -1.1
+        p.a[i+1] = 1.1
+        p.a[i+2] = 0.0
+        p.a[i+3] = 0.0
+        p.a[i+4] = 0.0
+    }
+}
+// Translate whole cells, resetting the incoming strips and any wrap at row ends.
+fn Water.shift(mut p: Water,col: i64,row: i64) {
+    let du=col-p.col
+    let dv=row-p.row
+    p.col=col
+    p.row=row
+    if du==0 && dv==0 { return }
+    if du<=-144 || du>=144 || dv<=-96 || dv>=96 { p.clear(0,WIDTH*HEIGHT); return }
+    let n=(dv*144+du)*9
+    if n>0 { p.a.copy_within(0,n.to_u64(),SIZE-n.to_u64()) }
+    if n<0 { p.a.copy_within((-n).to_u64(),0,SIZE-(-n).to_u64()) }
+    if dv>0 { p.clear((HEIGHT-dv.to_u64())*WIDTH,HEIGHT*WIDTH) }
+    if dv<0 { p.clear(0,(-dv).to_u64()*WIDTH) }
+    if du!=0 {
+        for j in 0..HEIGHT {
+            let left=j*WIDTH
+            if du>0 { p.clear(left+WIDTH-du.to_u64(),left+WIDTH) }
+            else { p.clear(left,left+(-du).to_u64()) }
+        }
+    }
+}
+fn Water.centre(mut p: Water,x: f64,z: f64) {
+    let i=floor(x/DX)
+    let j=floor(z/DX)
+    p.shift(i.to_i64(),j.to_i64())
+    p.u=single(72.0+x/DX-i)
+    p.w=single(48.0+z/DX-j)
+}
+fn Water.sample(p: Water,c: u64) -> f64 {
+    let i=(floor(p.w).to_u64()*WIDTH+floor(p.u).to_u64())*9+c
+    let j=i+WIDTH*9
+    let t=p.u-floor(p.u)
+    mix(mix(p.a[i],p.a[i+9],t),mix(p.a[j],p.a[j+9],t),p.w-floor(p.w))
+}
+fn Water.splash(mut p: Water,x: f64,z: f64,power: f64) {
+    basin().splash(mut p.a.slice_mut(0,SIZE),x*DX,z*DX,1.12,power)
+}
+fn Water.disturb(mut p: Water,fx: f64,fz: f64,power: f64,impact: bool) {
+    let x=p.u-fx*0.73/DX
+    let z=p.w-fz*0.73/DX
+    p.splash(x,z,power)
+    let r=if impact {6u64} else {3u64}
+    for j in floor(z).to_u64()-r..=floor(z).to_u64()+r {
+        for i in floor(x).to_u64()-r..=floor(x).to_u64()+r {
+            let t=1.0-(sq(x-i.to_f64())+sq(z-j.to_f64()))/(r*r).to_f64()
+            if t<=0.0 { continue }
+            let k=(j*WIDTH+i)*9
+            p.a[k+4]=min(p.a[k+1],p.a[k+4]+t*power*3.1)
+        }
+    }
+}
+fn Water.advance(mut p: Water) -> bool {
+    basin().advance(mut p.a.slice_mut(0,SIZE),1.0/60.0,32)==0.0
+}

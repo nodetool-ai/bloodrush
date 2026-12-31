@@ -1,0 +1,192 @@
+namespace game2d.sunbreak
+
+@derive(Copy)
+struct Mark { distance: f64, value: game2d.math3d.Vec4 }
+
+struct Barrel {
+    seed: u32
+    travel: f64 = 0.0
+    lead: f64 = 0.0
+    offset: f64 = 0.0
+    score: f64 = 0.0
+    bonus: bool = false
+    spray: f64 = 0.0
+    trick: u32 = 0
+    points: f64 = 0.0
+    timer: u64 = 0
+    vx: f64 = 0.0
+    launch: f64 = 0.0
+    last: f64 = 0.0
+    extremum: f64 = 0.0
+    swell: game2d.math3d.Vec4 = game2d.math3d.Vec4 {x:0.0,y:0.0,z:0.0,w:0.0}
+    history: Vec<Mark> = []
+}
+
+@overflow(wrap)
+fn Barrel.random(b: Barrel,i: i64,band: u32) -> f64 {
+    let n=low32(i)*0x9e3779b1u32 ^ band*0x85ebca77u32 ^ b.seed
+    n=(n^(n>>16))*0x7feb352du32
+    n=(n^(n>>15))*0x846ca68bu32
+    (n^(n>>16)).to_f64()/4294967296.0
+}
+fn ease(t: f64) -> f64 { t*t*(3.0-2.0*t) }
+fn Barrel.noise(b: Barrel,x: f64,band: u32) -> f64 {
+    let i=floor(x).to_i64()
+    mix(b.random(i,band),b.random(i+1,band),ease(x-floor(x)))*2.0-1.0
+}
+fn Barrel.peak(b: Barrel,k: i64) -> f64 {
+    let sign=if (k & 1)==1 {1.0} else {-1.0}
+    sign*(if k>1 && b.random(k,8)<0.27 {-0.48} else {0.65+0.83*b.random(k,2)})
+}
+// Fixed stations down the reef, with warped intervals between peaks.
+fn Barrel.section(b: Barrel,time: f64,z: f64) -> game2d.math3d.Vec4 {
+    let d=b.travel+z
+    let u=(d+9.0+4.4*b.noise(d/29.0,1))/18.0
+    let i=floor(u).to_i64()
+    let set=mix(b.peak(i),b.peak(i+1),ease(u-floor(u)))
+    let energy=b.noise(d/12.0,3)
+    let wind=b.noise(d/6.5,4)
+    let gust=clamp(0.5+0.36*wind+0.2*energy+0.23*set,0.0,1.0)
+    let cross=b.noise(d/2.6,5)
+    let chop=b.noise(d/1.26,6)
+    let rx=3.64+0.47*energy-0.25*set+0.11*wind+0.12*sin(0.69*time+0.23*d)
+    let ry=2.71+0.45*set+0.47*b.noise(d/17.0,7)+0.21*wind+0.09*cross
+    let phase=3.89+set+0.47*energy+0.27*wind+0.19*cross+0.095*chop+
+        0.26*sin(1.7*time+0.34*d)-0.151*(b.lead+z)
+    quad(single(rx),single(max(1.8,ry)),single(clamp(phase,1.52,5.48)),single(gust))
+}
+fn Barrel.record(mut b: Barrel,s: Rider) {
+    b.history.push(Mark {distance:b.travel,value:quad(s.x,s.angle,bit(s.air==0.0),b.spray)})
+    // The slowest ride travels five metres in fewer than 96 ticks.
+    if b.history.len()>97 { b.history.copy_within(0,1,97); b.history.truncate(97) }
+}
+fn Barrel.track(b: Barrel,j: u64) -> game2d.math3d.Vec4 {
+    let d=b.travel-j.to_f64()*0.25
+    let n=b.history.len()
+    for k in 1..n {
+        let a=b.history[n-k]
+        let c=b.history[n-k-1]
+        if c.distance>d { continue }
+        let t=(a.distance-d)/(a.distance-c.distance)
+        return quad(mix(a.value.x,c.value.x,t),mix(a.value.y,c.value.y,t),
+            mix(a.value.z,c.value.z,t),mix(a.value.w,c.value.w,t))
+    }
+    b.history[0].value
+}
+fn Barrel.award(mut b: Barrel,trick: u32,points: f64) {
+    b.trick=trick
+    b.points=points
+    b.score+=points
+    b.timer=50
+}
+fn Barrel.start(mut b: Barrel,mut s: Rider,mut p: Water) {
+    s.x= -0.77
+    s.y=0.08
+    s.speed=6.7
+    s.eye=v(0.0,1.66,-4.1)
+    p.u=72.0+s.x/DX
+    p.w=38.0
+    b.swell=b.section(0.0,0.0)
+    b.record(s)
+}
+fn Barrel.step(mut b: Barrel,mut s: Rider,mut p: Water,input: Controls) -> bool {
+    let h=max(0.08,p.sample(1))
+    let push=p.sample(3)/h
+    let steer=clamp(if input.target is .Some(x) {(x-s.x)*1.63} else {input.steer},-1.0,1.0)
+    let air=s.air>0.0
+    let oldY=s.y
+    let oldAngle=s.angle
+    s.begin(input.tuck)
+    if b.timer>0 { b.timer-=1 }
+    b.spray*=0.918
+    s.landing*=0.916
+    let target=6.7+3.45*clamp(input.drive,-1.0,1.0)+0.72*s.crouch+0.36*push
+    s.speed=mix(s.speed,target,if air {0.009} else {0.052})
+    b.travel+=s.speed/60.0
+    b.lead+=(s.speed-6.7-0.29*b.lead)/60.0
+    let t=s.time()
+    b.swell=b.section(t,0.0)
+    let rad=b.swell.x
+    let rise=b.swell.y
+    let lip=b.swell.z
+    let gust=b.swell.w
+    let incline=max(0.0,-s.x/rad)
+    let power=(0.052+0.004*s.speed)*(1.0+0.13*s.crouch)*(1.0-0.66*sq(incline))
+    b.vx=mix(b.vx,steer*power,if air {0.029} else {0.109})
+    if !air { b.vx+=0.0013*p.sample(2)/h }
+    let left= -min(0.85*rad,3.55)
+    let right=min(3.65,rad*0.66+clamp(4.5-lip,0.0,1.55))
+    if air && incline>0.54 { b.vx=max(b.vx,0.145*(incline-0.54)) }
+    let x=clamp(s.x+b.vx,left,right)
+    s.angle=mix(s.angle,std.f64.atan2((x-s.x)*60.0,s.speed),0.28)
+    s.x=x
+    if x==left || x==right { b.vx*=0.54 }
+
+    let base=floor(b.travel/DX)
+    p.shift(0,base.to_i64())
+    b.offset=b.travel/DX-base
+    p.u=72.0+x/DX
+    p.w=38.0+b.offset
+    if s.tick%3==0 && !air {
+        let tail=x-0.65*sin(s.angle)
+        p.splash(72.0+tail/DX,33.0+b.offset,0.14+abs(s.angle)*0.21+b.spray*0.14)
+    }
+    if s.tick%5==0 && lip>4.65 {
+        p.splash(72.0+rad*1.08/DX,38.0+b.offset,min(0.66,2.0*(lip-4.65))*min(1.0,s.speed/6.7))
+    }
+    if gust>0.57 && s.tick%11==0 {
+        p.splash(76.0+18.0*sin(t*5.2),62.0+b.offset,(gust-0.57)*1.6)
+    }
+    if !p.advance() { return false }
+    s.y=rise*(1.0-std.f64.sqrt(1.0-sq(min(0.0,x)/rad)))+0.46*(p.sample(1)-1.1)
+
+    if !air {
+        s.speed=clamp(s.speed+1.23*(oldY-s.y),3.2,11.8)
+        let turn=std.f64.signum(s.angle)
+        if abs(s.angle)>0.29 {
+            if b.last!=0.0 && turn!=b.last && abs(b.extremum)>0.44 {
+                b.spray=1.0
+                if x < -0.51*rad { b.award(1,180.0) } else { b.award(2,120.0) }
+            }
+            if turn!=b.last { b.extremum=0.0 }
+            if abs(s.angle)>abs(b.extremum) { b.extremum=s.angle }
+            b.last=turn
+        } else if abs(oldAngle)<0.025 && abs(s.angle)<0.025 { b.last=0.0 }
+    }
+    if input.jump && s.ready() {
+        s.vertical=2.76+0.15*s.speed+0.58*s.y
+        if incline>0.35 && b.vx<0.0 { b.vx*= -0.67 }
+        b.last=0.0
+        s.altitude=s.y
+        b.launch=b.travel
+    }
+    if air || s.vertical>0.0 {
+        s.vertical-=11.8/60.0
+        s.altitude+=s.vertical/60.0
+        s.air=max(0.0,s.altitude-s.y)
+        let ceiling=2.0*(rise-s.y)-1.36
+        if lip>2.65 && s.air>ceiling {
+            s.air=max(0.0,ceiling)
+            s.altitude=s.air+s.y
+            s.vertical=min(s.vertical,0.0)
+        }
+        if s.air==0.0 {
+            s.vertical=0.0
+            s.landing=1.0
+            b.spray=1.0
+            s.cooldown=38
+            p.splash(72.0+x/DX,38.0+b.offset,0.89)
+            b.award(3,round((b.travel-b.launch)*5.0)*10.0)
+        }
+    }
+    s.pitch=if s.vertical!=0.0 {mix(s.pitch,clamp(s.vertical*0.08,-0.24,0.35),0.24)*min(1.0,s.air*5.0)} else {0.0}
+    b.record(s)
+    s.bank=mix(s.bank,s.angle*0.115+0.014*gust*sin(t*4.1),0.072)
+    s.eye=v(clamp(mix(s.eye.x,x*0.79+0.16,0.105),-1.95,1.96),
+        mix(s.eye.y,1.69+0.66*s.y+0.5*s.air-0.28*s.crouch+0.062*gust*sin(t*3.0),0.105),
+        mix(s.eye.z,-4.1-0.12*(s.speed-6.7)-0.46*s.air,0.082))
+    let inside=x > -0.75*rad && x<0.45*rad && lip>4.25 && s.air==0.0
+    b.score+=s.speed/6.7*(if inside {1.0+s.crouch*2.0} else {0.22+0.7*abs(s.angle)})
+    b.bonus=inside && s.crouch>0.7
+    true
+}

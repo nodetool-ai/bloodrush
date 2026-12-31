@@ -1,0 +1,236 @@
+namespace game2d.sunbreak
+
+const TAU: f64 = 6.283185307179586
+struct Stream { state: u32 }
+@overflow(wrap)
+fn Stream.next(mut s: Stream) -> f64 {
+    s.state += 0x9e3779b9u32
+    let x=s.state
+    x=(x^(x>>16))*0x21f0aaadu32
+    x=(x^(x>>15))*0x735a2d97u32
+    (x^(x>>15)).to_f64()/4294967296.0
+}
+fn low32(i: i64) -> u32 { (i & 4294967295i64).to_u32() }
+@derive(Copy)
+struct Island { x: f64, z: f64, r: f64, h: f64, phase: f64, id: u32, near: bool }
+
+@overflow(wrap)
+fn island(i: i64,j: i64,seed: u32,near: bool) -> Option<Island> {
+    let id=low32(i)*0x6ab991e5u32 ^ low32(j)*0x462e68fdu32 ^ seed
+    let rng=Stream {state:id}
+    let x=i.to_f64()*232.0+(rng.next()-0.5)*91.0
+    let z=j.to_f64()*232.0+(rng.next()-0.5)*91.0
+    let r=19.0+rng.next()*43.0
+    let h=r*(0.23+std.f64.pow(rng.next(),1.4)*0.96)
+    let phase=rng.next()*TAU
+    // Leave two navigable channels around the starting break.
+    if i==0 && j==0 { return .Some(Island {x:-92.0,z:99.0,r:47.0,h:33.0,phase,id,near}) }
+    if i==1 && j==0 { return .Some(Island {x:146.0,z:112.0,r:50.0,h:29.0,phase,id,near}) }
+    if rng.next()<0.28 { return .None }
+    .Some(Island {x,z,r,h,phase,id,near})
+}
+fn Island.radius(a: Island,t: f64) -> f64 {
+    a.r*(1.0+0.14*sin(3.0*t+a.phase)+0.085*cos(5.0*t-a.phase)+0.042*sin(9.0*t+2.0*a.phase))
+}
+fn Island.coast(a: Island,x: f64,z: f64) -> f64 {
+    norm(x-a.x,z-a.z)-a.radius(std.f64.atan2(z-a.z,x-a.x))
+}
+
+// Each component has its own deep-water dispersion and seeded phase.
+@derive(Copy)
+struct Band { kx: f64, kz: f64, omega: f64, phase: f64, amp: f64 }
+fn spectrum(seed: u32) -> Vec<Band> {
+    let specs: Vec<game2d.math3d.Vec4> = [
+        quad(48.0,1.14,1.08,0.57),quad(36.0,0.77,0.91,0.39),quad(63.0,0.71,1.32,0.68),
+        quad(28.0,0.43,-0.62,0.0),quad(23.0,0.38,1.57,0.0),quad(18.0,0.29,0.45,0.0),
+        quad(14.0,0.24,-1.06,0.0),quad(11.0,0.18,1.19,0.0),quad(8.7,0.128,2.1,0.0),
+        quad(7.3,0.092,-0.54,0.0),quad(5.7,0.083,1.42,0.0),quad(4.1,0.063,0.76,0.0),
+        quad(3.3,0.047,2.65,0.0),quad(2.6,0.035,-1.14,0.0),quad(2.0,0.029,0.28,0.0),
+        quad(1.45,0.02,1.69,0.0)
+    ]
+    let rng=Stream {state:seed^0x6bb12cu32}
+    let bands: Vec<Band> = []
+    for spec in specs {
+        let k=TAU/(spec.x*(0.93+0.14*rng.next()))
+        let angle=spec.z+0.27*(rng.next()-0.5)
+        let phase=if spec.w>0.0 {spec.w} else {TAU*rng.next()}
+        bands.push(Band {kx:k*sin(angle),kz:k*cos(angle),omega:std.f64.sqrt(9.81*k),phase,amp:spec.y})
+    }
+    bands
+}
+
+struct Ocean {
+    seed: u32
+    x: f64 = 0.0
+    z: f64 = 0.0
+    distance: f64 = 0.0
+    heading: f64 = 0.0
+    course: f64 = 0.0
+    turn: f64 = 0.0
+    energy: f64 = 1.0
+    high: f64 = 0.0
+    zoom: f64 = 1.0
+    look: f64 = 0.0
+    yaw: f64 = 0.0
+    tilt: f64 = 0.0
+    boom: f64 = 0.0
+    col: i64 = 0
+    row: i64 = 0
+    land: Vec<Island> = []
+    bands: Vec<Band> = []
+    waves: Vec<game2d.math3d.Vec4> = []
+    trail: Vec<game2d.math3d.Vec4> = []
+}
+fn Ocean.chart(mut o: Ocean) {
+    let col=round(o.x/232.0).to_i64()
+    let row=round(o.z/232.0).to_i64()
+    if o.col==col && o.row==row && o.land.len()>0 { return }
+    o.col=col
+    o.row=row
+    o.land.clear()
+    for j in -3i64..=3i64 {
+        for i in -3i64..=3i64 {
+            let near=i>=-1 && i<=1 && j>=-1 && j<=1
+            if island(col+i,row+j,o.seed,near) is .Some(a) { o.land.push(a) }
+        }
+    }
+}
+// Round to shader precision once, before sampling for both steering and display.
+fn Ocean.phases(mut o: Ocean,time: f64) {
+    o.waves.clear()
+    for b in o.bands {
+        let p=b.kx*o.x+b.kz*o.z-b.omega*time+b.phase
+        o.waves.push(quad(single(b.kx),single(b.kz),single(p-std.f64.trunc(p/TAU)*TAU),single(b.amp*o.energy)))
+    }
+}
+fn Ocean.elevation(o: Ocean,x: f64,z: f64) -> f64 {
+    let y=0.0
+    let d=100.0
+    for b in o.waves {
+        let p=x*b.x+z*b.y+b.z
+        let c=cos(p)
+        y+=b.w*(c+0.19*(2.0*c*c-1.0)+0.14*c*sin(p))
+    }
+    for a in o.land {
+        if a.near && abs(o.x+x-a.x)<a.r*1.3+45.0 && abs(o.z+z-a.z)<a.r*1.3+45.0 {
+            d=min(d,a.coast(o.x+x,o.z+z))
+        }
+    }
+    y*mix(0.19,1.0,smooth(-1.0,15.0,d))*(1.0+0.23*(1.0-smooth(15.0,42.0,d)))
+}
+fn Ocean.shoreline(mut o: Ocean,mut s: Rider) {
+    for a in o.land {
+        if !a.near || norm(o.x-a.x,o.z-a.z)>1.3*a.r+4.0 { continue }
+        let d=a.coast(o.x,o.z)
+        if d>=3.2 { continue }
+        let nx=a.coast(o.x+0.05,o.z)-d
+        let nz=a.coast(o.x,o.z+0.05)-d
+        let inv=1.0/norm(nx,nz)
+        o.x+=(3.2-d)*nx*inv*inv*0.05
+        o.z+=(3.2-d)*nz*inv*inv*0.05
+        let cross=(nz*sin(o.heading)-nx*cos(o.heading))*inv
+        o.heading+=if cross>=0.0 {-0.056} else {0.056}
+        s.speed*=0.965
+    }
+}
+fn Ocean.contact(o: Ocean,mut s: Rider,p: Water) {
+    let x=sin(o.heading)
+    let z=cos(o.heading)
+    s.y=o.elevation(0.0,0.0)+0.52*(p.sample(1)-1.1)
+    let along=(o.elevation(0.77*x,0.77*z)-o.elevation(-0.77*x,-0.77*z))/1.54
+    let across=(o.elevation(0.38*z,-0.38*x)-o.elevation(-0.38*z,0.38*x))/0.76
+    let flying=smooth(0.0,0.64,s.air)
+    s.pitch=mix(std.f64.atan(along)+0.045,clamp(s.vertical*0.077,-0.37,0.46),flying)
+    s.roll=std.f64.atan(across)*(1.0-0.75*flying)-o.turn*(0.11+0.19*flying)
+}
+fn Ocean.camera(mut o: Ocean,mut s: Rider,input: Controls) {
+    o.high=mix(o.high,bit(input.high),0.071)
+    o.look=mix(o.look,input.look,0.13)
+    o.zoom=mix(o.zoom,if input.high {1.0} else {clamp(input.zoom,0.48,1.42)},0.095)
+    o.boom=mix(o.boom,o.heading,0.118)
+    o.yaw=o.boom+o.look
+    let dist=(4.4+0.064*s.speed)*o.zoom+10.0*o.high
+    for a in o.land {
+        if !a.near || norm(o.x-a.x,o.z-a.z)>1.3*a.r+dist { continue }
+        for i in 4u64..=floor(2.0*dist).to_u64() {
+            let d=i.to_f64()*0.5
+            if a.coast(o.x-d*sin(o.yaw),o.z-d*cos(o.yaw)) < -0.6 {
+                dist=max(2.0,d-0.5)
+                break
+            }
+        }
+    }
+    let x= -dist*sin(o.yaw)
+    let z= -dist*cos(o.yaw)
+    let y=s.y+s.air
+    let target=y+0.59+0.37*(1.0-o.zoom)
+    let clearance=y+1.97+0.19*s.air+10.0*o.high+1.09*(o.zoom-1.0)
+    for j in 1u64..=6u64 {
+        let f=j.to_f64()/6.0
+        clearance=max(clearance,target+(o.elevation(x*f,z*f)+0.65*f-target)/f)
+    }
+    let h=if s.tick==0 {clearance} else {max(clearance-0.38,mix(s.eye.y,clearance,0.14))}
+    s.eye=v(x,h,z)
+    o.tilt=std.f64.atan2(h-target,dist)-0.128
+    s.bank=mix(s.bank,-0.055*o.turn,0.08)
+}
+fn Ocean.start(mut o: Ocean,mut s: Rider,p: Water) {
+    o.bands=spectrum(o.seed)
+    o.chart()
+    o.phases(0.0)
+    o.contact(mut s,p)
+    o.trail=Vec.filled<game2d.math3d.Vec4>(32,quad(0.0,0.0,0.0,1.0))
+    o.camera(mut s,Controls {})
+}
+fn Ocean.step(mut o: Ocean,mut s: Rider,mut p: Water,input: Controls) -> bool {
+    let air=s.air>0.0
+    let old=s.crouch
+    s.begin(input.tuck)
+    o.energy=mix(o.energy,clamp(input.energy,0.28,1.55),0.012)
+    s.landing*=0.923
+    o.turn=mix(o.turn,clamp(input.steer,-1.0,1.0),0.115)
+    o.heading+=o.turn*(if air {0.021} else {0.033+0.006*old})
+    o.course=mix(o.course,o.heading,if air {0.027} else {0.167})
+    s.angle= -0.69*o.turn
+    let fx=sin(o.course)
+    let fz=cos(o.course)
+    let oldX=o.x
+    let oldZ=o.z
+    if !air {
+        let gravity= -9.81*sin(s.pitch-0.045)
+        let target=(8.0+7.7*clamp(input.drive,-1.0,1.0))*(1.0-0.18*abs(o.turn))+1.2*s.crouch
+        s.speed=clamp(mix(s.speed,target,if input.drive<0.0 {0.045} else {0.019})+gravity/60.0,0.0,20.0)
+    }
+    let h=max(0.2,p.sample(1))
+    o.x+=(fx*s.speed+(if air {0.0} else {0.45*p.sample(2)/h}))/60.0
+    o.z+=(fz*s.speed+(if air {0.0} else {0.45*p.sample(3)/h}))/60.0
+    o.chart()
+    o.shoreline(mut s)
+    o.distance+=norm(o.x-oldX,o.z-oldZ)
+    o.phases(s.time())
+    p.centre(o.x,o.z)
+    if input.jump && s.ready() {
+        s.altitude=s.y
+        s.vertical=3.64+0.1*s.speed+max(0.0,sin(s.pitch)*s.speed*0.7)
+    }
+    if !air && s.vertical==0.0 && s.tick%2==0 && s.speed>1.0 {
+        p.disturb(fx,fz,min(0.54,s.speed*(0.023+0.019*abs(o.turn))),false)
+    }
+    if !p.advance() { return false }
+    o.contact(mut s,p)
+    if air || s.vertical>0.0 {
+        s.vertical-=11.8/60.0
+        s.altitude+=s.vertical/60.0
+        s.air=max(0.0,s.altitude-s.y)
+        if s.air==0.0 {
+            s.vertical=0.0
+            s.cooldown=22
+            s.landing=1.0
+            p.disturb(fx,fz,0.92,true)
+        }
+    }
+    o.trail.copy_within(1,0,31)
+    o.trail[0]=quad(o.x,o.z,o.heading,if s.air>0.0 {0.0} else {min(1.0,s.speed*0.14)})
+    o.camera(mut s,input)
+    true
+}

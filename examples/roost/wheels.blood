@@ -1,0 +1,209 @@
+namespace game2d.roost
+
+// Wheel profiles are spun around X. Left and right sidewall artwork
+// stays readable from outside. Radii, rim and tread are in millimetres.
+fn radial(t: f64) -> game2d.math3d.Vec3 { v(0.0,cos(t),sin(t)) }
+fn tyre(mut m: game2d.render3d.IndexedMesh,s: f64) {
+    let wall=rubber()
+    m.lathe_x(s,-19.0,37.0,-21.6,43.0,wall)
+    m.lathe_x(s,-21.6,43.0,-20.3,48.5,wall)
+    m.lathe_x(s,-20.3,48.5,-17.5,51.25,wall)
+    m.lathe_x(s,-17.5,51.25,17.5,51.25,finish(0x1e1d20,3))
+    m.lathe_x(s,17.5,51.25,20.3,48.5,wall)
+    m.lathe_x(s,20.3,48.5,21.7,46.6,wall)
+    m.lathe_x(s,21.7,46.6,22.0,40.5,finish(0x262527,8))
+    m.lathe_x(s,22.0,40.5,20.1,37.0,wall)
+    if m.detail {
+        m.lathe_x(s,21.9,40.0,22.36,39.6,paint(0x393837))
+        m.lathe_x(s,22.36,39.6,21.1,38.9,black())
+        m.lathe_x(s,21.2,47.25,21.92,47.1,black())
+        m.lathe_x(s,21.92,47.1,21.6,46.72,paint(0x393837))
+    }
+    let count=if m.detail {40u64} else {22u64}
+    let rows=if m.detail {6u64} else {2u64}
+    for i in 0..count {
+        for j in 0..rows {
+            let outer=j==0 || j+1==rows
+            let a=(j.to_f64()+0.5)/rows.to_f64()*2.0-1.0
+            let offset=if outer {0.25} else if abs(a)<0.3 {0.61} else {0.0}
+            let t=TAU*(i.to_f64()+offset)/count.to_f64()
+            let angle=sign(a)*(if i%2==0 {0.245} else {-0.18})
+            let n=radial(t)
+            let x=x_axis().rotated(n,angle)
+            let p=shift(v(a*22.2,0.0,0.0),n,if outer && m.detail {51.3} else {52.41})
+            let width=if m.detail {5.4} else {17.75}
+            let depth=if m.detail {if outer {5.3} else {4.7}} else {9.0}
+            let f=game2d.render3d.Pose {pos:p,x,y:n,z:x.cross(n)}
+            let block=finish(if i%3==0 {0x353330} else {0x302f2e},3)
+            if !m.detail { m.block(f,v(width,5.1,depth),block); continue }
+            // Shoulder blocks extend around the edge of the sidewall.
+            let lo=if outer {-3.5} else {-2.0}
+            let hi=if outer {2.7} else {2.59}
+            let w=width*0.5
+            let d=depth*0.5
+            let r=if outer {w*1.17} else {w}
+            let a0=f.point(v(-r,lo,-d))
+            let a1=f.point(v(-r,lo,d))
+            let a2=f.point(v(r,lo,d))
+            let a3=f.point(v(r,lo,-d))
+            let b0=f.point(v(-w*0.86,hi,-d*0.79))
+            let b1=f.point(v(-w*0.86,hi,d*0.79))
+            let b2=f.point(v(w*0.86,hi,d*0.79))
+            let b3=f.point(v(w*0.86,hi,-d*0.79))
+            m.quad(b0,b1,b2,b3,block)
+            m.quad(a0,a1,b1,b0,wall)
+            m.quad(a1,a2,b2,b1,wall)
+            m.quad(a2,a3,b3,b2,wall)
+            m.quad(a3,a0,b0,b3,wall)
+        }
+    }
+}
+fn rim(mut m: game2d.render3d.IndexedMesh,s: f64) {
+    let rim=metal(0x878a92)
+    let spoke=metal(0x73767f)
+    let dark=metal(0x434752)
+    m.lathe_x(s,-19.5,37.5,-19.5,34.3,dark)
+    m.lathe_x(s,-19.5,34.3,16.0,34.3,dark)
+    m.lathe_x(s,16.0,34.3,21.5,34.8,rim)
+    m.lathe_x(s,21.5,34.8,21.5,37.4,rim)
+    m.lathe_x(s,21.5,37.4,19.5,38.0,iron())
+    m.lathe_x(s,19.5,38.0,-19.5,37.5,dark)
+    if m.detail {
+        m.lathe_x(s,21.55,35.6,21.55,36.8,team())
+        m.lathe_x(s,14.4,33.85,17.8,33.85,black())
+        m.lathe_x(s,17.8,33.85,17.8,34.8,alloy())
+    }
+    for i in 0u64..8u64 {
+        let angle=i.to_f64()*TAU/8.0
+        let p=shift(v(s*16.0,0.0,0.0),radial(angle),9.2)
+        let elbow=shift(v(s*13.8,0.0,0.0),radial(angle+0.046*s),21.0)
+        let end=shift(v(s*14.1,0.0,0.0),radial(angle+0.19*s),35.6)
+        let a=radial(angle+PI*0.5)
+        let x=x_axis().scale(s*4.3)
+        let base=shift(p,x,-0.68)
+        m.quad(shift(base,a,-3.5),shift(base,a,3.5),shift(end,a,4.0),shift(end,a,-4.0),dark)
+        if m.detail {
+            m.bar(p,elbow,6.1,5.9,spoke)
+            m.bar(elbow,end,5.8,4.5,spoke)
+            let fork=shift(v(s*13.9,0.0,0.0),radial(angle-0.11*s),35.5)
+            m.bar(elbow,fork,5.2,2.1,dark)
+            m.tube(shift(p,x,0.64),shift(elbow,x,0.67),0.84,rim)
+            m.tube(shift(elbow,x,0.67),shift(end,x,0.67),0.84,rim)
+        } else { m.bar(p,end,6.0,5.9,spoke) }
+    }
+    m.taper(v(-9.0*s,0.0,0.0),v(16.0*s,0.0,0.0),8.6,12.85,16,dark)
+    m.taper(v(16.0*s,0.0,0.0),v(17.6*s,0.0,0.0),12.8,10.8,16,rim)
+    m.tube(v(17.5*s,0.0,0.0),v(18.9*s,0.0,0.0),10.0,iron())
+    m.taper(v(18.9*s,0.0,0.0),v(23.3*s,0.0,0.0),8.9,8.35,6,brass())
+    m.tube(v(23.2*s,0.0,0.0),v(23.54*s,0.0,0.0),4.8,iron())
+    screw(mut m,v(s*23.55,0.0,0.0),x_axis().scale(s),3.6)
+}
+
+fn coil(mut m: game2d.render3d.IndexedMesh) {
+    let n=if m.detail {152u64} else {56u64}
+    m.helix(73.0,10.64,8.6,0.0098,1.17,n,if m.detail {7u64} else {4u64},lacquer(0xffc42c))
+}
+fn shock(mut m: game2d.render3d.IndexedMesh,k: u64) {
+    m.part=k+6
+    coil(mut m)
+    m.part=k+7
+    m.sleeve(2.0,54.0,7.85,iron())
+    m.sleeve(8.0,52.4,7.98,metal(0xab7542))
+    m.sleeve(9.0,16.5,9.25,black())
+    m.sleeve(16.5,19.0,12.0,brass())
+    m.sleeve(49.0,54.0,8.9,metal(0x3f454a))
+    m.sleeve(53.8,56.0,7.1,red())
+    m.sleeve(2.0,8.5,9.3,red())
+    m.tube(v(0.0,0.0,-6.5),v(0.0,0.0,6.5),5.65,black())
+    m.tube(v(0.0,0.0,-8.0),v(0.0,0.0,8.0),3.85,alloy())
+    if m.detail {
+        for i in 0u64..12u64 {
+            let y=20.0+i.to_f64()*1.23
+            m.sleeve(y,y+0.57,8.14,metal(0xce955c))
+        }
+        m.sleeve(14.2,15.2,9.62,alloy())
+        m.sleeve(47.0,48.0,8.5,brass())
+    }
+    m.part=k+8
+    m.sleeve(0.0,52.0,2.47,alloy())
+    m.sleeve(0.0,9.0,5.5,nylon())
+    m.sleeve(6.6,9.8,12.31,iron())
+    m.sleeve(10.0,15.5,5.5,paint(0xb24e1d))
+    m.tube(v(0.0,0.0,-5.7),v(0.0,0.0,5.7),5.9,nylon())
+    m.tube(v(0.0,0.0,-8.0),v(0.0,0.0,8.0),3.3,alloy())
+}
+
+
+fn upright(mut m: game2d.render3d.IndexedMesh,i: u64) {
+    let s=game2d.vehicle.side(i)
+    let f=sign(game2d.vehicle.axle(i))
+    m.tube(v(-27.0*s,0.0,0.0),v(-7.5*s,0.0,0.0),11.5,iron())
+    m.tube(v(-17.0*s,0.0,0.0),v(-11.0*s,0.0,0.0),12.8,red())
+    m.bar(v(-24.0*s,-14.0,0.0),v(-25.5*s,16.0,0.0),12.6,14.4,nylon())
+    m.bar(v(-24.0*s,0.0,-f*7.0),v(-25.0*s,1.0,-21.0*f),8.6,6.6,iron())
+    m.tube(v(-25.0*s,16.0,-9.6),v(-25.0*s,16.0,9.6),4.7,nylon())
+    screw(mut m,v(-25.0*s,16.0,9.6*f),z_axis().scale(f),3.0)
+    if !m.detail { return }
+    m.tube(v(-25.0*s,-14.0,-15.0),v(-25.0*s,-14.0,15.0),5.0,steel())
+    screw(mut m,v(-25.0*s,-14.0,f*15.0),z_axis().scale(f),3.1)
+    m.tube(v(-14.0*s,0.0,0.0),v(4.0*s,0.0,0.0),5.6,brass())
+}
+fn arm(mut m: game2d.render3d.IndexedMesh) {
+    for j in 0u64..2u64 {
+        let f=game2d.vehicle.side(j)
+        m.bar(v(0.0,0.0,23.0*f),v(0.0,82.0,13.4*f),7.2,9.1,nylon())
+        m.tube(v(0.0,0.0,17.2*f),v(0.0,0.0,28.5*f),6.2,nylon())
+        m.bar(v(0.0,39.0,0.0),v(0.0,11.0,22.0*f),5.25,7.15,black())
+        m.bar(v(0.0,39.0,0.0),v(0.0,73.0,14.0*f),5.25,7.15,black())
+        screw(mut m,v(0.0,0.0,28.5*f),z_axis().scale(f),3.98)
+    }
+    m.tube(v(0.0,0.0,-30.0),v(0.0,0.0,30.0),2.2,alloy())
+    m.box(v(0.0,60.0,0.0),v(5.5,10.0,33.0),nylon())
+    m.tube(v(0.0,82.0,-17.5),v(0.0,82.0,17.5),5.2,nylon())
+    m.tube(v(0.0,63.0,-21.5),v(0.0,63.0,21.5),4.1,iron())
+}
+fn turnbuckle(mut m: game2d.render3d.IndexedMesh) {
+    m.sleeve(0.0,76.0,2.25,alloy())
+    m.sleeve(0.0,16.0,4.6,nylon())
+    m.sleeve(59.5,76.0,4.6,nylon())
+    m.taper(v(0.0,30.0,0.0),v(0.0,47.0,0.0),3.52,3.52,6,red())
+    if !m.detail { return }
+    m.sleeve(29.5,31.0,3.65,brass())
+    m.sleeve(47.0,48.2,3.28,steel())
+    for i in 0u64..2u64 {
+        let y=76.0*i.to_f64()
+        m.tube(v(0.0,y,-4.5),v(0.0,y,4.5),5.5,nylon())
+        screw(mut m,v(0.0,y,4.6),z_axis(),3.2)
+        screw(mut m,v(0.0,y,-4.6),z_axis().scale(-1.0),3.2)
+    }
+}
+fn suspension(mut m: game2d.render3d.IndexedMesh,i: u64) {
+    let k=wheel_part(i)
+    m.part=k
+    upright(mut m,i)
+    m.part=k+1
+    let s=game2d.vehicle.side(i)
+    tyre(mut m,s)
+    rim(mut m,s)
+    m.part=k+2
+    arm(mut m)
+    m.part=k+3
+    turnbuckle(mut m)
+    m.part=k+4
+    m.sleeve(0.0,100.0,3.15,steel())
+    m.sleeve(0.0,14.0,7.9,iron())
+    m.sleeve(13.5,16.3,7.7,red())
+    m.sleeve(81.0,99.0,7.1,iron())
+    m.tube(v(0.0,10.0,-9.0),v(0.0,10.0,9.0),2.2,alloy())
+    if m.detail {
+        m.sleeve(33.0,68.0,3.41,iron())
+        m.sleeve(35.0,36.8,3.5,brass())
+        m.tube(v(0.0,84.0,-8.1),v(0.0,84.0,8.1),2.68,alloy())
+    }
+    m.part=k+5
+    turnbuckle(mut m)
+    shock(mut m,k)
+    m.part=k+10
+    m.sleeve(0.0,52.0,1.84,steel())
+    m.sleeve(44.0,52.0,4.3,black())
+}

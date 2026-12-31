@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Splinter · Bloodrush</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #050609;
+      color: #fff4df;
+      font: 12px monospace;
+      letter-spacing: 1px;
+    }
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    body::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        #040509f5,
+        transparent 23%,
+        transparent 75%,
+        #040509fa 96%
+      );
+      z-index: 1;
+    }
+    header,
+    footer {
+      z-index: 2;
+      position: fixed;
+      left: 4%;
+      right: 4%;
+      pointer-events: none;
+    }
+    header {
+      top: 5%;
+      display: flex;
+      justify-content: space-between;
+    }
+    h1 {
+      font:
+        500 clamp(26px, 4vw, 60px)/1 Arial,
+        sans-serif;
+      letter-spacing: 0.14em;
+      margin: 10px 0;
+    }
+    b {
+      color: #ffac60;
+      letter-spacing: 0.2em;
+    }
+    aside {
+      text-align: right;
+      line-height: 2;
+      color: #bcbac1;
+    }
+    footer {
+      bottom: 4%;
+      text-align: center;
+    }
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 16px;
+      pointer-events: auto;
+    }
+    button {
+      color: inherit;
+      background: #101117ce;
+      border: 1px solid #ffffff40;
+      border-radius: 4px;
+      padding: 11px 16px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover {
+      border-color: #ffac60;
+    }
+    input {
+      flex: 1;
+      min-width: 40px;
+      accent-color: #ffad59;
+      cursor: ew-resize;
+    }
+    #hint {
+      color: #fff3dd;
+      text-shadow: 0 1px 5px black;
+      background: #040509bc;
+      padding: 6px 10px;
+      border-radius: 4px;
+    }
+    em {
+      font-style: normal;
+      color: #74eaff;
+    }
+    @media (max-width: 650px) {
+      body {
+        font-size: 10px;
+      }
+      nav {
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      button {
+        padding: 9px;
+      }
+      input {
+        order: -1;
+        flex-basis: 100%;
+      }
+      aside {
+        max-width: 40%;
+      }
+      #hint {
+        display: block;
+      }
+      header {
+        top: 3%;
+      }
+      footer {
+        bottom: 3%;
+      }
+    }
+  </style>
+  <canvas aria-label="Orbital debris. Tap to send a shock wave."></canvas>
+  <header>
+    <div>
+      <b>BLOODRUSH / 01</b>
+      <h1>SPLINTER</h1>
+      4,096 SHARDS &nbsp;·&nbsp; 60 HZ
+    </div>
+    <aside>
+      PHYSICS 3D &nbsp; / &nbsp; WASM<br /><span id="mode">INITIALIZING</span
+      ><br /><span id="proof"></span>
+    </aside>
+  </header>
+  <footer>
+    <span id="hint">Click anywhere in the orbit to split time</span>
+    <nav>
+      <button id="pause">Pause</button><output id="time">000 / 720</output>
+      <input
+        aria-label="Simulation tick"
+        type="range"
+        min="0"
+        max="720"
+        value="0"
+      />
+      <button id="verify">Verify replay</button
+      ><button id="reset">Reset</button>
+    </nav>
+  </footer>
+  <script type="module" src="storm.js"></script>
+</html>

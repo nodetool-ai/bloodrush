@@ -1,0 +1,97 @@
+namespace game2d.vehicle
+
+const STOCK_PINION: f64 = 15.0/46.0
+
+/// Hardware parameters independent of spring, gear and differential tuning.
+/// Dimensions are metres, masses kilograms and rotational inertia kg m².
+/// Defaults describe a 1:8 electric buggy. The contact model is RC scale.
+pub struct Model {
+    pub sprung: f64 = SPRUNG
+    pub unsprung: f64 = UNSPRUNG
+    pub half: game2d.math3d.Vec3 = game2d.math3d.Vec3 {x:0.127,y:0.049,z:0.204}
+    pub base: f64 = BASE
+    pub track: f64 = TRACK
+    pub radius: f64 = RADIUS
+    pub stroke: f64 = STROKE
+    pub droop: f64 = 0.034
+    pub arm: f64 = 0.096
+    pub pivot: f64 = 0.022
+    pub bump_stop: f64 = 0.035
+    pub tyre_rate: f64 = TYRE_K
+    pub wheel_inertia: f64 = 0.000338
+    pub max_steer: f64 = 0.466
+    pub servo_rate: f64 = 6.37
+    pub drag: f64 = 0.014
+    pub wing_arm: f64 = 0.146
+    pub skid_half: f64 = 0.089
+    pub floor: f64 = 0.035
+    pub roof: f64 = 0.082
+    pub front_brake: f64 = 0.89
+    pub rear_brake: f64 = 0.68
+    pub handbrake: f64 = 1.8
+    pub drive: Electric = Electric {}
+}
+
+/// KV in RPM/V. Battery capacity is in ampere-hours and resistance in ohms.
+/// The pinion/spur ratio sets the output shaft angle used by animation.
+pub struct Electric {
+    pub kv: f64 = 2050.0
+    pub winding: f64 = 0.019
+    pub resistance: f64 = 0.018
+    pub cells: f64 = 4.0
+    pub capacity: f64 = 5.0
+    pub phase_limit: f64 = 121.0
+    pub rotor_inertia: f64 = 0.0000054
+    pub efficiency: f64 = 0.904
+    pub pinion_ratio: f64 = STOCK_PINION
+}
+
+pub fn Model.mass(m: Model) -> f64 { m.sprung+4.0*m.unsprung }
+pub fn Model.axle(m: Model,i: u64) -> f64 { if i<2 {m.base*0.5} else {-m.base*0.5} }
+/// Project the arm's arc onto the lateral plane.
+pub fn Model.hub(m: Model,i: u64,travel: f64) -> game2d.math3d.Vec3 {
+    let x=m.track*0.5-m.arm+root(m.arm*m.arm-sq(travel-m.pivot))
+    v(side(i)*x,-m.droop+travel,m.axle(i))
+}
+pub fn Model.sag(m: Model,s: Setup) -> f64 { m.sprung*GRAVITY*0.25/s.spring }
+pub fn Model.ride(m: Model,s: Setup) -> f64 { m.radius-m.mass()*GRAVITY*0.25/m.tyre_rate+m.droop-m.sag(s) }
+
+fn positive(x: f64) -> bool { std.f64.is_finite(x) && x>0.0 }
+fn nonnegative(x: f64) -> bool { std.f64.is_finite(x) && x>=0.0 }
+pub fn Setup.valid(s: Setup) -> bool {
+    positive(s.spring) && nonnegative(s.compression) && nonnegative(s.rebound) && nonnegative(s.bar) &&
+        positive(s.reduction) && nonnegative(s.front_share) && s.front_share<=1.0 && nonnegative(s.lock) &&
+        std.f64.is_finite(s.camber) && nonnegative(s.downforce) && nonnegative(s.traction) && s.traction<=1.0
+}
+pub fn Model.valid(m: Model,s: Setup) -> bool {
+    let e=m.drive
+    s.valid() && positive(m.sprung) && positive(m.unsprung) && positive(m.half.x) && positive(m.half.y) &&
+        positive(m.half.z) && positive(m.base) && positive(m.track) && positive(m.radius) && positive(m.stroke) &&
+        positive(m.droop) && positive(m.arm) && nonnegative(m.pivot) && m.pivot<m.arm && m.stroke-m.pivot<m.arm &&
+        nonnegative(m.bump_stop) && m.bump_stop<=m.stroke && positive(m.tyre_rate) && positive(m.wheel_inertia) &&
+        positive(m.max_steer) && m.max_steer<std.f64.HALF_PI && 0.5*m.track*std.f64.tan(m.max_steer)<m.base &&
+        positive(m.servo_rate) && nonnegative(m.drag) && nonnegative(m.wing_arm) && positive(m.skid_half) &&
+        positive(m.floor) && positive(m.roof) && nonnegative(m.front_brake) && nonnegative(m.rear_brake) &&
+        nonnegative(m.handbrake) && positive(e.kv) && positive(e.winding) && nonnegative(e.resistance) &&
+        positive(e.cells) && positive(e.capacity) && positive(e.phase_limit) && nonnegative(e.rotor_inertia) &&
+        positive(e.efficiency) && e.efficiency<=1.0 && positive(e.pinion_ratio) &&
+        m.sag(s)<=m.stroke && m.ride(s)>m.floor
+}
+
+/// Checked construction for models loaded from data.
+pub fn Model.spawn(m: Model,base: game2d.math3d.Vec3,yaw: f64,setup: Setup) -> Option<Car> {
+    if !m.valid(setup) || !std.f64.is_finite(yaw) || !std.f64.is_finite(base.len_sq()) { return .None }
+    .Some(m.build(base,yaw,setup))
+}
+/// Return the car to a stationary pose with the same model and tune.
+/// Keep battery, temperatures and mileage when recovering during a race.
+pub fn Car.reposition(mut c: Car,base: game2d.math3d.Vec3,yaw: f64,keep_power: bool) {
+    let fresh=c.model.build(base,yaw,c.setup)
+    if keep_power {
+        fresh.motor=c.motor
+        fresh.motor.throttle=0.0
+        fresh.motor.brake=0.0
+        fresh.distance=c.distance
+    }
+    c=move fresh
+}

@@ -1,0 +1,249 @@
+namespace game2d.roost
+
+// An open-air club raceway. The terrain, marshal tents and vegetation are
+// deterministic, so the same backdrop also appears on a saved flying lap.
+fn ridge(mut m: game2d.render3d.IndexedMesh,rng: game2d.math3d.Sampler,id: u32,layer: u64) {
+    let count=447u64
+    let l=layer.to_f64()
+    let mean=49.0+25.0*l
+    let height=(5.9+3.46*l)*(if id==1 {1.35} else if id==2 {1.2} else {1.0})
+    let base=if id==1 {0x9d938du32} else if id==2 {0x8c5a48u32} else {0xb67550u32}
+    let col=finish(base,19)
+    let rows: Vec<game2d.math3d.Vec3> = []
+    let seed=game2d.math3d.Sampler {state:rng.state}
+    for i in 0..count {
+        let t=i.to_f64()*TAU/count.to_f64()
+        let dir=heading(t)
+        let h=0.72+0.35*sin(4.0*t+1.3*l)+0.18*cos(11.0*t+1.4*l)+0.075*sin(29.0*t-0.41*l)+0.049*cos(59.0*t+l)+0.022*sin(103.0*t)
+        let z=height*h*seed.range(0.916,1.054)
+        let mesa=id==0 && layer==0
+        let peak=if mesa {0.59*z+floor(z*0.42)*0.82+0.73} else {z}
+        let near=mean-16.0+3.0*sin(34.0*t)
+        let end=mean+2.7*sin(17.0*t+l)+1.55*sin(42.0*t)+seed.range(-0.74,0.74)
+        rows.push(shift(dir.scale(near),y_axis(),-2.0))
+        rows.push(shift(dir.scale(mix(near,end,0.31)),y_axis(),peak*0.251))
+        rows.push(shift(dir.scale(mix(near,end,if mesa {0.83} else {0.56})),y_axis(),peak*0.49))
+        rows.push(shift(dir.scale(end),y_axis(),peak*0.89))
+        rows.push(shift(dir.scale(end+1.45),y_axis(),peak))
+    }
+    for i in 0..count {
+        let k=i*5
+        let j=((i+1)%count)*5
+        for h in 0u64..4u64 {
+            let a=rows[k+h]
+            let b=rows[k+h+1]
+            let d=rows[j+h]
+            let e=rows[j+h+1]
+            m.facet(a,b,e,col)
+            m.facet(e,d,a,col)
+        }
+    }
+}
+fn rock(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,r: f64,seed: f64,col: game2d.render3d.Paint) {
+    // Fractured strata share the same radial faults from foot to crown.
+    let sides=if r>0.6 {13u64} else {7u64}
+    let layers=if r>0.6 {6u64} else {3u64}
+    let base=m.count()
+    for j in 0..layers {
+        let t=j.to_f64()/(layers-1).to_f64()
+        for i in 0..sides {
+            let a=TAU*i.to_f64()/sides.to_f64()
+            let dir=heading(a)
+            let fault=sin(3.0*a+seed)+0.51*cos(5.0*a-seed)
+            let width=1.0+0.14*fault-0.68*t*t+0.075*sin(22.0*t+seed+fault)
+            let h=t*(0.96+0.17*cos(a+seed)+0.09*fault)-0.16
+            let q=shift(shift(p,dir,width*r),heading(seed),0.23*r*t)
+            let n=shift(dir,y_axis(),t*t*1.6+0.25*sin(23.0*t)).normalized()
+            let k=base+j*sides+i
+            let d=base+j*sides+(i+1)%sides
+            m.vertex(shift(q,y_axis(),r*h),n,a,t,col)
+            if j>0 {m.pair(k-sides,d-sides,d,k)}
+            if j+1==layers && i>0 && i+1<sides {m.tri(k-i,k,d)}
+        }
+    }
+}
+fn brush(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,r: f64,seed: f64,color: u32) {
+    for h in 0u64..16u64 {
+        let i=h.to_f64()
+        let t=i*2.4+seed
+        let dir=heading(t)
+        let right=left_of(dir)
+        let height=r*(0.41+0.38*sin(14.55*i+seed)+0.5)
+        let outer=shift(p,dir,r*(0.53+0.39*sin(t*4.3)))
+        let root=blend(p,outer,0.49)
+        let tip=shift(outer,y_axis(),height)
+        let a=shift(root,right,r*0.108)
+        let b=shift(root,right,-r*0.108)
+        let k=m.count()
+        let col=finish(color,20)
+        let n=blend(dir,y_axis(),0.41).normalized()
+        m.vertex(a,n,0.0,0.0,col)
+        m.vertex(b,n,1.0,0.0,col)
+        m.vertex(tip,n,0.5,1.0,col)
+        m.tri(k,k+1,k+2)
+    }
+}
+fn pine(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,height: f64,seed: f64) {
+    let up=y_axis()
+    m.taper(p,shift(p,up,height*0.98),height*0.017,height*0.002,7,paint(0x594332))
+    // Spiral whorls of folded, split boughs. Vary reach without advancing the course RNG.
+    for j in 0u64..12u64 {
+        let t=j.to_f64()/12.0
+        let root=shift(p,up,height*(0.19+0.79*t+0.016*sin(seed+39.0*t)))
+        for i in 0u64..8u64 {
+            let a=seed+2.4*j.to_f64()+i.to_f64()*TAU/8.0
+            let dir=heading(a)
+            let r=height*(0.171-0.139*t)*(0.84+0.29*sin(13.0*a+seed)+0.12*cos(seed+43.0*t))
+            let side=left_of(dir)
+            let tip=shift(shift(root,dir,r),up,r*(0.27*sin(11.0*a)-0.19))
+            let spine=shift(blend(root,tip,0.54),up,r*0.19)
+            let k=m.count()
+            let col=paint(if sin(a*7.0)+t>0.8 {0x536835u32} else if t<0.44 {0x233d2cu32} else {0x385432u32})
+            let n=blend(dir,up,0.53).normalized()
+            m.vertex(shift(root,up,height*0.088),up,0.0,0.0,col)
+            m.vertex(spine,n,0.0,0.0,col)
+            m.vertex(tip,dir,0.0,0.0,col)
+            for h in 0u64..2u64 {
+                let x=side.scale(game2d.vehicle.side(h))
+                let edge=shift(blend(root,tip,0.58),x,r*0.37)
+                let end=shift(shift(edge,dir,r*0.32),up,-r*0.13)
+                let normal=blend(n,x,0.42).normalized()
+                m.vertex(edge,normal,0.0,0.0,col)
+                m.vertex(end,normal,0.0,0.0,col)
+                let b=k+3+h*2
+                m.tri(k,k+1,b)
+                m.tri(b,k+1,b+1)
+                m.tri(k+1,k+2,b+1)
+            }
+        }
+    }
+}
+fn terrain(mut m: game2d.render3d.IndexedMesh,c: game2d.racing.Course,id: u32) {
+    let rng=game2d.math3d.Sampler {state:41359u32+id*473u32}
+    for i in 0u64..3u64 {
+        let seed=game2d.math3d.Sampler {state:15771u32+id*173u32+i.to_u32()*6113u32}
+        ridge(mut m,seed,id,i)
+    }
+    let hard=if id==1 {0x928e7cu32} else if id==2 {0x83533du32} else {0x92573cu32}
+    let grass=if id==2 {0x848538u32} else {0xb6a045u32}
+    let sage=if id==2 {0x556724u32} else {0x7d803du32}
+    for i in 0u64..780u64 {
+        let p=v(rng.range(-31.0,31.0),-0.039,rng.range(-31.0,31.0))
+        let d=c.clearance(p,7)
+        if d<2.77 || (p.x< -20.0 && abs(p.z)<15.0) { continue }
+        if i%4==0 {
+            rock(mut m,p,min(d-2.71,rng.range(0.104,1.32)),rng.unit()*TAU,finish(hard,19))
+        } else {
+            let h=min(d-2.66,rng.range(0.09,0.534))
+            brush(mut m,p,h,rng.unit()*TAU,if i%3==0 {grass} else {sage})
+        }
+    }
+    for i in 0u64..97u64 {
+        let a=rng.unit()*TAU
+        let p=heading(a).scale(rng.range(29.0,39.0))
+        if id==2 || id==0 && i%4==0 {
+            pine(mut m,p,rng.range(2.48,8.15),rng.unit()*TAU)
+        } else if id==0 {
+            rock(mut m,p,rng.range(1.24,4.24),rng.unit()*TAU,finish(0xae6842,19))
+        }
+    }
+    // Shoulder tufts stop at the pipe, leaving the driving surface clear.
+    for i in 0u64..370u64 {
+        let a=c.at(rng.range(0.0,c.length))
+        let side=game2d.vehicle.side(i)
+        let edge=a.point(side*a.half)
+        let d=rng.range(0.17,0.47)
+        let p=shift(edge,left_of(a.f),d*side)
+        p.y-=0.03+max(0.0,d-0.148)*(edge.y+0.095)/clamp(0.19+edge.y*0.92,0.28,1.05)
+        if i%5==0 {rock(mut m,p,rng.range(0.05,0.17),rng.unit()*TAU,finish(hard,19))}
+        else {brush(mut m,p,rng.range(0.046,0.18),rng.unit()*TAU,if i%3==0 {grass} else {sage})}
+    }
+}
+
+
+fn canopy(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,col: game2d.render3d.Paint,id: u32) {
+    let a=1.79
+    let peak=shift(p,y_axis(),3.16)
+    let top=shift(p,y_axis(),2.22)
+    for i in 0u64..4u64 {
+        let f=heading(i.to_f64()*PI*0.5)
+        let x=left_of(f)
+        let center=shift(top,f,a)
+        let q=shift(center,x,a)
+        let r=shift(center,x,-a)
+        m.tube(shift(q,y_axis(),-2.24),q,0.033,alloy())
+        let seam=shift(blend(center,peak,0.39),y_axis(),-0.091)
+        m.facet(q,r,seam,col)
+        m.facet(r,peak,seam,col)
+        m.facet(peak,q,seam,col)
+        m.tube(q,peak,0.014,col)
+        m.bar(shift(q,y_axis(),-0.55),center,0.029,0.035,steel())
+        m.bar(shift(r,y_axis(),-0.55),center,0.029,0.035,steel())
+        m.panel(shift(center,y_axis(),-0.136),x.scale(3.58),y_axis().scale(0.274),col)
+        if i==1 || i==3 {
+            m.panel(shift(shift(center,y_axis(),-0.135),f,0.003),x.scale(1.09),y_axis().scale(0.256),label(id))
+        }
+    }
+    m.box(shift(p,y_axis(),0.819),v(1.58,0.103,2.1),nylon())
+    for i in 0u64..4u64 {
+        let d=heading(i.to_f64()*PI*0.5+PI*0.25)
+        let leg=shift(p,d,0.91)
+        m.tube(leg,shift(leg,y_axis(),0.81),0.037,steel())
+        m.box(shift(leg,y_axis(),1.017),v(0.371,0.293,0.51),if i%2==0 {col} else {black()})
+    }
+}
+fn tower(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,dir: game2d.math3d.Vec3) {
+    let top=shift(p,y_axis(),6.48)
+    let u=left_of(dir)
+    m.taper(p,top,0.114,0.072,8,iron())
+    m.tube(p,shift(p,y_axis(),0.8),0.19,iron())
+    m.tube(shift(top,u,-1.23),shift(top,u,1.23),0.064,iron())
+    for i in 0u64..4u64 {
+        let a=shift(top,u,(i.to_f64()-1.5)*0.615)
+        let center=shift(a,y_axis(),0.26)
+        let n=blend(dir,y_axis().scale(-1.0),0.391).normalized()
+        let y=n.cross(u)
+        m.block(game2d.render3d.Pose {pos:center,x:u,y,z:n},v(0.568,0.45,0.21),black())
+        let face=shift(center,n,0.108)
+        m.panel(face,u.scale(0.535),y.scale(0.413),steel())
+        for j in 0u64..6u64 {
+            let lamp=shift(shift(face,u,(j%3).to_f64()*0.17-0.17),y,game2d.vehicle.side(j/3)*0.097)
+            let rim=shift(lamp,n,0.044)
+            m.taper(lamp,rim,0.062,0.082,8,iron())
+            m.taper(rim,shift(rim,n,0.012),0.074,0.066,8,neon(0xffefd0))
+        }
+        m.tube(shift(top,y_axis(),-0.85),a,0.023,steel())
+    }
+}
+fn pits(mut m: game2d.render3d.IndexedMesh,c: game2d.racing.Course) {
+    let x=c.nodes[0].p.x-5.64
+    for i in 0u64..6u64 {
+        let p=v(x,-0.036,-10.51+i.to_f64()*4.25)
+        let color=if i%3==0 {0xf04014u32} else if i%3==1 {0xe3ded3u32} else {0x28303cu32}
+        canopy(mut m,p,paint(color),if i%2==0 {6u32} else {9u32})
+    }
+    // A waist-high barrier around the track with advertising and fencing.
+    for i in 0u64..4u64 {
+        let dir=heading(i.to_f64()*PI*0.5)
+        let u=left_of(dir)
+        let edge=dir.scale(25.0)
+        if i==3 { edge=v(x+2.18,0.0,0.0) }
+        let a=shift(edge,u,-25.0)
+        let b=shift(edge,u,25.0)
+        m.bar(shift(a,y_axis(),0.136),shift(b,y_axis(),0.136),0.164,0.345,nylon())
+        m.bar(shift(a,y_axis(),0.96),shift(b,y_axis(),0.96),0.046,0.078,iron())
+        for j in 0u64..19u64 {
+            let at=shift(a,u,2.77*j.to_f64())
+            m.tube(shift(at,y_axis(),-0.062),shift(at,y_axis(),1.016),0.031,steel())
+            let board=shift(shift(shift(at,u,1.38),dir,-0.106),y_axis(),0.475)
+            let id=if j%3==0 {6u32} else if j%3==1 {8u32} else {9u32}
+            if j<18 && (j%4!=3 || i==3) { billboard(mut m,board,dir,2.61,0.64,id) }
+            if j%4==0 {
+                let pole=shift(shift(at,dir,0.3),u,1.55)
+                flag(mut m,pole,dir,3.8,if j%8==0 {6u32} else {9u32})
+            }
+        }
+        tower(mut m,shift(edge,u,15.4),dir.scale(-1.0))
+        tower(mut m,shift(edge,u,-15.4),dir.scale(-1.0))
+    }
+}

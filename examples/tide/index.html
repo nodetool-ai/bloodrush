@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Tide · Bloodrush water lab</title>
+<style>
+*{box-sizing:border-box}
+body{background:#041922;color:#ecfcff;margin:0;font:14px system-ui;display:grid;place-items:center;min-height:100svh}
+main{width:min(100%,130vh,1350px);padding:16px}
+header,footer,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer{justify-content:space-between;padding:15px 0}
+h1{font-size:24px;letter-spacing:5px;margin:0}
+small,output{color:#8ac7ca;font:12px monospace;letter-spacing:1px}
+canvas{display:block;width:100%;aspect-ratio:3/2;touch-action:none;cursor:crosshair;border-radius:6px}
+button{color:inherit;font:inherit;border:1px solid #39616c;border-radius:20px;padding:8px 16px;background:transparent;cursor:pointer}
+button:hover,button[aria-pressed=true]{background:#99f5db;color:#001a25}
+</style>
+<main>
+<header><h1>TIDE</h1><small>BLOODRUSH / WATER LAB</small>
+<nav><button aria-pressed="true">Reef</button><button>Dam break</button><button>Rain</button></nav></header>
+<canvas width="1296" height="864" aria-label="Interactive water basin"></canvas>
+<footer><span>Tap or drag to disturb the water</span><output></output>
+<nav><button id="pause">Pause</button><button id="reset">Reset</button></nav></footer>
+</main>
+<script type="module" src="tide.js"></script>
+</html>

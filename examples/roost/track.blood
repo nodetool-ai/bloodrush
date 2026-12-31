@@ -1,0 +1,270 @@
+namespace game2d.roost
+
+// The road columns line up with the solver's sampled tangent planes.
+// Keep a dense grid along the shoulders, where the kerb crests are narrow.
+fn road(mut m: game2d.render3d.IndexedMesh,c: game2d.racing.Course,id: u32) {
+    let dirt=if id==1 {0xc8ab88u32} else if id==2 {0xa87351u32} else {0xb47448u32}
+    let count=c.nodes.len()
+    c.ribbon(mut m,finish(dirt,16),true)
+    let soil=if id==1 {0xbfa885u32} else if id==2 {0x8e5736u32} else {0x985e3au32}
+    // Taper the track into the infield. A skirt closes the gap under
+    // elevated sections even where two neighbouring lanes are close.
+    for j in 0u64..2u64 {
+        let s=game2d.vehicle.side(j)
+        for i in 0..=count {
+            let a=c.nodes[i%count]
+            let edge=a.half*s
+            let p=a.point(edge)
+            let dir=left_of(a.f).scale(s)
+            let q=shift(p,dir,0.148)
+            let bottom=shift(q,dir,clamp(0.19+p.y*0.92,0.28,1.05))
+            bottom.y=-0.095
+            let n=blend(y_axis(),dir,0.72).normalized()
+            let k=m.count()
+            let mat=finish(soil,17)
+            m.vertex(p,y_axis(),p.x,p.z,mat)
+            m.vertex(q,blend(y_axis(),n,0.5).normalized(),q.x,q.z,mat)
+            m.vertex(bottom,n,bottom.x,bottom.z,mat)
+            if i>0 {
+                m.pair(k-3,k,k+1,k-2)
+                m.pair(k-2,k+1,k+2,k-1)
+            }
+        }
+        pipe(mut m,c,s)
+    }
+    m.panel(v(0.0,-0.034,0.0),v(172.0,0.0,0.0),v(0.0,0.0,-172.0),finish(soil,17))
+    grid(mut m,c)
+}
+
+fn pipe(mut m: game2d.render3d.IndexedMesh,c: game2d.racing.Course,sign: f64) {
+    let sides=8u64
+    let count=c.nodes.len()/2
+    for i in 0..=count {
+        let dist=c.length*i.to_f64()/count.to_f64()
+        let a=c.at(dist)
+        let dir=left_of(a.f).scale(sign)
+        let center=shift(a.point(a.half*sign),dir,0.069)
+        center.y+=0.045
+        let start=m.count()
+        for j in 0..sides {
+            let angle=TAU*j.to_f64()/sides.to_f64()
+            let n=shift(dir.scale(cos(angle)),y_axis(),sin(angle))
+            let p=shift(center,n,0.072)
+            m.vertex(p,n,dist,angle,finish(0x302d2b,18))
+            if i>0 {
+                let b=start+j
+                let d=start+(j+1)%sides
+                m.pair(b-sides,d-sides,d,b)
+            }
+        }
+    }
+    // Keep the pipe's ring vertices contiguous. Studs are a separate batch.
+    for i in 0..count {
+        if i%10==0 {
+            let a=c.at(c.length*i.to_f64()/count.to_f64())
+            let dir=left_of(a.f).scale(sign)
+            let center=shift(a.point(a.half*sign),dir,0.069)
+            center.y+=0.045
+            let p=shift(center,dir,0.057)
+            m.taper(shift(p,y_axis(),-0.075),shift(p,y_axis(),0.084),0.018,0.018,5,iron())
+            m.taper(shift(p,y_axis(),0.08),shift(p,y_axis(),0.099),0.025,0.022,6,paint(0xdf9a37))
+        }
+    }
+}
+fn grid(mut m: game2d.render3d.IndexedMesh,c: game2d.racing.Course) {
+    for i in 0u64..5u64 {
+        let s=-0.48-i.to_f64()*0.68
+        let x=if i%2==0 {-0.53} else {0.53}
+        let a=c.at(s)
+        let p=a.point(x)
+        p.y+=0.0046
+        let u=left_of(a.f)
+        let front=shift(p,a.f,0.279)
+        let white=paint(0xead8b5)
+        m.panel(front,u.scale(0.685),a.f.scale(-0.044),white)
+        for j in 0u64..2u64 {
+            let b=shift(shift(front,u,0.322*game2d.vehicle.side(j)),a.f,-0.094)
+            m.panel(b,u.scale(0.042),a.f.scale(-0.198),white)
+        }
+    }
+}
+// Place a local billboard across the course, facing approaching traffic.
+fn billboard(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,f: game2d.math3d.Vec3,width: f64,height: f64,id: u32) {
+    let u=left_of(f)
+    m.block(game2d.render3d.Pose {pos:p,x:u,z:f},v(width+0.023,height+0.023,0.038),black())
+    m.panel(shift(p,f,-0.0205),u.scale(-width),y_axis().scale(height),label(id))
+}
+fn bridge(mut m: game2d.render3d.IndexedMesh,c: game2d.racing.Course) {
+    let a=c.at(0.0)
+    let w=a.half+0.32
+    let base=a.p
+    let u=left_of(a.f)
+    let f=a.f
+    for j in 0u64..2u64 {
+        let s=game2d.vehicle.side(j)
+        let o=shift(base,u,s*w)
+        o.y=-0.044
+        let end=shift(o,y_axis(),2.13)
+        m.block(game2d.render3d.Pose {pos:shift(o,y_axis(),0.224),x:u,z:f},v(0.42,0.46,0.54),black())
+        for h in 0u64..2u64 {
+            let d=game2d.vehicle.side(h)*0.119
+            m.tube(shift(o,f,d),shift(end,f,d),0.039,alloy())
+            for i in 0u64..6u64 {
+                let p=shift(o,y_axis(),0.42+i.to_f64()*0.264)
+                let q=shift(p,y_axis(),0.264)
+                m.bar(shift(p,f,d),shift(q,f,-d),0.026,0.026,steel())
+            }
+        }
+        let board=shift(shift(o,y_axis(),1.15),f,-0.161)
+        m.block(game2d.render3d.Pose {pos:board,x:u,z:f},v(0.265,1.71,0.045),paint(0xfc4315))
+        m.panel(shift(board,f,-0.024),y_axis().scale(1.46*s),u.scale(0.243*s),label(9))
+        m.panel(shift(shift(end,y_axis(),-0.02),f,-0.162),u.scale(-0.33),y_axis().scale(0.31),label(10))
+    }
+    for j in 0u64..2u64 {
+        let y=if j==0 {1.588} else {1.978}
+        let p=shift(base,y_axis(),y)
+        m.tube(shift(p,u,-w-0.19),shift(p,u,w+0.19),0.044,iron())
+        for i in 0u64..12u64 {
+            let a=shift(p,u,(i.to_f64()/6.0-1.0)*w)
+            let b=shift(shift(a,u,w/6.0),y_axis(),0.39)
+            if j==0 { m.tube(a,b,0.016,steel()) }
+        }
+    }
+    let top=shift(shift(base,y_axis(),1.815),f,-0.106)
+    billboard(mut m,top,f,2.24,0.511,6)
+    for i in 0u64..2u64 {
+        let a=shift(top,u,game2d.vehicle.side(i)*(w+1.12)*0.5)
+        billboard(mut m,a,f,w-1.1,0.425,10)
+    }
+    let rail=shift(shift(base,y_axis(),1.46),f,-0.069)
+    m.bar(shift(rail,u,-0.485),shift(rail,u,0.485),0.194,0.126,black())
+    for i in 0u64..4u64 {
+        let p=shift(shift(rail,u,(i.to_f64()-1.5)*0.24),f,-0.077)
+        m.tube(p,shift(p,f,-0.029),0.068,finish(0x90443c,22))
+    }
+}
+
+
+fn cone(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3) {
+    m.box(p,v(0.174,0.025,0.174),black())
+    m.taper(p,shift(p,y_axis(),0.235),0.076,0.023,9,paint(0xef4214))
+    m.taper(shift(p,y_axis(),0.096),shift(p,y_axis(),0.151),0.056,0.0435,9,paint(0xf1e9d8))
+    m.tube(shift(p,y_axis(),0.233),shift(p,y_axis(),0.238),0.016,black())
+}
+fn tyre_wall(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,count: u64) {
+    // Closed radial section with bead, rounded shoulders and two tread channels.
+    let radius=[0.091f64,0.102,0.142,0.165,0.176,0.176,0.169,0.169,0.176,0.176,0.169,0.169,0.176,0.176,0.165,0.142,0.102,0.091]
+    let level=[0.011f64,0.0,0.0,0.009,0.027,0.044,0.045,0.049,0.05,0.073,0.074,0.078,0.079,0.096,0.114,0.123,0.123,0.112]
+    let sides=20u64
+    for h in 0..count {
+        let q=shift(p,y_axis(),h.to_f64()*0.123)
+        let base=m.count()
+        for j in 0u64..18u64 {
+            let prev=(j+17)%18
+            let next=(j+1)%18
+            let dark=j==0 || j==17 || j==6 || j==7 || j==10 || j==11
+            let mat=if dark {paint(0x161518)} else if h+1==count {paint(0xc84123)} else {rubber()}
+            for i in 0..sides {
+                let dir=heading(i.to_f64()*TAU/sides.to_f64())
+                let n=shift(dir.scale(level[next]-level[prev]),y_axis(),radius[prev]-radius[next]).normalized()
+                let pt=shift(shift(q,dir,radius[j]),y_axis(),level[j])
+                m.vertex(pt,n,0.0,0.0,mat)
+                let k=base+j*sides+i
+                let d=base+j*sides+(i+1)%sides
+                if j>0 {m.pair(k-sides,d-sides,d,k)}
+                if j==17 {m.pair(k,d,d-17*sides,k-17*sides)}
+            }
+        }
+    }
+}
+// A tall fabric pennant with a tapered, bowed leading edge.
+fn flag(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,f: game2d.math3d.Vec3,height: f64,id: u32) {
+    let dir=left_of(f)
+    let w=height*0.19
+    let a=shift(p,y_axis(),height*0.211)
+    let b=shift(p,y_axis(),height)
+    m.tube(p,b,0.014,iron())
+    m.tube(p,shift(p,y_axis(),0.144),0.064,black())
+    for i in 0u64..=8u64 {
+        let t=i.to_f64()/8.0
+        let e=blend(a,b,t)
+        let end=shift(shift(e,dir,w*(0.823+0.164*sin(t*PI))),f,0.047*sin(t*6.9))
+        let col=label(id)
+        let k=m.count()
+        m.vertex(e,f.scale(-1.0),t,1.0,col)
+        m.vertex(end,f.scale(-1.0),t,0.0,col)
+        if i>0 {m.pair(k-2,k-1,k+1,k)}
+    }
+}
+fn direction(mut m: game2d.render3d.IndexedMesh,p: game2d.math3d.Vec3,f: game2d.math3d.Vec3,side: f64) {
+    let mat=black()
+    let x=left_of(f)
+    let dir=side
+    let q=shift(p,y_axis(),0.398)
+    for h in 0u64..2u64 {
+        let origin=shift(p,x,0.438*game2d.vehicle.side(h))
+        m.bar(shift(origin,y_axis(),-0.225),shift(origin,y_axis(),0.444),0.045,0.046,mat)
+    }
+    m.block(game2d.render3d.Pose {pos:q,x,z:f},v(1.235,0.356,0.049),mat)
+    for j in 0u64..2u64 {
+        let sign=game2d.vehicle.side(j)
+        let rail=shift(shift(q,y_axis(),sign*0.174),f,-0.027)
+        m.bar(shift(rail,x,-0.617),shift(rail,x,0.617),0.014,0.012,alloy())
+        let post=shift(p,x,sign*0.438)
+        m.tube(shift(post,y_axis(),0.012),shift(post,y_axis(),0.073),0.047,iron())
+        for h in 0u64..2u64 {
+            let bolt=shift(shift(q,x,sign*0.438),y_axis(),game2d.vehicle.side(h)*0.132)
+            m.taper(shift(bolt,f,-0.025),shift(bolt,f,-0.035),0.013,0.01,6,steel())
+        }
+    }
+    m.panel(shift(q,f,-0.0254),x.scale(-dir*1.218),y_axis().scale(0.334),label(7))
+}
+fn trackside(mut m: game2d.render3d.IndexedMesh,c: game2d.racing.Course) {
+    bridge(mut m,c)
+    let distance=2.3
+    let since=0.0
+    let index=0u64
+    while distance<c.length-5.0 {
+        let station=c.at(distance)
+        let turn=station.curve
+        let n=if turn>0.0 {-1.0} else {1.0}
+        let u=left_of(station.f)
+        let edge=station.point(station.half*n)
+        let outer=shift(edge,u,0.286*n)
+        if abs(turn)>0.093 && distance-since>3.64 {
+            let f=blend(station.f,u.scale(n),0.78).normalized()
+            direction(mut m,outer,f,n)
+            tyre_wall(mut m,shift(outer,station.f,0.92),2)
+            tyre_wall(mut m,shift(outer,station.f,-0.97),2)
+            since=distance
+        } else if abs(turn)<0.083 {
+            let side=if index%2==0 {1.0} else {-1.0}
+            let point=station.point(side*station.half)
+            let base=shift(point,u,side*0.26)
+            if index%3==0 {
+                let f=blend(station.f,u.scale(side),0.7).normalized()
+                flag(mut m,shift(base,y_axis(),-0.128),f,1.45+bit(index%2==0)*0.46,if index%2==0 {6u32} else {9u32})
+            } else {
+                let f=u.scale(side)
+                let id=if index%4==0 {8u32} else if index%3==2 {6u32} else {13u32}
+                billboard(mut m,shift(base,y_axis(),0.126),f,1.197,0.316,id)
+            }
+        }
+        let inner=shift(station.point(-station.half*n),u,-0.234*n)
+        if index%3==1 { cone(mut m,inner) }
+        index+=1
+        distance+=2.35
+    }
+    // Start lane banners and countdown distance markers.
+    for j in 0u64..2u64 {
+        let s=game2d.vehicle.side(j)
+        for i in 0u64..5u64 {
+            let a=c.at(-6.34+2.67*i.to_f64())
+            let x=left_of(a.f).scale(s)
+            let p=shift(a.point(s*a.half),x,0.299)
+            let f=blend(a.f,x,0.64).normalized()
+            if i==0 || i==4 { flag(mut m,p,f,2.24,if j==0 {6u32} else {9u32}) }
+            else if i!=2 { billboard(mut m,shift(p,y_axis(),0.146),x,1.33,0.344,if i==3 {8u32} else {6u32}) }
+        }
+    }
+}

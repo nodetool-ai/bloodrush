@@ -1,0 +1,116 @@
+namespace game2d.sunbreak
+
+test "a diagonally moving Tide window preserves the wake without wrapping rows" {
+    let water=Water.new()
+    water.disturb(0.0,1.0,0.6,false)
+    let original: Vec<f64> = []
+    let foam=0.0
+    for i in 0..WIDTH*HEIGHT {
+        let amount=water.a[i*9+4]
+        original.push(amount)
+        foam+=amount
+    }
+    assert foam>0.0
+    for d in [v(0.33,0.0,-0.57),v(-0.65,0.0,0.71),v(0.85,0.0,0.85),v(-1.0,0.0,-1.0)] {
+        water.centre(d.x,d.z)
+        for i in 0..WIDTH*HEIGHT {
+            let x=(i%WIDTH).to_i64()+floor(d.x/DX).to_i64()
+            let z=(i/WIDTH).to_i64()+floor(d.z/DX).to_i64()
+            let source=if x>=0 && x<144 && z>=0 && z<96 {original[(z*144+x).to_u64()]} else {0.0}
+            assert water.a[i*9+4]==source
+        }
+        water.centre(0.0,0.0)
+        for i in 0..WIDTH*HEIGHT { assert water.a[i*9+4]==original[i] }
+    }
+}
+
+test "leg lengths and foot positions are fixed through tucks and carves" {
+    for mode in [OPEN,BARREL] {
+        let g=Game.new(mode,7)
+        let neutral=g.pose()
+        for dir in [-1.0f64,0.0f64,1.0f64] {
+            for tuck in [0.0f64,1.0f64] {
+                g.ocean.turn=dir
+                g.rider.angle=0.62*dir
+                g.rider.crouch=tuck
+                let pose=g.pose()
+                if tuck>0.0 { assert pose.head.y<neutral.head.y }
+                for i in 0..pose.legs.len() {
+                    let leg=pose.legs[i]
+                    assert abs(leg.hip.sub(leg.knee).len_sq()-sq(0.435))<1e-8
+                    assert abs(leg.ankle.sub(leg.knee).len_sq()-sq(0.414))<1e-8
+                    assert leg.arch.x==neutral.legs[i].arch.x && leg.arch.z==neutral.legs[i].arch.z
+                }
+            }
+        }
+    }
+}
+
+test "leaving and returning to the origin restores the seeded chart" {
+    let o=Ocean {seed:7}
+    o.chart()
+    let home: Vec<Island> = []
+    for a in o.land { home.push(a) }
+    o.x= -128.0
+    o.chart()
+    assert o.col== -1
+    o.x=0.0
+    o.chart()
+    assert o.land.len()==home.len()
+    for i in 0..home.len() {
+        let a=o.land[i]
+        let b=home[i]
+        assert a.id==b.id && a.phase==b.phase && a.x==b.x && a.z==b.z
+        assert a.r==b.r && a.h==b.h && a.near==b.near
+    }
+}
+
+test "camera and board track the moving surface across a full turn" {
+    let g=Game.new(OPEN,7)
+    for i in 0u64..278u64 {
+        assert g.update(Controls {steer:bit(i<230),drive:if i<208 {1.0} else {-1.0},
+            high:i>180,jump:i==41,energy:1.49})
+        let eye=g.rider.eye
+        assert eye.y>g.ocean.elevation(eye.x,eye.z)
+        assert abs(g.rider.y-g.ocean.elevation(0.0,0.0))<0.32
+    }
+    assert g.ocean.heading>TAU
+}
+
+test "a voyage towards the beach keeps the board offshore across chart boundaries" {
+    let g=Game.new(OPEN,7)
+    let closest=100.0
+    for i in 0u64..880u64 {
+        assert g.update(Controls {steer: -bit(i<23),drive:1.0,energy:1.5})
+        for a in g.ocean.land {
+            if a.near { closest=min(closest,a.coast(g.ocean.x,g.ocean.z)) }
+        }
+    }
+    assert closest>3.0 && closest<3.3
+    assert g.ocean.distance>190.0 && g.ocean.col<0 && g.ocean.x< -116.0
+}
+
+test "rail foam stops during airs and landing emits a larger burst" {
+    let f=Whitewater.new(OPEN,4)
+    let s=Rider {}
+    let o=Ocean {seed:4}
+    let b=Barrel {seed:4}
+    f.wake(s,o,b,true,0.0)
+    let wake=f.pool.particles.len()
+    assert wake>0
+    s.air=0.25
+    f.wake(s,o,b,true,0.0)
+    assert wake==f.pool.particles.len()
+    f.pool.advance(2.0)
+    assert f.pool.particles.len()==0
+    s.air=0.0
+    s.landing=1.0
+    f.wake(s,o,b,true,0.0)
+    assert f.pool.particles.len()>wake*4
+    f.pool.advance(0.1)
+    let raised=0u64
+    for p in f.pool.particles {
+        if p.lift>0.0 { raised+=1 }
+    }
+    assert raised>0 && raised<f.pool.particles.len()
+}

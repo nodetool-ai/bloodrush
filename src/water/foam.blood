@@ -1,0 +1,67 @@
+namespace game2d.water
+
+/// A cluster of entrained bubbles. Coordinates follow a two-dimensional water
+/// surface in metres. Lift is measured above that moving surface, not sea level.
+@derive(Copy)
+pub struct FoamParticle {
+    pub x: f64
+    pub z: f64
+    pub vx: f64
+    pub vz: f64
+    pub lift: f64 = 0.0
+    pub rise: f64 = 0.0
+    pub life: f64
+    pub age: f64 = 0.0
+    pub diameter: f64
+    pub opacity: f64
+    pub seed: f64
+}
+
+/// A bounded pool. Breaking water can cycle through existing slots during
+/// bursts without starving a second emitter or allocating on each frame.
+pub struct Foam {
+    pub particles: Vec<FoamParticle> = []
+    capacity: u64
+    cursor: u64 = 0
+}
+
+pub fn Foam.new(capacity: u64) -> Foam {
+    Foam { capacity, particles: Vec.with_capacity<FoamParticle>(capacity) }
+}
+
+pub fn Foam.emit(mut f: Foam, p: FoamParticle) {
+    if f.capacity == 0 || p.life <= 0.0 || p.diameter <= 0.0 { return }
+    if f.particles.len() < f.capacity {
+        f.particles.push(p)
+    } else {
+        f.particles[f.cursor] = p
+        f.cursor = (f.cursor + 1) % f.capacity
+    }
+}
+
+/// Horizontal drag slows the initial jet. Droplets fall back into the foam
+/// under gravity, then spread and dissolve instead of disappearing at impact.
+pub fn Foam.advance(mut f: Foam, dt: f64) {
+    if dt <= 0.0 { return }
+    let n=0u64
+    let drag=1.0/(1.0+1.6*dt)
+    for i in 0..f.particles.len() {
+        let p=f.particles[i]
+        p.age+=dt
+        if p.age>=p.life { continue }
+        p.x+=dt*p.vx
+        p.z+=dt*p.vz
+        if p.lift>0.0 || p.rise>0.0 {
+            p.lift+=dt*(p.rise-4.905*dt)
+            p.rise-=9.81*dt
+            if p.lift<=0.0 { p.lift=0.0; p.rise=0.0 }
+        } else {
+            p.vx*=drag
+            p.vz*=drag
+        }
+        f.particles[n]=p
+        n+=1
+    }
+    f.particles.truncate(n)
+    if n<f.capacity { f.cursor=0 }
+}

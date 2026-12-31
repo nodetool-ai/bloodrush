@@ -1,0 +1,141 @@
+namespace game2d.racing
+
+// A small paved oval with no game assets or FFI.
+fn oval() -> Option<Course> {
+    let path=[v(-6.0,0.0,0.0),v(-4.2,0.0,5.0),v(0.0,0.0,7.0),v(4.2,0.0,5.0),
+        v(6.0,0.0,0.0),v(4.2,0.0,-5.0),v(0.0,0.0,-7.0),v(-4.2,0.0,-5.0)]
+    Course.closed(path,Road {spacing:0.14,half:1.55,grip:1.34,loose:0.0,shoulder:0.0,
+        rolling:0.022,roughness:0.0,berm:0.0,bank_gain:0.0,max_speed:8.0})
+}
+
+test "course validation and optional relief are independent of circuit assets" {
+    let p=[v(-5.0,0.0,0.0),v(0.0,0.0,5.0),v(5.0,0.0,0.0),v(0.0,0.0,-5.0)]
+    assert Course.closed(p,Road {half:0.2,variation:0.2}).is_none()
+    assert Course.closed(p,Road {min_speed:9.0,max_speed:8.0}).is_none()
+    assert Course.closed(p,Road {spacing:0.0}).is_none()
+    let .Some(c)=Course.build(p,Road {half:1.0,spacing:0.16},{ s,length =>
+        tabletop(s,0.0,1.0,1.0,2.0,0.5)+rollers(s-length*0.5,1.0,3.0,0.08)
+    }) else { assert false; return }
+    assert abs(c.at(1.5).p.y-0.5)<1e-8
+    assert c.at(c.length*0.5+0.5).p.y>0.07
+    assert c.at(c.length+1.5).p.sub(c.at(1.5).p).length()<1e-8
+    assert c.at(-c.length).p==c.at(0.0).p
+    for i in 0..c.nodes.len() {
+        let a=c.nodes[i]
+        let b=c.nodes[(i+1)%c.nodes.len()]
+        assert a.speed*a.speed<=b.speed*b.speed+2.0*c.profile.braking*c.step+1e-8
+    }
+}
+
+test "the ribbon and contact planes share both diagonals including the seam" {
+    let .Some(c)=oval() else { assert false; return }
+    let m=game2d.render3d.IndexedMesh {}
+    c.ribbon(mut m,game2d.render3d.Paint {rgb:0x234567},false)
+    let cols=c.edge.len()
+    let rows=c.nodes.len()
+    assert m.count()==(rows+1)*cols
+    assert m.indices.len()==rows*(cols-1)*6
+    let i=rows-1
+    let j=4u64
+    let side=c.edge[j]*0.5+c.edge[j+1]*0.5
+    let p=c.ground((i.to_f64()+0.5)*c.step,c.profile.half*side)
+    assert p.normal.y>0.99999 && p.grip==c.profile.grip && p.rolling==c.profile.rolling && p.loose==0.0
+    for tri in 0u64..2u64 {
+        let k=(i*(cols-1)+j)*6+tri*3
+        let centroid=game2d.math3d.Vec3 {}
+        for n in 0u64..3u64 {
+            let at=m.indices[k+n].to_u64()*game2d.render3d.INDEXED_STRIDE
+            centroid=centroid.add(read3(m.data.slice(0,m.data.len()),at))
+        }
+        let t=if tri==0 {2.0/3.0} else {1.0/3.0}
+        let x=c.profile.half*mix(c.edge[j+1],c.edge[j],t)
+        let contact=c.ground((i.to_f64()+t)*c.step,x)
+        assert contact.point.sub(centroid.scale(1.0/3.0)).length()<1e-5
+    }
+}
+
+test "a custom electric car and independent AI complete an oval with the same solver" {
+    let .Some(c)=oval() else { assert false; return }
+    let race=Race.new(move c)
+    race.start(1,2)
+    let a=race.course.at(-0.2)
+    let model=game2d.vehicle.Model {base:0.35,track:0.28,sprung:3.1,drive:game2d.vehicle.Electric {cells:3.0}}
+    let .Some(car)=model.spawn(a.point(0.0),atan2(a.f.x,a.f.z),game2d.vehicle.Setup {}) else { assert false; return }
+    race.racers.push(Entry.new(42,move car,-0.2,0.0,1.0))
+    race.racers.push(race.course.grid(9,-1.7,-0.5,0.84,game2d.vehicle.Setup {}))
+    race.tick()
+    race.tick()
+    assert race.ticks==0 && race.countdown==0 && race.rank(0)==1 && race.rank(1)==2
+    for _ in 0..760 {
+        let drive=race.racers[0].player(race.course,game2d.vehicle.Driver {throttle:1.0},GUIDED)
+        race.racers[0].input=drive
+        let rival=race.rival(1,-0.5)
+        race.racers[1].input=rival
+        race.tick()
+        if race.racers[0].finish!=0 && race.racers[1].finish!=0 { break }
+    }
+    for a in race.racers {
+        assert a.finish>0 && a.finish==a.best && a.laps==1 && a.recoveries==0
+    }
+    assert race.rank(0)!=race.rank(1) && race.rank(2)==0
+}
+
+test "car contacts, recovery and finish order respect ghost and practice flags" {
+    let .Some(c)=oval() else { assert false; return }
+    let race=Race.new(move c)
+    race.start(0,0)
+    for i in 0u64..2u64 { race.racers.push(race.course.grid(i,0.0,0.0,1.0,game2d.vehicle.Setup {})) }
+    race.racers[1].ghost=1
+    race.substep()
+    assert race.world.contacts.len()==0
+    race.racers[1].ghost=0
+    race.substep()
+    assert race.world.contacts.len()==1
+    race.racers[0].s=race.course.length+0.1
+    race.ticks=87
+    race.end_tick()
+    assert race.racers[0].laps==1 && race.racers[0].best==87 && race.racers[0].finish==0
+    let s=race.racers[0].s
+    race.racers[0].reset(race.course,race.recovery)
+    assert race.racers[0].s<=s && race.racers[0].ghost>0
+    race.racers[0].finish=100
+    race.racers[1].finish=100
+    assert race.rank(0)==1 && race.rank(1)==2
+}
+
+test "snapshot, high rate recorder and contact emissions work for any selected car" {
+    let .Some(c)=oval() else { assert false; return }
+    let g=Race.new(move c)
+    let rig=game2d.vehicle.Rig {}
+    let recorder=Recorder {driver:1}
+    let n=HEADER+STRIDE*2
+    let frames=Vec.filled<f32>(2*n,0.0)
+    assert g.snapshot(123,rig,mut frames.slice_mut(0,n))==0
+    for i in 0u64..2u64 { g.racers.push(g.course.grid(i,-3.0*i.to_f64(),0.0,1.0,game2d.vehicle.Setup {})) }
+    assert g.snapshot(123,rig,mut frames.slice_mut(0,n-1))==0
+    assert g.snapshot(123,rig,mut frames.slice_mut(0,n))==n.to_u32()
+    assert frame_count(frames.slice(0,n-1))==0 && frames[5]==123.0f32
+    assert !recorder.ready()
+    recorder.capture(g,rig,3)
+    assert recorder.count==0
+    g.racers[1].input=game2d.vehicle.Driver {throttle:1.0}
+    assert g.begin()
+    for j in 0..game2d.vehicle.SUBSTEPS {
+        g.substep()
+        recorder.capture(g,rig,j)
+    }
+    g.end_tick()
+    assert recorder.ready() && recorder.data[3]< -2.0f32
+    assert recorder.write(mut frames.slice_mut(0,n))==0
+    for _ in 0..12 { g.tick() }
+    assert g.snapshot(123,rig,mut frames.slice_mut(n,2*n))==n.to_u32()
+    assert body_pose(frames.slice(n,2*n),1).is_some()
+    assert body_pose(frames.slice(n,2*n),2).is_none()
+    let records=Vec.filled<f32>(8*FOOTPRINT,0.0)
+    let style=Tracks {}
+    assert style.emit(frames.slice(0,n),frames.slice(n,2*n),mut records.slice_mut(0,8*FOOTPRINT))>0
+    frames[n+HEADER+STRIDE+42]=1.0f32
+    assert style.emit(frames.slice(0,n),frames.slice(n,2*n),mut records.slice_mut(0,8*FOOTPRINT))==0
+    frames[4]=1.5f32
+    assert frame_count(frames.slice(0,n))==0
+}

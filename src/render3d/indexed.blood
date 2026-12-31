@@ -1,0 +1,213 @@
+namespace game2d.render3d
+
+const TAU: f64 = 6.283185307179586
+
+// Static meshes are uploaded once. Their part numbers address the live
+// transform palette. A vertex is position, normal, UV, sRGB, finish, part, AO.
+pub const INDEXED_STRIDE: u64 = 12
+@derive(Copy)
+pub struct Paint { pub rgb: u32, pub finish: u32 = 0, pub ao: f64 = 1.0 }
+pub struct IndexedMesh {
+    pub data: Vec<f32> = []
+    pub indices: Vec<u32> = []
+    pub part: u64 = 0
+    pub detail: bool = true
+}
+/// Reserve capacity in vertices and indices. No CPU renderer or FFI is required.
+pub fn IndexedMesh.reserve(vertices: u64,indices: u64,detail: bool) -> IndexedMesh {
+    IndexedMesh {data:Vec.with_capacity<f32>(vertices*INDEXED_STRIDE),indices:Vec.with_capacity<u32>(indices),detail}
+}
+pub fn IndexedMesh.count(m: IndexedMesh) -> u64 { m.data.len()/INDEXED_STRIDE }
+pub fn IndexedMesh.vertex(mut m: IndexedMesh,p: game2d.math3d.Vec3,n: game2d.math3d.Vec3,u: f64,w: f64,c: Paint) {
+    m.data.push(p.x.to_f32())
+    m.data.push(p.y.to_f32())
+    m.data.push(p.z.to_f32())
+    m.data.push(n.x.to_f32())
+    m.data.push(n.y.to_f32())
+    m.data.push(n.z.to_f32())
+    m.data.push(u.to_f32())
+    m.data.push(w.to_f32())
+    m.data.push(c.rgb.to_f32())
+    m.data.push(c.finish.to_f32())
+    m.data.push(m.part.to_f32())
+    m.data.push(c.ao.to_f32())
+}
+pub fn IndexedMesh.tri(mut m: IndexedMesh,i: u64,j: u64,k: u64) {
+    m.indices.push(i.to_u32())
+    m.indices.push(j.to_u32())
+    m.indices.push(k.to_u32())
+}
+pub fn IndexedMesh.pair(mut m: IndexedMesh,a: u64,b: u64,c: u64,d: u64) {
+    m.tri(a,b,c)
+    m.tri(a,c,d)
+}
+pub fn IndexedMesh.facet(mut m: IndexedMesh,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,c: game2d.math3d.Vec3,col: Paint) {
+    let n=b.sub(a).cross(c.sub(a)).normalized()
+    let k=m.count()
+    m.vertex(a,n,0.0,1.0,col)
+    m.vertex(b,n,1.0,1.0,col)
+    m.vertex(c,n,0.5,0.0,col)
+    m.tri(k,k+1,k+2)
+}
+// Corner order starting at bottom left, as viewed from the outside.
+pub fn IndexedMesh.quad(mut m: IndexedMesh,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,c: game2d.math3d.Vec3,d: game2d.math3d.Vec3,col: Paint) {
+    let n=c.sub(a).cross(d.sub(b)).normalized()
+    let k=m.count()
+    m.vertex(a,n,0.0,1.0,col)
+    m.vertex(b,n,1.0,1.0,col)
+    m.vertex(c,n,1.0,0.0,col)
+    m.vertex(d,n,0.0,0.0,col)
+    m.pair(k,k+1,k+2,k+3)
+}
+pub fn IndexedMesh.panel(mut m: IndexedMesh,p: game2d.math3d.Vec3,x: game2d.math3d.Vec3,y: game2d.math3d.Vec3,col: Paint) {
+    let a=x.scale(0.5)
+    let b=y.scale(0.5)
+    m.quad(p.sub(a).sub(b),p.add(a).sub(b),p.add(a).add(b),p.sub(a).add(b),col)
+}
+pub fn IndexedMesh.block(mut m: IndexedMesh,b: Pose,size: game2d.math3d.Vec3,col: Paint) {
+    let x=b.x.scale(size.x)
+    let y=b.y.scale(size.y)
+    let z=b.z.scale(size.z)
+    m.panel(b.pos.offset(z,0.5),x,y,col)
+    m.panel(b.pos.offset(z,-0.5),x.scale(-1.0),y,col)
+    m.panel(b.pos.offset(x,0.5),y,z,col)
+    m.panel(b.pos.offset(x,-0.5),z,y,col)
+    m.panel(b.pos.offset(y,0.5),z,x,col)
+    m.panel(b.pos.offset(y,-0.5),x,z,col)
+}
+pub fn IndexedMesh.box(mut m: IndexedMesh,p: game2d.math3d.Vec3,size: game2d.math3d.Vec3,col: Paint) { m.block(Pose {pos:p},size,col) }
+
+pub fn IndexedMesh.bar(mut m: IndexedMesh,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,w: f64,d: f64,col: Paint) {
+    if a==b { return }
+    let f=Pose.between(a,b,point(0.0,0.0,1.0))
+    m.block(Pose {pos:a.lerp(b,0.5),x:f.x,y:f.y,z:f.z},point(w,b.sub(a).length(),d),col)
+}
+// Round extrusion with independent cap normals. No redundant centre vertices.
+pub fn IndexedMesh.taper(mut m: IndexedMesh,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,r: f64,s: f64,sides: u64,col: Paint) {
+    if sides<3 || r<0.0 || s<0.0 || a==b { return }
+    let frame=Pose.between(a,b,point(0.0,0.0,1.0))
+    let k=m.count()
+    let slope=(r-s)/std.f64.max(0.00001,b.sub(a).length())
+    for i in 0..sides {
+        let t=i.to_f64()/sides.to_f64()
+        let dir=frame.x.scale(std.f64.cos(TAU*t)).sub(frame.z.scale(std.f64.sin(TAU*t)))
+        let n=dir.offset(frame.y,slope).normalized()
+        let p=a.offset(dir,r)
+        let q=b.offset(dir,s)
+        m.vertex(p,n,t,1.0,col)
+        m.vertex(q,n,t,0.0,col)
+        m.vertex(p,frame.y.scale(-1.0),0.0,0.0,col)
+        m.vertex(q,frame.y,0.0,0.0,col)
+        let j=k+i*4
+        let l=k+((i+1)%sides)*4
+        m.pair(j,l,l+1,j+1)
+        if i>0 && i+1<sides {
+            m.tri(k+2,l+2,j+2)
+            m.tri(k+3,j+3,l+3)
+        }
+    }
+}
+pub fn IndexedMesh.tube(mut m: IndexedMesh,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,r: f64,col: Paint) {
+    let n=if m.detail {12u64} else {6u64}
+    m.taper(a,b,r,r,n,col)
+}
+pub fn IndexedMesh.sleeve(mut m: IndexedMesh,y: f64,end: f64,r: f64,col: Paint) {
+    m.tube(point(0.0,y,0.0),point(0.0,end,0.0),r,col)
+}
+// Sweeping with the same basis on successive sections keeps the wire
+// continuous even where the tangent is vertical.
+pub fn IndexedMesh.wire(mut m: IndexedMesh,path: [game2d.math3d.Vec3],radius: f64,sides: u64,col: Paint) {
+    if sides<3 || path.len()<2 || radius<=0.0 { return }
+    let first=m.count()
+    let axis=point(1.0,0.0,0.0)
+    for i in 0..path.len() {
+        let a=path[if i==0 {0u64} else {i-1}]
+        let b=path[if i+1==path.len() {i} else {i+1}]
+        let tangent=b.sub(a).normalized()
+        if tangent.len_sq()==0.0 { continue }
+        if std.f64.abs(tangent.dot(axis))>0.995 {
+            axis=if std.f64.abs(tangent.z)<0.995 {point(0.0,0.0,1.0)} else {point(1.0,0.0,0.0)}
+        }
+        let other=tangent.cross(axis).normalized()
+        axis=other.cross(tangent)
+        let k=m.count()
+        for j in 0..sides {
+            let t=j.to_f64()/sides.to_f64()
+            let n=axis.scale(std.f64.cos(TAU*t)).add(other.scale(std.f64.sin(TAU*t)))
+            m.vertex(path[i].offset(n,radius),n,t,i.to_f64(),col)
+            if k>first {
+                let x=k+j
+                let y=k+(j+1)%sides
+                m.pair(x-sides,y-sides,y,x)
+            }
+        }
+    }
+}
+pub fn IndexedMesh.cable(mut m: IndexedMesh,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,c: game2d.math3d.Vec3,d: game2d.math3d.Vec3,radius: f64,col: Paint) {
+    let path: Vec<game2d.math3d.Vec3> = []
+    for i in 0u64..=18u64 {
+        let t=i.to_f64()/18.0
+        path.push(a.lerp(b,t).lerp(b.lerp(c,t),t).lerp(b.lerp(c,t).lerp(c.lerp(d,t),t),t))
+    }
+    m.wire(path.slice(0,path.len()),radius,7,col)
+}
+
+
+/// Revolve one profile segment around X. Set side to +1 or -1 to mirror the UV seam.
+pub fn IndexedMesh.lathe_x(mut m: IndexedMesh,s: f64,x: f64,r: f64,end: f64,outer: f64,col: Paint) {
+    let n=if m.detail {48u64} else {20u64}
+    let k=m.count()
+    for i in 0..=n {
+        let t=i.to_f64()/n.to_f64()
+        let dir=point(0.0,std.f64.cos(t*TAU*s),std.f64.sin(t*TAU*s))
+        let normal=dir.scale(end-x).add(point((r-outer)*s,0.0,0.0)).normalized()
+        m.vertex(point(x*s,0.0,0.0).offset(dir,r),normal,t,0.0,col)
+        m.vertex(point(end*s,0.0,0.0).offset(dir,outer),normal,t,1.0,col)
+        let j=k+i*2
+        if i>0 { m.pair(j-2,j,j+1,j-1) }
+    }
+}
+
+/// Coil along +Y. Easing flattens the pitch at each end, in fractions of the length.
+pub fn IndexedMesh.helix(mut m: IndexedMesh,length: f64,radius: f64,turns: f64,ease: f64,wire: f64,n: u64,sides: u64,col: Paint) {
+    if n<2 || sides<3 { return }
+    let path: Vec<game2d.math3d.Vec3> = []
+    for i in 0..=n {
+        let t=i.to_f64()/n.to_f64()
+        let angle=TAU*turns*t
+        let y=length*(t-ease*std.f64.sin(TAU*t))
+        path.push(point(std.f64.cos(angle)*radius,y,std.f64.sin(angle)*radius))
+    }
+    m.wire(path.slice(0,path.len()),wire,sides,col)
+}
+
+/// Copy the 32-bit indexed stream with a two-float size prefix. The prefix
+/// is written even when the caller must retry with larger buffers.
+pub fn IndexedMesh.write(m: IndexedMesh,mut data: [f32],mut indices: [u32]) -> u32 {
+    if data.len()<2 { return 0u32 }
+    data[0]=m.data.len().to_f32()
+    data[1]=m.indices.len().to_f32()
+    if data.len()<m.data.len()+2 || indices.len()<m.indices.len() { return 0u32 }
+    for i in 0..m.data.len() { data[i+2]=m.data[i] }
+    for i in 0..m.indices.len() { indices[i]=m.indices[i] }
+    m.indices.len().to_u32()
+}
+
+/// Expand a local-space indexed mesh into a native position/normal bank.
+/// Validate before appending so a bad index leaves the original bank intact.
+/// Per-vertex paint and palette bindings are not represented in MeshBank.
+pub fn MeshBank.indexed(mut bank: MeshBank,m: IndexedMesh) -> Mesh {
+    let first=bank.start()
+    if m.data.len()%INDEXED_STRIDE!=0 || m.indices.len()%3!=0 { return bank.finish(first) }
+    for index in m.indices {
+        if index.to_u64()>=m.count() { return bank.finish(first) }
+    }
+    for index in m.indices {
+        let k=index.to_u64()*INDEXED_STRIDE
+        for i in 0u64..3u64 { bank.vertices.push(m.data[k+i]) }
+        bank.vertices.push(1.0f32)
+        for i in 3u64..6u64 { bank.vertices.push(m.data[k+i]) }
+        bank.vertices.push(0.0f32)
+    }
+    bank.finish(first)
+}

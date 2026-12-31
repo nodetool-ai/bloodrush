@@ -71,13 +71,23 @@ Press **Y** to replay a fight and **N** to pin a comment on a frame. **Copy for 
 |---|:---:|:---:|---|
 | macOS | ✓ | ✓ | Native, WebGPU and SDL3. All games and replay editor |
 | Linux | ✓ | ✓ | Native, WebGPU (Vulkan) and SDL3 (Wayland/X11). All games |
-| Browser | ✓ | ✓ | Blood compiled to Wasm, drawn with WebGL 2. Sunder and [Skyward](platforms/web3d/README.md) |
+| Browser | ✓ | ✓ | Blood compiled to Wasm, drawn with WebGL 2. Sunder, [Skyward](platforms/web3d/README.md), [Sunbreak](examples/sunbreak/README.md) and [ROOST RC](examples/roost/README.md) |
 | iOS | ✓ | | Blood static library behind a C ABI, with a [Swift and Metal shell](docs/PLATFORMS.md). Chrono Dash |
 | `wasm32-wasip1` | ✓ | | Headless [CLI](docs/EXAMPLES_2D.md) |
 
 Bloodfall's interactive replay editor GUI (`Y` / `N`) is macOS-only; headless recording, verification, seeking and WAV export run on Linux too. On Linux, Formica, Chrono Dash and Ember Leap (`--window`) also use Blood's `ui` package, which expects `wgpu-native` v29 headers and `libwgpu_native.so` in `/usr/local/{include,lib}` (`./scripts/fetch-wgpu.sh` downloads them into `src/metal/vendor/wgpu-native`). Windows is untested.
 
 ## Games
+
+[**ROOST RC · Off-road racing**](examples/roost/README.md) · [Native Linux build](examples/roost/README.md#native-linux) — Race a 1:8 electric buggy on three dirt circuits. Pull the shell, tune the suspension on a four-post rig and replay a jump at 480 Hz to see where each tyre takes load.
+
+[![ROOST RC buggy ready to race on Copper Ridge](docs/images/roost.webp)](examples/roost/README.md)
+
+[**Sunbreak · Surf game**](examples/sunbreak/README.md) — Surf an open ocean of crossing swells and islands, ride inside a barrel or race the reef for 60 seconds. All three modes run in Blood compiled to WebAssembly.
+
+[**Tide · Water lab**](examples/tide/README.md) — Send waves around a reef, break a dam or stir the surface in the rain.
+
+[**Splinter · Interactive tech demo**](examples/splinter/README.md) — Split a 4,096-shard orbit with one impulse, rewind both futures and verify the replay byte for byte.
 
 ### [Bloodfall · The Hollow Shrine](examples/bloodfall/README.md)
 
@@ -137,13 +147,13 @@ Dependencies flow strictly downward across the packages in `workspace.blood`.
 | Layer | Packages |
 |---|---|
 | Values and entities | `types`, `math3d`, `ecs` |
-| Simulation | `physics2d`, `physics3d`, `sim`, `sim3d` |
+| Simulation | `physics2d`, `physics3d`, `sim`, `sim3d`, `water`, [`vehicle`](src/vehicle) |
 | Content | `document`, `render2d` canvases, `render3d` meshes and animation |
 | Audio | `audio` for stereo, [`audio3d`](src/audio3d/README.md) for spatial voices, reflections and reverb |
 | Native edge | `metal` for WebGPU and SDL3, `gpu`, `ffi` for Apple hosts |
 | Tools | `cli`, `live` |
 
-3D physics is deliberately small today: continuous box sweeps and sliding against static boxes. [Architecture](docs/ARCHITECTURE.md) describes every package and the six invariants that the tests check.
+3D physics includes swept boxes, rigid bodies and a four-wheel vehicle solver. [Architecture](docs/ARCHITECTURE.md) describes the packages and the six invariants that the tests check.
 
 ## Develop
 

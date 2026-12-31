@@ -159,13 +159,28 @@ priv fn RigidBody.angular(b: RigidBody, torque: game2d.math3d.Vec3) -> game2d.ma
     b.rotation.rotate(game2d.math3d.Vec3.new(t.x/(h.y*h.y+h.z*h.z), t.y/(h.x*h.x+h.z*h.z), t.z/(h.x*h.x+h.y*h.y)))
 }
 
-priv fn RigidBody.effective(b: RigidBody, point: game2d.math3d.Vec3, axis: game2d.math3d.Vec3) -> f64 {
+/// Inverse effective mass along a unit axis, including the lever arm.
+pub fn RigidBody.effective(b: RigidBody, point: game2d.math3d.Vec3, axis: game2d.math3d.Vec3) -> f64 {
     let arm = point.sub(b.center).cross(axis)
     b.inverse_mass + arm.dot(b.angular(arm))
 }
 
-priv fn RigidBody.surface_speed(b: RigidBody, point: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
+/// Linear velocity at a world-space point rigidly attached to the body.
+pub fn RigidBody.surface_speed(b: RigidBody, point: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
     b.velocity.add(b.spin.cross(point.sub(b.center)))
+}
+
+/// Angular impulse in world coordinates, in newton metre seconds.
+pub fn RigidBody.angular_impulse(mut b: RigidBody, j: game2d.math3d.Vec3) {
+    b.spin = b.spin.add(b.angular(j))
+}
+
+/// Semi-implicit free flight for solvers that supply their own substep forces.
+pub fn RigidBody.integrate(mut b: RigidBody, gravity: game2d.math3d.Vec3, dt: f64) {
+    if b.inverse_mass <= 0.0 || dt <= 0.0 { return }
+    b.velocity = b.velocity.add(gravity.scale(dt))
+    b.center = b.center.add(b.velocity.scale(dt))
+    b.rotation.advance(b.spin,dt)
 }
 
 priv fn RigidBody.nearest(b: RigidBody, p: game2d.math3d.Vec3) -> game2d.math3d.Vec3 {
@@ -372,6 +387,12 @@ priv fn RigidWorld.mesh_contacts(mut w: RigidWorld, i: u64) {
     }
 }
 
+/// Resolve one candidate from a caller's broad phase without advancing time.
+pub fn RigidWorld.resolve_pair(mut w: RigidWorld, i: u64, k: u64) {
+    if i == k || i >= w.bodies.len() || k >= w.bodies.len() { return }
+    w.resolve(i,k,false)
+}
+
 /// One fixed 60 Hz tick. Four discrete substeps, four constraint passes in
 /// stable insertion order. Use for small scenes with travel well below one
 /// radius or half extent per substep. Keep body indices stable while joints reference them.
@@ -382,9 +403,7 @@ pub fn RigidWorld.step(mut w: RigidWorld) {
         for i in 0u64..w.bodies.len() {
             if w.bodies[i].inverse_mass <= 0.0 { continue }
             let a = w.bodies[i].clone()
-            a.velocity = a.velocity.add(w.gravity.scale(dt))
-            a.center = a.center.add(a.velocity.scale(dt))
-            a.rotation.advance(a.spin,dt)
+            a.integrate(w.gravity,dt)
             w.bodies[i] = move a
         }
         for _ in 0..4 {

@@ -1,0 +1,254 @@
+namespace game2d.sunbreak
+
+fn Mesh.board(mut m: Mesh,time: f64,pose: Pose) {
+    // Rounded squash tail, thin rails and a lifted nose.
+    let outline: Vec<game2d.math3d.Vec3> = [
+        v(-0.932,0.04,0.011),v(-0.918,0.121,0.023),
+        v(-0.866,0.149,0.032),v(-0.68,0.189,0.033),
+        v(-0.43,0.222,0.036),v(-0.17,0.239,0.04),
+        v(0.14,0.244,0.041),v(0.36,0.232,0.038),
+        v(0.57,0.196,0.035),v(0.75,0.144,0.03),
+        v(0.92,0.067,0.022),v(0.991,0.019,0.012),
+        v(1.0,0.002,0.003)
+    ]
+    let rows: Vec<Row> = []
+    for q in outline {
+        let y=0.016+0.058*sq(max(0.0,q.x-0.35))
+        let row=section(v(0.0,y,q.x),axis_x(),axis_y(),q.y,q.z,ivory())
+        row.style=RAIL
+        rows.push(row)
+    }
+    m.loft(rows,32)
+    let grip: Vec<game2d.math3d.Vec3> = [
+        v(-0.87,0.046,0.039),
+        v(-0.806,0.06,0.062),v(-0.704,0.075,0.05),
+        v(-0.48,0.08,0.049),v(-0.321,0.074,0.047),
+        v(-0.278,0.036,0.047)
+    ]
+    for sign in [-1.0f64,1.0f64] {
+        let pad: Vec<Row> = []
+        for q in grip {
+            pad.push(section(v(sign*(q.y+0.006),q.z,q.x),axis_x(),axis_y(),q.y,0.017,navy()))
+        }
+        m.loft(pad,12)
+        m.oval(v(sign*0.086,-0.013,-0.6),v(sign*0.12,-0.128,-0.73),0.008,0.057,ink(),axis_x(),10)
+    }
+    let leg=pose.legs[1]
+    let start=shift(lerp3(leg.ankle,leg.knee,0.099),axis_x(),-0.031)
+    let leash: Vec<Row> = []
+    for i in 0u64..25u64 {
+        let t=i.to_f64()/24.0
+        let arch=sin(0.5*TAU*t)
+        let x=start.x*(1.0-t)-arch*(0.225+0.1*pose.turn+0.044*sin(5.0*time+t*3.0))
+        let y=start.y*(1.0-t)+0.058*t-0.183*arch+0.024*sin(TAU*t)
+        let z=start.z*(1.0-t)-0.86*t-arch*(0.64+0.046*cos(4.0*time))
+        leash.push(section(v(x,y,z),axis_x(),axis_y(),0.0055,0.006,ink()))
+    }
+    m.loft(leash,6)
+}
+fn Mesh.leg(mut m: Mesh,l: Leg,rear: bool) {
+    m.limb(l.hip,l.knee,l.ankle,[
+        part(-0.22,0.058,0.068,ink(),0),part(-0.07,0.108,0.13,ink(),0),
+        part(0.14,0.12,0.143,navy(),0),part(0.34,0.113,0.132,navy(),PANEL),
+        part(0.54,0.11,0.115,navy(),PANEL),part(0.63,0.11,0.113,navy(),SHORTS),
+        part(0.67,0.11,0.111,slate(),SHORTS),part(0.695,0.109,0.111,if rear {aqua()} else {slate()},SHORTS),
+        part(0.72,0.11,0.112,navy(),SHORTS),part(0.734,0.11,0.112,ink(),SHORTS),
+        part(0.734,0.079,0.081,ink(),0),part(0.75,0.077,0.081,tan_skin(),0),
+        part(0.86,0.066,0.074,skin(),0),part(0.96,0.062,0.069,skin(),0),
+        part(1.0,0.061,0.063,skin(),0),part(1.11,0.056,0.061,skin(),0),
+        part(1.24,0.058,0.068,skin(),0),part(1.39,0.057,0.063,skin(),0),
+        part(1.61,0.045,0.049,skin(),0),part(1.81,0.033,0.036,skin(),0),
+        part(1.93,0.035,0.038,skin(),0),part(2.05,0.033,0.035,tan_skin(),0),
+        part(2.12,0.017,0.024,tan_skin(),0)
+    ],20)
+    let across=axis_y().cross(l.foot).normalized()
+    let sole: Vec<game2d.math3d.Vec4> = [
+        quad(-0.126,0.008,0.01,0.03),quad(-0.104,0.035,0.036,0.037),
+        quad(-0.062,0.039,0.049,0.048),quad(-0.01,0.04,0.036,0.042),
+        quad(0.054,0.051,0.026,0.027),quad(0.097,0.05,0.021,0.022),
+        quad(0.13,0.028,0.014,0.017)
+    ]
+    let rows: Vec<Row> = []
+    for q in sole {
+        let p=shift(shift(l.arch,l.foot,q.x),axis_y(),q.w)
+        rows.push(section(p,across,axis_y(),q.y,q.z,skin()))
+    }
+    m.loft(rows,12)
+    let sign=if rear {1.0} else {-1.0}
+    for i in 0u64..5u64 {
+        let j=i.to_f64()
+        let toe=shift(shift(l.arch,across,sign*(0.037-0.018*j)),axis_y(),0.014)
+        m.oval(shift(toe,l.foot,0.079),shift(toe,l.foot,0.157-0.007*j),0.012-0.001*j,0.013,skin(),across,6)
+    }
+    m.oval(shift(l.ankle,axis_y(),-0.065),shift(l.ankle,axis_y(),0.025),0.035,0.037,tan_skin(),axis_x(),10)
+    if rear {
+        m.tube(l.ankle,l.knee,[v(0.034,0.036,0.036),v(0.05,0.043,0.043),v(0.163,0.044,0.044),
+            v(0.18,0.039,0.039)],ink(),14,axis_x())
+        m.tube(l.ankle,l.knee,[v(0.124,0.045,0.045),v(0.144,0.045,0.045)],slate(),14,axis_x())
+    }
+}
+fn Mesh.torso(mut m: Mesh,pose: Pose) {
+    let profile: Vec<Profile> = [
+        part(-0.123,0.092,0.084,ink(),SHIRT),part(-0.08,0.157,0.117,ink(),SHIRT),
+        part(0.014,0.18,0.137,navy(),SHIRT),part(0.075,0.163,0.123,navy(),SHIRT),
+        part(0.112,0.154,0.118,ink(),SHIRT),part(0.121,0.156,0.121,slate(),SHIRT),
+        part(0.13,0.153,0.12,ink(),SHIRT),part(0.138,0.158,0.121,rust(),SHIRT),
+        part(0.158,0.158,0.123,red(),SHIRT),part(0.179,0.151,0.117,rust(),SEAM),
+        part(0.198,0.154,0.12,red(),SLEEVE),part(0.22,0.15,0.115,red(),SLEEVE),
+        part(0.234,0.15,0.114,red(),SLEEVE),part(0.247,0.15,0.119,red(),SLEEVE),
+        part(0.26,0.152,0.117,red(),SLEEVE),part(0.293,0.158,0.118,red(),SLEEVE),
+        part(0.382,0.184,0.128,red(),SLEEVE),part(0.433,0.197,0.126,red(),SLEEVE),
+        part(0.48,0.211,0.12,red(),SHIRT),part(0.513,0.222,0.112,red(),SHIRT),
+        part(0.54,0.194,0.103,red(),SHIRT),part(0.562,0.152,0.093,red(),SHIRT),
+        part(0.59,0.094,0.084,rust(),SHIRT),part(0.602,0.078,0.073,ink(),SHIRT)
+    ]
+    let rows: Vec<Row> = []
+    for q in profile {
+        let twist=clamp((q.t-0.055)/0.416,0.0,1.0)
+        let up=lerp3(axis_y(),pose.spine,twist).normalized()
+        let right=lerp3(pose.hips.right,pose.chest.right,twist).normalized()
+        let front=right.cross(up).normalized()
+        let mid=shift(shift(pose.centre,pose.spine,q.t),front,-0.026*sin(5.8*q.t))
+        let row=section(mid,right,front,q.r,q.h,q.color)
+        row.style=q.style
+        row.h=q.t
+        rows.push(row)
+    }
+    m.loft(rows,32)
+    // Keep the raglan seams attached as the shoulders twist.
+    for sign in [-1.0f64,1.0f64] {
+        let seam: Vec<Row> = []
+        for i in 17u64..rows.len() {
+            let a= -TAU*0.25+sign*(0.93-0.084*(i-17).to_f64())
+            seam.push(section(rows[i].at(a),pose.chest.right,pose.chest.front,0.003,0.003,rust()))
+        }
+        m.loft(seam,6)
+    }
+}
+fn Mesh.arm(mut m: Mesh,a: Arm) {
+    m.limb(a.shoulder,a.elbow,a.wrist,[
+        part(-0.25,0.032,0.029,red(),0),part(-0.17,0.071,0.071,red(),0),
+        part(-0.094,0.084,0.085,red(),0),part(0.018,0.087,0.091,red(),0),
+        part(0.18,0.078,0.084,red(),0),part(0.29,0.068,0.071,red(),0),
+        part(0.306,0.068,0.071,red(),0),part(0.322,0.068,0.07,ivory(),0),
+        part(0.34,0.067,0.069,red(),0),part(0.39,0.066,0.069,ink(),0),
+        part(0.515,0.063,0.068,navy(),0),part(0.69,0.056,0.062,navy(),0),
+        part(0.89,0.046,0.05,navy(),0),part(1.0,0.044,0.045,navy(),0),
+        part(1.13,0.048,0.054,navy(),0),part(1.3,0.049,0.053,navy(),0),
+        part(1.49,0.044,0.048,navy(),0),part(1.73,0.034,0.039,navy(),0),
+        part(1.9,0.031,0.034,navy(),0),part(1.935,0.034,0.035,ink(),0),
+        part(1.97,0.032,0.034,ink(),0),part(1.99,0.028,0.028,tan_skin(),0),
+        part(2.1,0.023,0.026,skin(),0)
+    ],14)
+    let palm=a.lower.add(v(0.0,-0.48,0.06)).normalized()
+    let wide=palm.cross(v(0.32*a.sign,0.88,0.32)).normalized()
+    let knuckles=shift(a.wrist,palm,0.096)
+    m.oval(shift(a.wrist,palm,-0.018),shift(knuckles,palm,0.016),0.044,0.021,skin(),wide,10)
+    for i in 0u64..4u64 {
+        let j=i.to_f64()
+        let start=shift(shift(knuckles,wide,0.019*(j-1.5)),palm,-0.018)
+        let end=shift(shift(start,palm,0.086-abs(j-1.0)*0.009),wide,0.006*(j-1.5))
+        let knuckle=shift(lerp3(start,end,0.55),axis_y(),-0.004)
+        m.limb(start,knuckle,shift(shift(end,axis_y(),-0.012),axis_z(),0.018),
+            [part(0.0,0.011,0.011,skin(),0),part(1.0,0.01,0.01,skin(),0),
+             part(1.84,0.008,0.008,skin(),0),part(2.0,0.004,0.004,tan_skin(),0)],6)
+    }
+    let thumb=shift(shift(a.wrist,wide,a.sign*0.057),palm,0.082)
+    m.oval(shift(a.wrist,palm,0.012),thumb,0.015,0.013,skin(),axis_x(),7)
+    if a.sign<0.0 {
+        m.tube(a.wrist,a.elbow,[v(0.013,0.034,0.034),v(0.15,0.036,0.036)],ink(),12,axis_x())
+        let face=shift(shift(a.wrist,a.lower,-0.022),palm.cross(wide).normalized(),0.031)
+        m.oval(shift(face,wide,-0.021),shift(face,wide,0.021),0.018,0.014,slate(),axis_x(),10)
+    }
+}
+
+fn Pose.at(p: Pose,x: f64,y: f64,z: f64) -> game2d.math3d.Vec3 {
+    shift(shift(shift(p.head,p.face.right,x),p.face.up,y),p.face.front,z)
+}
+fn section_at(p: Pose,y: f64,w: f64,d: f64,z: f64,c: game2d.math3d.Vec4) -> Row {
+    section(p.at(0.0,y,z),p.face.right,p.face.front,w,d,c)
+}
+fn Mesh.head(mut m: Mesh,p: Pose) {
+    let up=p.face.up
+    let right=p.face.right
+    m.tube(p.collar,p.head,[v(0.0,0.079,0.081),v(0.45,0.065,0.067),v(0.8,0.064,0.071)],tan_skin(),16,right)
+    m.loft([
+        section_at(p,-0.114,0.033,0.041,0.046,shadow()),
+        section_at(p,-0.103,0.052,0.059,0.034,shadow()),
+        section_at(p,-0.067,0.073,0.082,0.016,tan_skin()),
+        section_at(p,-0.043,0.078,0.092,0.008,skin()),
+        section_at(p,-0.012,0.084,0.098,0.001,skin()),
+        section_at(p,0.009,0.083,0.099,0.0,tan_skin()),
+        section_at(p,0.028,0.085,0.103,0.0,skin()),
+        section_at(p,0.064,0.082,0.089,-0.002,skin()),
+        section_at(p,0.103,0.065,0.063,-0.004,hair()),
+        section_at(p,0.116,0.028,0.026,0.0,hair())
+    ],18)
+    for s in [-1.0f64,1.0f64] {
+        m.oval(p.at(0.085*s,-0.037,-0.014),p.at(0.082*s,0.02,-0.012),0.013,0.018,tan_skin(),right,10)
+        m.oval(p.at(0.016*s,0.006,0.097),p.at(0.054*s,0.009,0.083),0.005,0.004,tint(ivory(),0.68),up,8)
+        m.oval(p.at(0.033*s,-0.001,0.094),p.at(0.032*s,0.012,0.095),0.005,0.005,ink(),right,8)
+        m.oval(p.at(0.012*s,0.009,0.098),p.at(0.055*s,0.014,0.082),0.0025,0.004,hair(),up,8)
+        m.oval(p.at(0.013*s,0.018,0.101),p.at(0.059*s,0.026,0.076),0.004,0.003,hair(),up,8)
+    }
+    let nose: Vec<game2d.math3d.Vec4> = [
+        quad(-0.036,0.016,0.009,0.097),quad(-0.03,0.016,0.013,0.105),
+        quad(-0.019,0.011,0.014,0.107),quad(0.004,0.01,0.01,0.1),
+        quad(0.024,0.013,0.007,0.098)
+    ]
+    let rows: Vec<Row> = []
+    for q in nose { rows.push(section_at(p,q.x,q.y,q.z,q.w,skin())) }
+    m.loft(rows,12)
+    for s in [-1.0f64,1.0f64] {
+        m.oval(p.at(-0.002*s,-0.061,0.1),p.at(0.027*s,-0.062,0.092),0.002,0.003,shadow(),up,8)
+        m.oval(p.at(-0.002*s,-0.065,0.099),p.at(0.022*s,-0.065,0.095),0.003,0.003,tan_skin(),up,8)
+    }
+    let crop: Vec<game2d.math3d.Vec4> = [
+        quad(-0.083,0.062,0.047,-0.053),quad(-0.047,0.083,0.069,-0.046),
+        quad(0.019,0.096,0.089,-0.024),quad(0.055,0.098,0.112,-0.004),
+        quad(0.091,0.089,0.092,-0.002),quad(0.123,0.067,0.067,-0.014),
+        quad(0.145,0.023,0.023,-0.017)
+    ]
+    rows.clear()
+    for q in crop {
+        let row=section_at(p,q.x,q.y,q.z,q.w,hair())
+        row.style=CROP
+        row.h=q.x
+        rows.push(row)
+    }
+    m.loft(rows,20)
+    for k in 0u64..26u64 {
+        let i=k.to_f64()
+        let u=i/12.5-1.0
+        let x=u*0.093
+        let arc=std.f64.sqrt(1.0-0.86*u*u)
+        let c=tint(gold(),0.39+0.41*(0.5+0.5*cos(i*4.32)))
+        rows.clear()
+        for j in 0u64..11u64 {
+            let f=j.to_f64()/10.0
+            let t= -0.089+f*(3.92+0.19*cos(i*3.0))
+            let loc=p.at(x+0.009*sin(2.0*t+i*0.41),
+                0.058+0.097*arc*sin(t)+0.008*sin(3.0*t+i),0.113*arc*cos(t)-0.049*f*f)
+            let radial=up.scale(sin(t)).add(p.face.front.scale(cos(t)))
+            let r=0.002+0.012*sin(0.5*TAU*f)
+            rows.push(section(loc,right,radial,r,1.14*r,c))
+        }
+        m.loft(rows,7)
+    }
+    for k in 0u64..18u64 {
+        let i=k.to_f64()
+        let x=(i/8.5-1.0)*0.086
+        let c=tint(gold(),0.31+0.29*(0.5+0.5*cos(i*5.2)))
+        let finish=p.at(x*0.8+0.009*sin(i),-0.096+0.017*cos(i*5.0),-0.11+0.34*abs(x))
+        m.oval(p.at(x,0.073-0.019*sin(i),-0.096+0.38*abs(x)),finish,0.013,0.022,c,right,7)
+    }
+}
+fn Mesh.surfer(mut m: Mesh,g: Game) {
+    let pose=g.pose()
+    m.board(g.rider.time(),pose)
+    m.leg(pose.legs[0],false)
+    m.leg(pose.legs[1],true)
+    m.torso(pose)
+    for arm in pose.arms { m.arm(arm) }
+    m.head(pose)
+}

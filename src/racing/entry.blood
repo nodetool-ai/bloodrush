@@ -1,0 +1,138 @@
+namespace game2d.racing
+
+/// One physical participant. s is unwrapped distance along the centreline,
+/// including completed laps. offset and lane are metres to the left.
+pub struct Entry {
+    pub id: u64
+    pub car: game2d.vehicle.Car
+    pub planes: Vec<game2d.vehicle.Ground>
+    pub s: f64
+    pub offset: f64
+    pub lane: f64
+    pub pace: f64
+    pub laps: u64 = 0
+    pub lap_start: u64 = 0
+    pub last: u64 = 0
+    pub best: u64 = 0
+    pub finish: u64 = 0
+    pub stuck: u64 = 0
+    pub inverted: u64 = 0
+    pub recoveries: u64 = 0
+    pub ghost: u64 = 0
+    pub crash: f64 = 0.0
+    pub flight: f64 = 0.0
+    pub jump: f64 = 0.0
+    pub hang: f64 = 0.0
+    pub skid: f64 = 0.0
+    pub dust: f64 = 0.0
+    pub input: game2d.vehicle.Driver = game2d.vehicle.Driver {}
+}
+
+/// Place the default vehicle at a caller-selected grid slot.
+pub fn Course.grid(c: Course,id: u64,s: f64,lane: f64,pace: f64,setup: game2d.vehicle.Setup) -> Entry {
+    let a=c.at(s)
+    let car=game2d.vehicle.Car.new(a.point(lane),atan2(a.f.x,a.f.z),setup)
+    Entry.new(id,move car,s,lane,pace)
+}
+
+/// Register an existing car, including one built from a custom Model.
+pub fn Entry.new(id: u64,move car: game2d.vehicle.Car,s: f64,lane: f64,pace: f64) -> Entry {
+    Entry {id,car:move car,s,lane,offset:lane,pace,planes:Vec.filled<game2d.vehicle.Ground>(4,game2d.vehicle.Ground {})}
+}
+
+@derive(Copy)
+pub struct Recovery {
+    pub backtrack: f64 = 0.48
+    pub ghost_ticks: u64 = 75
+    pub inverted_ticks: u64 = 72
+    pub stuck_ticks: u64 = 114
+    pub automatic: bool = true
+}
+
+pub fn Entry.reset(mut a: Entry,c: Course,rules: Recovery) {
+    // Stay on the same lap, just behind the last valid position.
+    let s=min(a.s,max(a.laps.to_f64()*c.length-(rules.backtrack+0.01),a.s-rules.backtrack))
+    let station=c.at(s)
+    a.car.reposition(station.point(0.0),atan2(station.f.x,station.f.z),true)
+    a.offset=0.0
+    a.s=s
+    a.stuck=0
+    a.inverted=0
+    a.ghost=rules.ghost_ticks
+    a.recoveries+=1
+    a.flight=0.0
+}
+
+// The barrier is continuous along the spline. Resolve at the outermost
+// wheel, with damping along the rail. The car can slide along it.
+fn Entry.edge(mut a: Entry,station: Station) {
+    let side=sign(a.offset)
+    let n=left_of(station.f).scale(-side)
+    let car=a.car
+    let body=car.body
+    let f=car.forward()
+    let x=car.left()
+    let front=if n.dot(f)<0.0 {1.0} else {-1.0}
+    let reach=(car.model.base*0.5+0.001)*abs(f.dot(n))+(car.model.track*0.5+0.0255)*abs(x.dot(n))
+    let depth=abs(a.offset)+reach-station.half
+    if depth<=0.0 { return }
+    let p=body.center.add(f.scale(front*(car.model.base*0.5-0.01))).sub(n.scale(car.model.track*0.5-0.0155))
+    let vel=body.surface_speed(p)
+    let face=vel.dot(n)
+    let j=max(0.0,-face*1.19+min(0.26,depth*39.0))/body.effective(p,n)
+    let slide=clamp(vel.dot(station.f)*0.14,-0.38*j,0.38*j)
+    a.car.body.impulse(n.scale(j).sub(station.f.scale(slide)),p)
+    a.car.body.center=shift(a.car.body.center,n,depth)
+    a.crash=max(a.crash,j)
+}
+
+pub fn Entry.advance(mut a: Entry,c: Course,barriers: bool) {
+    let center=a.car.body.center
+    let here=c.at(a.s)
+    for k in 0u64..4u64 {
+        let hub=a.car.hub_center(k)
+        let s=a.s+here.project(hub)
+        let cross=c.at(s).offset(hub)
+        a.planes[k]=c.ground(s,cross)
+    }
+    a.car.step(a.input,a.planes.slice(0,4))
+    a.s=c.locate(a.car.body.center,a.s)
+    let station=c.at(a.s)
+    a.offset=station.offset(a.car.body.center)
+    if barriers { a.edge(station) }
+    a.crash=max(a.crash,a.car.impact)
+    if a.car.air>0.0 {
+        a.flight+=len(planar(a.car.body.center.sub(center)))
+    } else {
+        if a.flight>0.45 {
+            a.jump=a.flight
+            a.hang=1.0
+        }
+        a.flight=0.0
+    }
+}
+pub fn Entry.timing(mut a: Entry,g: Course,ticks: u64,laps: u64,rules: Recovery) {
+    if a.finish!=0 { return }
+    if a.ghost>0 { a.ghost-=1 }
+    if a.car.up().y<0.36 { a.inverted+=1 } else { a.inverted=0 }
+    if a.car.speed()<0.78 && a.input.throttle>0.18 { a.stuck+=1 } else { a.stuck=0 }
+    if rules.automatic && (a.inverted>rules.inverted_ticks || a.stuck>rules.stuck_ticks) { a.reset(g,rules) }
+    a.hang=max(0.0,a.hang-1.0/60.0)
+    let slip=0.0
+    let dust=0.0
+    for w in a.car.wheels {
+        if w.load>0.1 {
+            slip+=w.use
+            dust+=w.loose*(0.12+w.use)
+        }
+    }
+    a.skid=mix(a.skid,slip*0.25,0.26)
+    a.dust=mix(a.dust,dust*0.25,0.33)
+    if a.s>=(a.laps+1).to_f64()*g.length {
+        a.last=ticks-a.lap_start
+        a.laps+=1
+        a.lap_start=ticks
+        if a.best==0 || a.last<a.best { a.best=a.last }
+        if laps>0 && a.laps>=laps { a.finish=ticks }
+    }
+}

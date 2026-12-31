@@ -1,0 +1,15 @@
+namespace game2d.tide
+
+priv fn basin() -> game2d.water.Basin {
+    game2d.water.Basin { width: 144, height: 96, spacing: 0.14 }
+}
+
+@export("tick")
+pub fn tick(mut a: [f64]) -> f64 {
+    basin().advance(mut a,1.0/60.0,32)
+}
+
+@export("splash")
+pub fn splash(mut a: [f64], x: f64, z: f64, power: f64) {
+    basin().splash(mut a,x*0.14,z*0.14,1.12,power)
+}

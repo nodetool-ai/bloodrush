@@ -1,0 +1,92 @@
+namespace game2d.roost
+
+test "the road closes and wheel planes match the rendered banking" {
+    for k in 0u32..3u32 {
+        let .Some(c)=circuit(k) else { assert false; return }
+        assert c.length>110.0 && c.length<205.0
+        assert len(c.at(0.0).p.sub(c.at(c.length).p))<0.000001
+        for j in 0u64..116u64 {
+            let f=j.to_f64()/116.0
+            let s=c.length*f
+            let a=c.at(s)
+            let x=(f*2.0-1.0)*a.half
+            let p=a.point(x)
+            let ground=c.ground(s,x)
+            assert abs(a.offset(p)-x)<0.00001
+            assert abs(ground.normal.len_sq()-1.0)<0.00001
+            assert ground.normal.y>0.67
+            assert ground.grip>0.62 && ground.grip<1.32
+            assert abs(c.locate(p,s+0.01)-s)<0.001
+        }
+        // Check the centres of both rendered faces in each sampled cell.
+        // Between nodes the analytic washboard differs from those faces.
+        for i in 0..c.nodes.len() {
+            let a=c.nodes[i]
+            let b=c.nodes[(i+1)%c.nodes.len()]
+            let j=i%(c.edge.len()-1)
+            let l=c.edge[j]
+            let r=c.edge[j+1]
+            let start=a.point(l*a.half)
+            let end=b.point(r*b.half)
+            for h in 0u64..2u64 {
+                let t=if h==0 {1.0/3.0} else {2.0/3.0}
+                let corner=if h==0 {a.point(r*a.half)} else {b.point(l*b.half)}
+                let x=mix(a.half,b.half,t)*mix(r,l,t)
+                let face=c.ground(a.s+t*c.step,x)
+                let center=start.add(corner).add(end).scale(1.0/3.0)
+                assert len(face.point.sub(center))<0.000001
+                assert abs(face.normal.dot(corner.sub(start)))<0.000001
+                assert abs(face.normal.dot(end.sub(start)))<0.000001
+                assert face.normal.y>0.0
+            }
+        }
+    }
+}
+
+test "the race countdown locks the grid and recovery never gains distance" {
+    let .Some(g)=Game.new(0) else { assert false; return }
+    g.start(RACE)
+    let cmd=Command {throttle:1.0,assist:2}
+    let start=g.race.racers[0].s
+    for i in 0..GRID { g.update(cmd) }
+    assert g.race.countdown==0 && g.race.ticks==0
+    assert g.race.racers[0].s==start
+    assert g.race.rank(0)==5
+    g.update(Command {recover:true})
+    assert g.race.racers[0].s<start+0.001
+    assert g.race.racers[0].ghost>0 && g.race.racers[0].recoveries==1
+    for i in 0u64..70u64 { g.update(cmd) }
+    assert g.race.racers[0].s>start+3.0
+    assert g.race.racers[0].car.motor.rpm>5000.0
+}
+
+test "the recorder observes solver substeps and does not change rigid motion" {
+    let .Some(a)=Game.new(1) else { assert false; return }
+    let .Some(b)=Game.new(1) else { assert false; return }
+    a.start(PRACTICE)
+    b.start(PRACTICE)
+    for i in 0u64..64u64 {
+        a.update(Command {throttle:1.0,assist:2,record:true})
+        b.update(Command {throttle:1.0,assist:2})
+    }
+    assert a.film.ready() && !b.film.ready()
+    assert a.film.data.len()==game2d.racing.SAMPLES
+    assert a.film.data[2]<a.film.data[game2d.racing.SAMPLE*6+2]
+    assert a.race.racers[0].car.body.center==b.race.racers[0].car.body.center
+    assert a.race.racers[0].car.wheels[0].omega==b.race.racers[0].car.wheels[0].omega
+    a.start(TRIAL)
+    assert a.race.racers.len()==1 && !a.film.ready()
+}
+
+test "the paired dynamometer drums gain speed under power and brake to rest" {
+    let .Some(g)=Game.new(2) else { assert false; return }
+    g.start(BENCH)
+    assert g.rig.select(mut g.race.racers[0].car,game2d.vehicle.DYNO)
+    for i in 0u64..180u64 { g.update(Command {throttle:1.0}) }
+    assert g.rig.front.speed>12.0 && g.rig.rear.speed>12.0
+    assert g.rig.front.angle< -1.0 && g.rig.rear.angle< -1.0
+    assert g.race.racers[0].car.body.center.z==0.0
+    for i in 0u64..212u64 { g.update(Command {brake:1.0}) }
+    assert abs(g.rig.front.speed)<0.01 && abs(g.rig.rear.speed)<0.01
+}
+

@@ -1,0 +1,61 @@
+namespace game2d.racing
+
+// Return per-contact emission records rather than screen-aligned sprites.
+// Each record is reproducible from two adjacent race frames, including
+// during slow motion or after seeking to an arbitrary part of a lap.
+pub const FOOTPRINT: u64 = 20
+@derive(Copy)
+pub struct Tracks {
+    pub radius: f64 = game2d.vehicle.RADIUS
+    pub half_width: f64 = 0.019
+    pub lift: f64 = 0.0021
+}
+/// Each emitted contact carries two mark edges, a timestamp and velocity
+/// for deterministic airborne particles. At most four records per car.
+pub fn Tracks.emit(style: Tracks,before: [f32],frame: [f32],mut out: [f32]) -> u32 {
+    if frame.len()<HEADER || before.len()!=frame.len() || frame[0]<=0.0 { return 0u32 }
+    let count=frame_count(frame)
+    if count==0 || frame_count(before)!=count || out.len()<FOOTPRINT*count*4 { return 0u32 }
+    let size=0u64
+    for i in 0..count {
+        let k=HEADER+i*STRIDE
+        if before[k+42]!=frame[k+42] { continue }
+        let root=root_frame(frame,k)
+        let old=root_frame(before,k)
+        let vel=read3(frame,k+8)
+        let speed=len(planar(vel))
+        for j in 0u64..4u64 {
+            let at=k+WHEELS+j*WHEEL_STRIDE
+            let load=frame[at+6].to_f64()
+            let slip=frame[at+8].to_f64()
+            let loose=frame[at+23].to_f64()
+            let lateral=frame[at+9].to_f64()
+            let rolling=frame[at+4].to_f64()*style.radius
+            let strength=saturate(load/13.0)*saturate((speed+abs(rolling)*0.27-0.37)*0.39)
+            if strength<0.025 { continue }
+            let p=read3(frame,at+16)
+            let q=read3(before,at+16)
+            let dir=root.direction(heading(frame[at+2].to_f64()))
+            let last=old.direction(heading(before[at+2].to_f64()))
+            let tread=root.y.cross(dir).normalized()
+            let width=style.half_width+0.003*saturate(load/16.0)
+            let prior=old.y.cross(last).normalized().scale(width)
+            let scrape=saturate(abs(slip)*1.88+abs(lateral)*2.46)
+            let bite=frame[at+19].to_f64()
+            let dark=strength*(0.22+0.56*scrape+0.14*bite)
+            let mark=if before[at+6]>0.01 && p.sub(q).len_sq()<0.26 {dark} else {0.0}
+            let fling=strength*(loose+0.39)*(0.093+0.75*scrape+0.28*bite)
+            let drift=vel.scale(0.16).sub(dir.scale(clamp((rolling-speed)*0.42,-0.8,4.0)))
+            drift=shift(drift,tread,clamp(-5.0*lateral,-2.5,2.5))
+            drift.y=0.34+0.071*speed+min(0.58,0.011*load)
+            let dest=size*FOOTPRINT
+            put3(mut out,dest,shift(q,old.y,style.lift),mark)
+            put3(mut out,dest+4,shift(p,root.y,style.lift),fling)
+            put3(mut out,dest+8,drift,frame[0].to_f64())
+            put3(mut out,dest+12,prior,rolling)
+            put3(mut out,dest+16,tread.scale(width),i.to_f64()*4.0+j.to_f64())
+            size+=1
+        }
+    }
+    size.to_u32()
+}

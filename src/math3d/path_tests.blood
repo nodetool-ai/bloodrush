@@ -1,0 +1,45 @@
+namespace game2d.math3d
+
+test "a closed path preserves horizontal speed over hills without a duplicate endpoint" {
+    let a=Vec3.new(2.0,0.0,0.0)
+    let b=Vec3.new(0.0,0.0,2.0)
+    let c=Vec3.new(-2.0,0.0,0.0)
+    let d=Vec3.new(0.0,0.0,-2.0)
+    let hill=Vec3.new(0.0,3.0,2.0)
+    let .Some(flat)=ClosedPath.sample([a,b,c,d],0.1,64) else { assert false; return }
+    let .Some(high)=ClosedPath.sample([a,hill,c,d],0.1,64) else { assert false; return }
+    assert flat.length==high.length && flat.points.len()==high.points.len()
+    assert flat.points[0]==a && high.points[high.points.len()-1]!=a
+    let peak=0.0
+    for i in 0..flat.points.len() {
+        let p=high.points[i]
+        let q=high.points[(i+1)%high.points.len()]
+        assert flat.points[i]==p.horizontal()
+        assert std.f64.abs(p.sub(q).horizontal().length()-high.step)<0.0004
+        peak=std.f64.max(peak,p.y)
+    }
+    assert peak>2.99
+    assert wrap(-0.2,2.0)==1.8
+    assert wrapped_delta(9.0,10.0)== -1.0 && wrapped_delta(-9.0,10.0)==1.0
+}
+
+test "invalid paths never divide by zero or allocate an unbounded arc table" {
+    let a=Vec3 {}
+    let b=Vec3 {x:1.0}
+    let c=Vec3 {z:1.0}
+    assert ClosedPath.sample([a,b],0.1,8).is_none()
+    assert ClosedPath.sample([a,b,c,a],0.1,8).is_none()
+    assert ClosedPath.sample([a,b,c],0.0,8).is_none()
+    assert ClosedPath.sample([a,b,c],0.1,0).is_none()
+    assert ClosedPath.sample([a,b,c],1e-10,32).is_none()
+    assert ClosedPath.sample([a,b,c],0.1,1048576).is_none()
+}
+
+test "independent procedural samplers reproduce the same range" {
+    let a=Sampler {state:129}
+    let b=Sampler {state:129}
+    for _ in 0..120 {
+        let x=a.range(-2.0,3.0)
+        assert x==b.range(-2.0,3.0) && x>= -2.0 && x<3.0
+    }
+}

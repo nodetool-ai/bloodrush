@@ -1,0 +1,152 @@
+namespace game2d.vehicle
+
+// SI units throughout. Local +Z is the nose, +X the left side, +Y up.
+// Wheel order is front left, front right, rear left, rear right.
+pub const SUBSTEPS: u64 = 8
+pub const DT: f64 = 1.0/480.0
+pub const RADIUS: f64 = 0.055
+pub const BASE: f64 = 0.324
+pub const TRACK: f64 = 0.257
+pub const STROKE: f64 = 0.046
+pub const SPRUNG: f64 = 2.92
+pub const UNSPRUNG: f64 = 0.155
+pub const MASS: f64 = 3.54
+pub const TYRE_K: f64 = 4150.0
+const GRAVITY: f64 = 9.81
+const TAU: f64 = 6.283185307179586
+
+fn v(x: f64,y: f64,z: f64) -> game2d.math3d.Vec3 { game2d.math3d.Vec3.new(x,y,z) }
+fn abs(x: f64) -> f64 { std.f64.abs(x) }
+fn min(a: f64,b: f64) -> f64 { std.f64.min(a,b) }
+fn max(a: f64,b: f64) -> f64 { std.f64.max(a,b) }
+fn clamp(x: f64,a: f64,b: f64) -> f64 { std.f64.clamp(x,a,b) }
+fn sq(x: f64) -> f64 { x*x }
+fn sign(x: f64) -> f64 { std.f64.signum(x) }
+fn root(x: f64) -> f64 { std.f64.sqrt(max(0.0,x)) }
+fn sin(x: f64) -> f64 { std.f64.sin(x) }
+fn cos(x: f64) -> f64 { std.f64.cos(x) }
+fn approach(x: f64,target: f64,step: f64) -> f64 {
+    x+clamp(target-x,-step,step)
+}
+
+@derive(Copy)
+pub struct Setup {
+    // Spring and damper rates measured at the wheel. The bar is per axle.
+    pub spring: f64 = 440.0
+    pub compression: f64 = 16.0
+    pub rebound: f64 = 24.0
+    pub bar: f64 = 84.0
+    pub reduction: f64 = 10.2
+    pub front_share: f64 = 0.46
+    pub lock: f64 = 0.009
+    pub camber: f64 = 0.0349
+    pub downforce: f64 = 0.012
+    pub traction: f64 = 0.78
+}
+
+@derive(Copy)
+pub struct Driver {
+    pub throttle: f64 = 0.0
+    pub brake: f64 = 0.0
+    pub steer: f64 = 0.0
+    pub handbrake: bool = false
+}
+
+/// A tangent plane under a wheel. Velocity allows conveyors and moving rigs.
+@derive(Copy)
+pub struct Ground {
+    pub point: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub normal: game2d.math3d.Vec3 = game2d.math3d.Vec3 { y:1.0 }
+    pub velocity: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub grip: f64 = 1.15
+    pub rolling: f64 = 0.037
+    pub loose: f64 = 0.45
+}
+
+@derive(Copy)
+pub struct Wheel {
+    pub travel: f64 = 0.0
+    pub rate: f64 = 0.0
+    pub omega: f64 = 0.0
+    pub angle: f64 = 0.0
+    pub steer: f64 = 0.0
+    pub camber: f64 = 0.0
+    pub load: f64 = 0.0
+    pub squash: f64 = 0.0
+    pub slip: f64 = 0.0
+    pub slip_angle: f64 = 0.0
+    pub use: f64 = 0.0
+    pub fx: f64 = 0.0
+    pub fy: f64 = 0.0
+    pub spring_force: f64 = 0.0
+    pub damper_force: f64 = 0.0
+    pub torque: f64 = 0.0
+    pub heat: f64 = 24.0
+    pub contact: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub force: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub loose: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct Power {
+    pub throttle: f64 = 0.0
+    pub brake: f64 = 0.0
+    pub rpm: f64 = 0.0
+    pub volts: f64 = 16.8
+    pub amps: f64 = 0.0
+    pub charge: f64 = 1.0
+    pub temperature: f64 = 24.0
+    pub torque: f64 = 0.0
+    pub shaft: f64 = 0.0
+    pub motor_angle: f64 = 0.0
+    pub limiting: f64 = 0.0
+}
+
+pub struct Car {
+    pub model: Model = Model {}
+    pub body: game2d.physics3d.RigidBody
+    pub setup: Setup
+    pub wheels: Vec<Wheel>
+    pub motor: Power = Power {}
+    pub steering: f64 = 0.0
+    pub velocity: f64 = 0.0
+    pub lateral: f64 = 0.0
+    pub accel: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    pub contacts: u64 = 4
+    pub air: f64 = 0.0
+    pub impact: f64 = 0.0
+    pub distance: f64 = 0.0
+}
+
+pub fn side(i: u64) -> f64 { if i%2==0 {1.0} else {-1.0} }
+// Convenience APIs for the default model.
+pub fn axle(i: u64) -> f64 { let m=Model {}; m.axle(i) }
+pub fn hub(i: u64,travel: f64) -> game2d.math3d.Vec3 { let m=Model {}; m.hub(i,travel) }
+pub fn Setup.sag(s: Setup) -> f64 { let m=Model {}; m.sag(s) }
+pub fn Setup.ride(s: Setup) -> f64 { let m=Model {}; m.ride(s) }
+pub fn Car.new(base: game2d.math3d.Vec3,yaw: f64,setup: Setup) -> Car {
+    let m=Model {}
+    m.build(base,yaw,setup)
+}
+fn Model.build(m: Model,base: game2d.math3d.Vec3,yaw: f64,setup: Setup) -> Car {
+    let body=game2d.physics3d.RigidBody {
+        center:base.add(v(0.0,m.ride(setup),0.0)),half:m.half,
+        inverse_mass:1.0/m.sprung,bounce:0.18,friction:0.52,
+        rotation:game2d.physics3d.Rotation { xyz:v(0.0,sin(0.5*yaw),0.0),w:cos(0.5*yaw) }
+    }
+    let load=m.mass()*GRAVITY*0.25
+    let rest=Wheel {travel:m.sag(setup),load,squash:load/m.tyre_rate}
+    Car {model:m.clone(),body:move body,setup,wheels:Vec.filled<Wheel>(4,rest),motor:Power {volts:4.2*m.drive.cells}}
+}
+pub fn Car.up(c: Car) -> game2d.math3d.Vec3 { c.body.rotation.rotate(v(0.0,1.0,0.0)) }
+pub fn Car.forward(c: Car) -> game2d.math3d.Vec3 { c.body.rotation.rotate(v(0.0,0.0,1.0)) }
+pub fn Car.left(c: Car) -> game2d.math3d.Vec3 { c.body.rotation.rotate(v(1.0,0.0,0.0)) }
+pub fn Car.hub_center(c: Car,i: u64) -> game2d.math3d.Vec3 {
+    c.body.center.add(c.body.rotation.rotate(c.model.hub(i,c.wheels[i].travel)))
+}
+pub fn Car.speed(c: Car) -> f64 { root(c.body.velocity.len_sq()) }
+pub fn Car.heading(c: Car) -> f64 {
+    let f=c.forward()
+    std.f64.atan2(f.x,f.z)
+}
+

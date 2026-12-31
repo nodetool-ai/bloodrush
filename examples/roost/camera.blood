@@ -1,0 +1,43 @@
+namespace game2d.roost
+
+// Asset-specific inspection targets and camera mount on the buggy.
+fn view_camera(c: game2d.racing.Course,frame: [f32],view: u32,index: u64,body: game2d.render3d.Pose,az: f64,el: f64,zoom: f64) -> game2d.render3d.Camera {
+    let k=HEADER+index*STRIDE
+    let p=body.pos
+    let s=frame[k+3].to_f64()
+    let forward=planar(body.z).normalized()
+    let local=atan2(forward.x,forward.z)
+    let bench=frame[5]==0.0 || frame[5]==4.0
+    if view>=4 {
+        let target=shift(p,body.y,0.009)
+        let d: f64=0.951
+        if view==5 || view==6 || view==9 || view==10 {
+            let i=if view==5 {0u64} else if view==6 {2u64} else if view==9 {1u64} else {3u64}
+            let hub=game2d.vehicle.hub(i,frame[k+game2d.racing.WHEELS+i*game2d.racing.WHEEL_STRIDE].to_f64())
+            target=p.add(body.direction(blend(hub,shock_eye(i).scale(0.001),0.53)))
+            d=0.383
+        }
+        if view==7 { target=p.add(body.direction(v(-0.017,0.002,-0.009))); d=0.502 }
+        if view==8 { target=p.add(body.direction(v(0.0,0.0,0.135))); d=0.557 }
+        if bench && frame[6]==2.0 && view==4 {
+            target.y=mix(0.221,p.y,0.36)
+            d=1.49
+        }
+        return game2d.render3d.Camera.orbit(target,az+local,el,d*zoom,27.0*PI/180.0)
+    }
+    if view==1 {
+        return game2d.render3d.Camera.attached(body,v(0.158,0.083,-0.113),v(0.091,0.018,0.194),66.0*PI/180.0)
+    }
+    let follow=game2d.racing.Follow {}
+    return follow.camera(c,view,p,body.z,s,frame[k+15].to_f64(),frame[k+11].to_f64(),zoom)
+}
+
+@export("roost_camera")
+pub fn camera(handle: u64,frame: [f32],view: u32,index: u32,az: f64,el: f64,zoom: f64,mut out: [f32]) -> bool {
+    if out.len()<12 { return false }
+    let .Some(body)=game2d.racing.body_pose(frame,index.to_u64()) else { return false }
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else { return false }
+    let cam=view_camera(g.race.course,frame,view,index.to_u64(),body,az,el,zoom)
+    std.hot.box_put(handle,move g)
+    cam.write_view(mut out)
+}

@@ -34,6 +34,41 @@ test "rigid off-center impulse spins a solid sphere about world z" {
     assert std.f64.abs(w.bodies[0].center.y-1.0) < 1e-12
 }
 
+test "a wheel impulse changes point speed by the predicted inverse effective mass" {
+    let b = RigidBody {
+        center:v(-3.0,1.0,2.0), half:v(0.13,0.05,0.21), inverse_mass:0.36
+        velocity:v(4.0,0.25,1.0), spin:v(0.0,3.0,1.0)
+        rotation:Rotation { xyz:v(0.0,std.f64.sin(0.41),0.0), w:std.f64.cos(0.41) }
+    }
+    let point = b.center.add(b.rotation.rotate(v(-0.15,-0.063,0.166)))
+    let axis = v(0.12,0.94,-0.25).normalized()
+    let before = b.surface_speed(point).dot(axis)
+    let response = b.effective(point,axis)
+    b.impulse(axis.scale(0.065),point)
+    assert response > b.inverse_mass
+    assert std.f64.abs(b.surface_speed(point).dot(axis)-before-0.065*response) < 1e-10
+    let velocity = b.velocity
+    let spin = b.spin
+    b.angular_impulse(v(0.002,0.0,0.0))
+    assert b.velocity == velocity && b.spin.x > spin.x
+}
+
+test "single pair resolution does not advance time or move a kinematic body" {
+    let fixed = RigidBody { center:v(0.0,0.0,0.0), radius:0.5, inverse_mass:0.0, velocity:v(1.0,0.0,0.0) }
+    let w = RigidWorld { bodies:[
+        fixed.clone()
+        RigidBody { center:v(0.99,0.0,0.0), radius:0.5, velocity:v(-1.0,0.0,0.0), bounce:0.0 }
+    ] }
+    w.resolve_pair(1,1)
+    w.resolve_pair(3,0)
+    assert w.contacts.is_empty()
+    w.resolve_pair(0,1)
+    assert w.contacts.len() == 1
+    assert w.bodies[1].velocity.x >= 1.0 && w.bodies[1].velocity.y == 0.0
+    w.bodies[0].integrate(w.gravity,1.0/480.0)
+    assert w.bodies[0] == fixed
+}
+
 test "rigid elastic spheres exchange velocity with one contact per tick" {
     let w = RigidWorld {
         gravity: v(0.0,0.0,0.0)
