@@ -1,0 +1,145 @@
+namespace game2d.racing
+
+// Versioned handoff between independent Blood runtimes. Only copy dynamic
+// values. Rebuild course, model geometry and transient collision buffers.
+fn slot(mut data: [f64],i: u64,value: f64,restore: bool) -> f64 {
+    if restore {return data[i]}
+    data[i]=value
+    value
+}
+
+/// Transfer one race into or out of a freshly started field of the same size.
+/// The host supplies a private buffer from a trusted running instance.
+pub fn Race.transfer(mut race: Race,mut data: [f64],restore: bool) -> bool {
+    let count=race.racers.len()
+    if data.len()<8+count*240 {return false}
+    if restore {
+        if data[0]!=1.0 || data[1]!=count.to_f64() || data[2]!=race.course.length {return false}
+    } else {
+        data[0]=1.0
+        data[1]=count.to_f64()
+        data[2]=race.course.length
+    }
+    race.ticks=slot(mut data,3,race.ticks.to_f64(),restore).to_u64()
+    race.countdown=slot(mut data,4,race.countdown.to_f64(),restore).to_u64()
+    race.laps=slot(mut data,5,race.laps.to_f64(),restore).to_u64()
+    let index=0u64
+    for a in mut race.racers {
+        if a.car.wheels.len()!=4 || a.planes.len()!=4 {return false}
+        let k=8+240*index
+        index+=1
+        if restore && data[k]!=a.id.to_f64() {return false}
+        data[k]=a.id.to_f64()
+        a.s=slot(mut data,k+1,a.s,restore)
+        a.offset=slot(mut data,k+2,a.offset,restore)
+        a.lane=slot(mut data,k+3,a.lane,restore)
+        a.pace=slot(mut data,k+4,a.pace,restore)
+        a.crash=slot(mut data,k+5,a.crash,restore)
+        a.flight=slot(mut data,k+6,a.flight,restore)
+        a.jump=slot(mut data,k+7,a.jump,restore)
+        a.hang=slot(mut data,k+8,a.hang,restore)
+        a.skid=slot(mut data,k+9,a.skid,restore)
+        a.dust=slot(mut data,k+10,a.dust,restore)
+        a.laps=slot(mut data,k+11,a.laps.to_f64(),restore).to_u64()
+        a.lap_start=slot(mut data,k+12,a.lap_start.to_f64(),restore).to_u64()
+        a.last=slot(mut data,k+13,a.last.to_f64(),restore).to_u64()
+        a.best=slot(mut data,k+14,a.best.to_f64(),restore).to_u64()
+        a.finish=slot(mut data,k+15,a.finish.to_f64(),restore).to_u64()
+        a.stuck=slot(mut data,k+16,a.stuck.to_f64(),restore).to_u64()
+        a.inverted=slot(mut data,k+17,a.inverted.to_f64(),restore).to_u64()
+        a.recoveries=slot(mut data,k+18,a.recoveries.to_f64(),restore).to_u64()
+        a.ghost=slot(mut data,k+19,a.ghost.to_f64(),restore).to_u64()
+        a.input.throttle=slot(mut data,k+20,a.input.throttle,restore)
+        a.input.steer=slot(mut data,k+21,a.input.steer,restore)
+        a.input.brake=slot(mut data,k+22,a.input.brake,restore)
+        a.input.handbrake=slot(mut data,k+23,if a.input.handbrake {1.0} else {0.0},restore)>0.0
+        a.car.steering=slot(mut data,k+24,a.car.steering,restore)
+        a.car.velocity=slot(mut data,k+25,a.car.velocity,restore)
+        a.car.lateral=slot(mut data,k+26,a.car.lateral,restore)
+        a.car.air=slot(mut data,k+27,a.car.air,restore)
+        a.car.impact=slot(mut data,k+28,a.car.impact,restore)
+        a.car.distance=slot(mut data,k+29,a.car.distance,restore)
+        a.car.accel.x=slot(mut data,k+30,a.car.accel.x,restore)
+        a.car.accel.y=slot(mut data,k+31,a.car.accel.y,restore)
+        a.car.accel.z=slot(mut data,k+32,a.car.accel.z,restore)
+        a.car.contacts=slot(mut data,k+33,a.car.contacts.to_f64(),restore).to_u64()
+        a.car.body.center.x=slot(mut data,k+34,a.car.body.center.x,restore)
+        a.car.body.center.y=slot(mut data,k+35,a.car.body.center.y,restore)
+        a.car.body.center.z=slot(mut data,k+36,a.car.body.center.z,restore)
+        a.car.body.velocity.x=slot(mut data,k+37,a.car.body.velocity.x,restore)
+        a.car.body.velocity.y=slot(mut data,k+38,a.car.body.velocity.y,restore)
+        a.car.body.velocity.z=slot(mut data,k+39,a.car.body.velocity.z,restore)
+        a.car.body.spin.x=slot(mut data,k+40,a.car.body.spin.x,restore)
+        a.car.body.spin.y=slot(mut data,k+41,a.car.body.spin.y,restore)
+        a.car.body.spin.z=slot(mut data,k+42,a.car.body.spin.z,restore)
+        a.car.body.rotation.xyz.x=slot(mut data,k+43,a.car.body.rotation.xyz.x,restore)
+        a.car.body.rotation.xyz.y=slot(mut data,k+44,a.car.body.rotation.xyz.y,restore)
+        a.car.body.rotation.xyz.z=slot(mut data,k+45,a.car.body.rotation.xyz.z,restore)
+        a.car.body.rotation.w=slot(mut data,k+46,a.car.body.rotation.w,restore)
+        a.car.setup.spring=slot(mut data,k+47,a.car.setup.spring,restore)
+        a.car.setup.compression=slot(mut data,k+48,a.car.setup.compression,restore)
+        a.car.setup.rebound=slot(mut data,k+49,a.car.setup.rebound,restore)
+        a.car.setup.bar=slot(mut data,k+50,a.car.setup.bar,restore)
+        a.car.setup.reduction=slot(mut data,k+51,a.car.setup.reduction,restore)
+        a.car.setup.front_share=slot(mut data,k+52,a.car.setup.front_share,restore)
+        a.car.setup.lock=slot(mut data,k+53,a.car.setup.lock,restore)
+        a.car.setup.camber=slot(mut data,k+54,a.car.setup.camber,restore)
+        a.car.setup.downforce=slot(mut data,k+55,a.car.setup.downforce,restore)
+        a.car.setup.traction=slot(mut data,k+56,a.car.setup.traction,restore)
+        a.car.motor.throttle=slot(mut data,k+57,a.car.motor.throttle,restore)
+        a.car.motor.brake=slot(mut data,k+58,a.car.motor.brake,restore)
+        a.car.motor.rpm=slot(mut data,k+59,a.car.motor.rpm,restore)
+        a.car.motor.volts=slot(mut data,k+60,a.car.motor.volts,restore)
+        a.car.motor.amps=slot(mut data,k+61,a.car.motor.amps,restore)
+        a.car.motor.charge=slot(mut data,k+62,a.car.motor.charge,restore)
+        a.car.motor.temperature=slot(mut data,k+63,a.car.motor.temperature,restore)
+        a.car.motor.torque=slot(mut data,k+64,a.car.motor.torque,restore)
+        a.car.motor.shaft=slot(mut data,k+65,a.car.motor.shaft,restore)
+        a.car.motor.motor_angle=slot(mut data,k+66,a.car.motor.motor_angle,restore)
+        a.car.motor.limiting=slot(mut data,k+67,a.car.motor.limiting,restore)
+        let j=k+72
+        for w in mut a.car.wheels {
+            w.travel=slot(mut data,j+0,w.travel,restore)
+            w.rate=slot(mut data,j+1,w.rate,restore)
+            w.omega=slot(mut data,j+2,w.omega,restore)
+            w.angle=slot(mut data,j+3,w.angle,restore)
+            w.steer=slot(mut data,j+4,w.steer,restore)
+            w.camber=slot(mut data,j+5,w.camber,restore)
+            w.load=slot(mut data,j+6,w.load,restore)
+            w.squash=slot(mut data,j+7,w.squash,restore)
+            w.slip=slot(mut data,j+8,w.slip,restore)
+            w.slip_angle=slot(mut data,j+9,w.slip_angle,restore)
+            w.use=slot(mut data,j+10,w.use,restore)
+            w.fx=slot(mut data,j+11,w.fx,restore)
+            w.fy=slot(mut data,j+12,w.fy,restore)
+            w.spring_force=slot(mut data,j+13,w.spring_force,restore)
+            w.damper_force=slot(mut data,j+14,w.damper_force,restore)
+            w.torque=slot(mut data,j+15,w.torque,restore)
+            w.heat=slot(mut data,j+16,w.heat,restore)
+            w.contact.x=slot(mut data,j+17,w.contact.x,restore)
+            w.contact.y=slot(mut data,j+18,w.contact.y,restore)
+            w.contact.z=slot(mut data,j+19,w.contact.z,restore)
+            w.force.x=slot(mut data,j+20,w.force.x,restore)
+            w.force.y=slot(mut data,j+21,w.force.y,restore)
+            w.force.z=slot(mut data,j+22,w.force.z,restore)
+            w.loose=slot(mut data,j+23,w.loose,restore)
+            j+=24
+        }
+        for ground in mut a.planes {
+            ground.point.x=slot(mut data,j+0,ground.point.x,restore)
+            ground.point.y=slot(mut data,j+1,ground.point.y,restore)
+            ground.point.z=slot(mut data,j+2,ground.point.z,restore)
+            ground.normal.x=slot(mut data,j+3,ground.normal.x,restore)
+            ground.normal.y=slot(mut data,j+4,ground.normal.y,restore)
+            ground.normal.z=slot(mut data,j+5,ground.normal.z,restore)
+            ground.velocity.x=slot(mut data,j+6,ground.velocity.x,restore)
+            ground.velocity.y=slot(mut data,j+7,ground.velocity.y,restore)
+            ground.velocity.z=slot(mut data,j+8,ground.velocity.z,restore)
+            ground.grip=slot(mut data,j+9,ground.grip,restore)
+            ground.rolling=slot(mut data,j+10,ground.rolling,restore)
+            ground.loose=slot(mut data,j+11,ground.loose,restore)
+            j+=12
+        }
+    }
+    true
+}

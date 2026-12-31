@@ -23,6 +23,8 @@ enum {
   SHADOW = 3072
 };
 enum { GARAGE, RACE, TRIAL, SHOW, BENCH, PRACTICE };
+
+#include "live3d.h"
 extern uint64_t roost_new(unsigned);
 extern bool roost_start(uint64_t, unsigned), roost_drop(uint64_t),
     roost_rig(uint64_t, unsigned);
@@ -35,6 +37,57 @@ extern bool roost_camera(uint64_t, float *, size_t, unsigned, unsigned, double,
                          double, double, float *, size_t);
 extern bool roost_setup(uint64_t, double, double, double, double, double,
                         double, double, double, double);
+extern unsigned roost_trails(float *, size_t, float *, size_t, float *, size_t);
+extern unsigned roost_course(uint64_t, float *, size_t);
+extern bool roost_layout(float *, size_t);
+extern unsigned roost_samples(uint64_t, float *, size_t);
+extern unsigned roost_exposure(float *, size_t, float *, size_t, float *,
+                               size_t, unsigned, float *, size_t);
+extern bool roost_pack(float *, size_t, int16_t *, size_t);
+extern bool roost_unpack(int16_t *, size_t, float *, size_t);
+extern bool roost_transfer(uint64_t, double *, size_t, bool);
+typedef struct {
+  __typeof__(&roost_camera) camera;
+  __typeof__(&roost_course) course;
+  __typeof__(&roost_drop) drop;
+  __typeof__(&roost_exposure) exposure;
+  __typeof__(&roost_layout) layout;
+  __typeof__(&roost_mesh) mesh;
+  __typeof__(&roost_new) new;
+  __typeof__(&roost_pack) pack;
+  __typeof__(&roost_pose) pose;
+  __typeof__(&roost_rig) rig;
+  __typeof__(&roost_samples) samples;
+  __typeof__(&roost_setup) setup;
+  __typeof__(&roost_start) start;
+  __typeof__(&roost_state) state;
+  __typeof__(&roost_step) step;
+  __typeof__(&roost_trails) trails;
+  __typeof__(&roost_unpack) unpack;
+  __typeof__(&roost_transfer) transfer;
+} GameAPI;
+static GameAPI api;
+static Live3D live;
+static bool bindGame(void *module, GameAPI *out) {
+  return live3dBind(module, "roost_camera", &out->camera) &&
+         live3dBind(module, "roost_course", &out->course) &&
+         live3dBind(module, "roost_drop", &out->drop) &&
+         live3dBind(module, "roost_exposure", &out->exposure) &&
+         live3dBind(module, "roost_layout", &out->layout) &&
+         live3dBind(module, "roost_mesh", &out->mesh) &&
+         live3dBind(module, "roost_new", &out->new) &&
+         live3dBind(module, "roost_pack", &out->pack) &&
+         live3dBind(module, "roost_pose", &out->pose) &&
+         live3dBind(module, "roost_rig", &out->rig) &&
+         live3dBind(module, "roost_samples", &out->samples) &&
+         live3dBind(module, "roost_setup", &out->setup) &&
+         live3dBind(module, "roost_start", &out->start) &&
+         live3dBind(module, "roost_state", &out->state) &&
+         live3dBind(module, "roost_step", &out->step) &&
+         live3dBind(module, "roost_trails", &out->trails) &&
+         live3dBind(module, "roost_unpack", &out->unpack) &&
+         live3dBind(module, "roost_transfer", &out->transfer);
+}
 
 static void require(bool ok, const char *why) {
   if (!ok) {
@@ -61,7 +114,7 @@ typedef struct {
 } Scene;
 static G2Context gpu;
 static WGPUShaderModule shader;
-extern unsigned roost_trails(float *, size_t, float *, size_t, float *, size_t);
+
 enum { MARKS = 2400 };
 static WGPUBuffer uniform, trails;
 static unsigned markCount, cursor;
@@ -90,9 +143,8 @@ static void tune(int dir) {
                       increment[] = {5, 1, 1, 4, .1, 1, 1, 2, .25};
   int i = adjustable;
   setup[i] = fmin(hi[i], fmax(lo[i], setup[i] + increment[i] * dir));
-  require(roost_setup(game, setup[0], setup[1], setup[2], setup[3], setup[4],
-                      setup[5] / 100, setup[6] / 1000, setup[7] / 100,
-                      setup[8]),
+  require(api.setup(game, setup[0], setup[1], setup[2], setup[3], setup[4],
+                    setup[5] / 100, setup[6] / 1000, setup[7] / 100, setup[8]),
           "setup");
 }
 static const char *tracks[] = {"COPPER RIDGE", "SALT FLATS", "SWITCHBACK"};
@@ -124,24 +176,32 @@ static void freeMesh(Mesh *m) {
     wgpuBufferRelease(m->i);
   *m = (Mesh){0};
 }
-static void loadMesh(unsigned k) {
-  Mesh *m = &meshes[k];
-  if (m->n)
-    return;
+static bool stageMesh(GameAPI candidate, uint64_t handle, Mesh *m, unsigned k) {
   float sizes[2] = {0};
   unsigned tmp = 0;
-  roost_mesh(game, k, sizes, 2, &tmp, 1);
+  candidate.mesh(handle, k, sizes, 2, &tmp, 1);
+  if (!(sizes[0] > 0 && sizes[0] <= 16000000 && sizes[1] > 0 &&
+        sizes[1] <= 8000000))
+    return false;
   size_t nv = (size_t)sizes[0], ni = (size_t)sizes[1];
-  require(nv > 0 && ni > 0, "empty mesh");
+
   float *data = malloc((nv + 2) * 4);
   unsigned *idx = malloc(ni * 4);
-  require(data && idx && roost_mesh(game, k, data, nv + 2, idx, ni) == ni,
-          "mesh transfer failed");
+  if (!data || !idx || candidate.mesh(handle, k, data, nv + 2, idx, ni) != ni) {
+    free(data);
+    free(idx);
+    return false;
+  }
   m->v = buffer(data + 2, nv * 4, WGPUBufferUsage_Vertex);
   m->i = buffer(idx, ni * 4, WGPUBufferUsage_Index);
   m->n = ni;
   free(data);
   free(idx);
+  return m->v && m->i;
+}
+static void loadMesh(unsigned k) {
+  if (!meshes[k].n)
+    require(stageMesh(api, game, &meshes[k], k), "mesh transfer failed");
 }
 static Image image(int w, int h, int samples, WGPUTextureFormat fmt,
                    WGPUTextureUsage usage) {
@@ -203,7 +263,8 @@ static Pass pipeline(const char *vs, const char *fs, unsigned mask) {
   if (!postHud)
     d.depthStencil = &ds;
   WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
-  target.format = cinematic && !postHud ? WGPUTextureFormat_RGBA16Float : gpu.format;
+  target.format =
+      cinematic && !postHud ? WGPUTextureFormat_RGBA16Float : gpu.format;
   WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
   blend.color.dstFactor = blend.alpha.dstFactor =
       WGPUBlendFactor_OneMinusSrcAlpha;
@@ -364,11 +425,11 @@ static void renderPass(G2Frame *frame, bool cast) {
   wgpuRenderPassEncoderEnd(rp);
   wgpuRenderPassEncoderRelease(rp);
 }
-extern unsigned roost_course(uint64_t, float *, size_t);
+
 static float line[32768], midX, midZ, mapScale;
 static unsigned stations;
-static void start(int m) {
-  stations = roost_course(game, line, 32768);
+static void mapBounds(void) {
+  stations = api.course(game, line, 32768);
   require(stations > 1, "course map");
   float x1 = 1e6, x2 = -1e6, z1 = 1e6, z2 = -1e6;
   for (unsigned i = 0; i < stations; i++) {
@@ -380,7 +441,9 @@ static void start(int m) {
   midX = .5 * (x1 + x2);
   midZ = .5 * (z1 + z2);
   mapScale = 180 / fmax(x2 - x1, z2 - z1);
-
+}
+static void start(int m) {
+  mapBounds();
   cursor = markCount = 0;
   recorded = 0;
   replay = playing = forces = false;
@@ -392,25 +455,25 @@ static void start(int m) {
   el = .32;
   shell = mode != BENCH;
   paused = slow = recover = false;
-  require(roost_start(game, m), "start");
+  require(api.start(game, m), "start");
   if (mode == BENCH)
-    roost_rig(game, rig);
+    api.rig(game, rig);
   if (!studio())
     for (int k = 3; k <= 6; k++)
       loadMesh(k);
-  require(roost_state(game, state, CAP), "state");
+  require(api.state(game, state, CAP), "state");
   remember();
 }
 static g2_v3 vec(float *p) { return v3_make(p[0], p[1], p[2]); }
 static g2_v4 vec4(g2_v3 v, float w) { return v4_make(v.x, v.y, v.z, w); }
 static void camera(void) {
   float cam[12];
-  require(roost_camera(game, state, CAP, view, 0, az, el, zoom, cam, 12),
+  require(api.camera(game, state, CAP, view, 0, az, el, zoom, cam, 12),
           "camera");
   ghost = ghostPose();
   if (ghost)
     state[4]++;
-  require(roost_pose(state, CAP, scene.bones, sizeof(scene.bones) / 4), "pose");
+  require(api.pose(state, CAP, scene.bones, sizeof(scene.bones) / 4), "pose");
   if (ghost)
     state[4]--;
   g2_v3 eye = vec(cam), forward = v3_norm(v3_sub(vec(cam + 4), eye));
@@ -696,17 +759,17 @@ static void step(double gas, double steer, double brake, int hand) {
   float before[CAP];
   memcpy(before, state, sizeof state);
   require(
-      roost_step(game, gas, steer, brake, 4 | hand | (recover ? 2 : 0), assist),
+      api.step(game, gas, steer, brake, 4 | hand | (recover ? 2 : 0), assist),
       "step");
   recover = false;
-  require(roost_state(game, state, CAP), "state");
+  require(api.state(game, state, CAP), "state");
   if (mode != GARAGE)
     remember();
   if (mode == TRIAL && state[HEADER + 36] > before[HEADER + 36])
     bestLap();
   if (!studio() && state[0] > before[0]) {
     float marks[20 * 24];
-    unsigned n = roost_trails(before, CAP, state, CAP, marks, 20 * 24);
+    unsigned n = api.trails(before, CAP, state, CAP, marks, 20 * 24);
     if (n) {
       unsigned a = n < MARKS - cursor ? n : MARKS - cursor;
       wgpuQueueWriteBuffer(gpu.queue, trails, 80 * cursor, marks, 80 * a);
@@ -718,12 +781,61 @@ static void step(double gas, double steer, double brake, int hand) {
     }
   }
 }
+static bool compatible(GameAPI candidate) {
+  float layout[8];
+  return candidate.layout(layout, 8) && layout[0] == HEADER &&
+         layout[1] == STRIDE && layout[2] == 48 && layout[3] == 24 &&
+         layout[4] == 8 && layout[5] * 7 == SAMPLES && layout[6] == 20 &&
+         layout[7] == WORDS;
+}
+static bool swapGame(void *module) {
+  GameAPI next;
+  if (!bindGame(module, &next) || !compatible(next))
+    return false;
+  double snapshot[1454] = {0};
+  if (!api.transfer(game, snapshot, 1454, false))
+    return false;
+  uint64_t fresh = next.new(track);
+  if (!fresh)
+    return false;
+  Mesh replacement[9] = {0};
+  float frame[CAP] = {0}, course[32768];
+  if (!next.start(fresh, mode) || !next.transfer(fresh, snapshot, 1454, true) ||
+      !next.state(fresh, frame, CAP) || frame[0] != state[0] ||
+      frame[4] != state[4] || next.course(fresh, course, 32768) != stations ||
+      memcmp(course, line, stations * 8 * sizeof(float)))
+    goto reject;
+  for (int i = 0; i < CAP; i++)
+    if (!isfinite(frame[i]))
+      goto reject;
+  for (int i = 0; i < 9; i++)
+    if (meshes[i].n && !stageMesh(next, fresh, &replacement[i], i))
+      goto reject;
+  for (int i = 0; i < 9; i++) {
+    freeMesh(&meshes[i]);
+    meshes[i] = replacement[i];
+  }
+  api.drop(game);
+  game = fresh;
+  api = next;
+  memcpy(state, frame, sizeof frame);
+  fprintf(stderr, "live3d: restored tick %.0f, %d cars\n", state[0],
+          (int)state[4]);
+  return true;
+reject:
+  for (int i = 0; i < 9; i++)
+    freeMesh(&replacement[i]);
+  next.drop(fresh);
+  return false;
+}
+
 static void closeGame(void) {
   if (audio)
     SDL_DestroyAudioStream(audio);
   if (cinematic)
     filmClose(&film);
-  roost_drop(game);
+  api.drop(game);
+  dlclose(live.active);
   for (int i = 0; i < 9; i++)
     freeMesh(&meshes[i]);
   Pass passes[] = {mainPass, skyPass, depthPass, hudPass, dustPass};
@@ -808,8 +920,8 @@ static void command(SDL_Keycode key, bool *quit) {
   if (mode == GARAGE && (key == SDLK_A || key == SDLK_D || key == SDLK_LEFT ||
                          key == SDLK_RIGHT)) {
     track = (track + ((key == SDLK_A || key == SDLK_LEFT) ? 2 : 1)) % 3;
-    roost_drop(game);
-    game = roost_new(track);
+    api.drop(game);
+    game = api.new(track);
     for (int k = 3; k <= 6; k++)
       freeMesh(&meshes[k]);
     start(GARAGE);
@@ -819,7 +931,7 @@ static void command(SDL_Keycode key, bool *quit) {
     if (mode == BENCH && !replay) {
       recorded = 0;
       rig = n;
-      roost_rig(game, n);
+      api.rig(game, n);
     } else if (mode == GARAGE)
       start(((int[]){TRIAL, PRACTICE, SHOW, RACE})[n]);
     else
@@ -918,7 +1030,8 @@ static void movie(int count, int ticks) {
         el = .245 - .115 * ease;
         zoom = 1.55 - .24 * ease;
       }
-      double angle = j * 2.39996323, r = samples == 1 ? 0 : sqrt((j + .5) / samples);
+      double angle = j * 2.39996323,
+             r = samples == 1 ? 0 : sqrt((j + .5) / samples);
       lensX = r * cos(angle);
       lensY = r * sin(angle);
       jitterX = (j + .5) / samples - .5;
@@ -990,7 +1103,8 @@ int main(int argc, char **argv) {
     else {
       printf(
           "roost [--race | --watch | --shop | --landing] [--track 0..2] "
-          "[--ticks N] [--frames N] [--capture path.png] [--test] [--cinematic] [--film "
+          "[--ticks N] [--frames N] [--capture path.png] [--test] "
+          "[--cinematic] [--film "
           "--view 0..4 --samples N --speed 0..1 --shutter 0..1 --pcm file]\n");
       return strcmp(argv[i], "--help") ? 2 : 0;
     }
@@ -998,9 +1112,11 @@ int main(int argc, char **argv) {
   cinematic = cinematic || offline;
   samples = offline ? requestedSamples : 0;
   if (offline)
-    require(path && frames >= 0 && ticks >= 0 && (frames <= 1 || !strcmp(path, "-")) && mode == SHOW && !inspect && !test && samples >= 1 &&
-                samples <= 64 && speed > 0 && speed <= 1 && shutter >= 0 &&
-                shutter <= 1 && filmView >= 0 && filmView <= 4,
+    require(path && frames >= 0 && ticks >= 0 &&
+                (frames <= 1 || !strcmp(path, "-")) && mode == SHOW &&
+                !inspect && !test && samples >= 1 && samples <= 64 &&
+                speed > 0 && speed <= 1 && shutter >= 0 && shutter <= 1 &&
+                filmView >= 0 && filmView <= 4,
             "use --film --capture path.png or --capture -");
   require(ticks >= 0 && frames >= 0, "negative frame or tick count");
   require(track >= 0 && track <= 2, "track must be 0..2");
@@ -1008,19 +1124,18 @@ int main(int argc, char **argv) {
   if (gpu.window)
     SDL_SetWindowTitle(gpu.window, "ROOST RC   /   Bloodrush");
   initGPU();
-  extern bool roost_layout(float *, size_t);
-  float layout[8];
-  require(roost_layout(layout, 8) && layout[0] == HEADER &&
-              layout[1] == STRIDE && layout[2] == 48 && layout[3] == 24 &&
-              layout[4] == 8 && layout[5] * 7 == SAMPLES && layout[6] == 20 &&
-              layout[7] == WORDS,
-          "incompatible Blood telemetry layout");
+
+  live.active = live3dOpen(asset("libroost.so"));
+  require(live.active && bindGame(live.active, &api) && compatible(api),
+          "incompatible Blood module");
+  const char *manifest = getenv("BLOODRUSH_LIVE3D");
+  Uint64 nextPoll = 0;
   if (!path) {
     openAudio();
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
   }
   SDL_Gamepad *pad = NULL;
-  game = roost_new(track);
+  game = api.new(track);
   require(game, "course");
   loadMesh(0);
   loadMesh(1);
@@ -1044,6 +1159,11 @@ int main(int argc, char **argv) {
   bool quit = false;
   double last = SDL_GetTicksNS() * 1e-9, carry = 0, steer = 0;
   do {
+    if (manifest && !replay && SDL_GetTicks() >= nextPoll) {
+      nextPoll = SDL_GetTicks() + 250;
+      if (live3dPoll(&live, manifest, swapGame))
+        last = SDL_GetTicksNS() * 1e-9;
+    }
     SDL_Event e;
     while (!path && SDL_PollEvent(&e)) {
       if (e.type == SDL_EVENT_GAMEPAD_ADDED && !pad)

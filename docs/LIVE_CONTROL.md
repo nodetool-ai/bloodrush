@@ -110,3 +110,14 @@ Rewind continues to use `Session.restore`.
 
 Run `python3 tests/reload.py` to exercise a failed build, a changed jump speed,
 light-only and gravity edits, and a watcher-triggered rebuild in a scratch copy.
+
+## Native 3D hot reload
+
+The Linux 3D path keeps the SDL and wgpu host running. [ROOST RC](../examples/roost/README.md#hot-reload-on-linux) is the first adapter. For a different host, pass `--package`, `--source` and `--host` to [live3d.py](../scripts/live3d.py) before the `--` separator.
+
+1. Load your initial library with [live3dOpen](../src/metal/live3d.h). Resolve the game's exports through a function table and validate its layout.
+2. Poll the manifest named by `BLOODRUSH_LIVE3D` with `live3dPoll` between simulation ticks. The watcher writes a unique library per successful build and atomically publishes its path.
+3. In the staging callback, bind the replacement and restore a fresh instance from a versioned snapshot. Keep handles and allocations in their originating runtime. [Race.transfer](../src/racing/transfer.blood) copies the dynamic field, including per-wheel state, for a matching course and roster. Other games supply their own transfer logic.
+4. Stage all resources before retiring the old instance. On failure release only candidate resources and return false. On success, drop the old handles and replace all function pointers before returning true. The loader then closes the old library.
+
+This is an opt-in development workflow for trusted source with stable C signatures. Test the reference adapter with `python3 tests/live3d.py` after building the Linux player. It edits an isolated project copy and needs a working display and GPU.

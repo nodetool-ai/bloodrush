@@ -90,3 +90,26 @@ test "the paired dynamometer drums gain speed under power and brake to rest" {
     assert abs(g.rig.front.speed)<0.01 && abs(g.rig.rear.speed)<0.01
 }
 
+
+test "live 3D transfer continues the same race and rejects incompatible snapshots" {
+    let .Some(a)=Game.new(0) else {assert false; return}
+    let .Some(b)=Game.new(0) else {assert false; return}
+    a.start(SHOW)
+    b.start(SHOW)
+    for i in 0u64..125u64 {a.update(Command {})}
+    let buf=Vec.filled<f64>(1454,0.0)
+    let other=Vec.filled<f64>(1454,0.0)
+    assert !a.race.transfer(mut buf.slice_mut(0,12),false)
+    assert a.race.transfer(mut buf.slice_mut(0,1454),false)
+    buf[0]=0.0
+    assert !b.race.transfer(mut buf.slice_mut(0,1454),true)
+    buf[0]=1.0
+    assert b.race.transfer(mut buf.slice_mut(0,1454),true)
+    for i in 0u64..20u64 {
+        a.update(Command {})
+        b.update(Command {})
+    }
+    assert a.race.transfer(mut buf.slice_mut(0,1454),false)
+    assert b.race.transfer(mut other.slice_mut(0,1454),false)
+    for i in 0u64..1454u64 { assert buf[i]==other[i] }
+}

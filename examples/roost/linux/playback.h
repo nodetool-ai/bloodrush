@@ -9,13 +9,11 @@ static Moment history[HISTORY];
 static unsigned long long recorded;
 static bool replay, playing, forces;
 static double seek;
-extern unsigned roost_samples(uint64_t, float *, size_t);
-extern unsigned roost_exposure(float *, size_t, float *, size_t, float *,
-                               size_t, unsigned, float *, size_t);
+
 static void remember(void) {
   Moment *m = &history[recorded++ % HISTORY];
   memcpy(m->data, state, sizeof state);
-  m->count = roost_samples(game, m->samples, SAMPLES);
+  m->count = api.samples(game, m->samples, SAMPLES);
 }
 static double beginning(void) {
   return recorded > HISTORY ? recorded - HISTORY : 0;
@@ -26,8 +24,8 @@ static void scrub(double tick) {
   unsigned sub = (seek - i) * 8;
   Moment *a = &history[i % HISTORY], *b = &history[(i + 1) % HISTORY];
   if (!sub || !b->count ||
-      !roost_exposure(a->data, CAP, b->data, CAP, b->samples, b->count, sub,
-                      state, CAP))
+      !api.exposure(a->data, CAP, b->data, CAP, b->samples, b->count, sub,
+                    state, CAP))
     memcpy(state, a->data, sizeof state);
   if (seek >= recorded - 1)
     playing = false;
@@ -75,8 +73,7 @@ static void landing(void) {
 // Best clean time trial of this session. Keep compressed poses separate
 // from the live roster, so the ghost can never collide or generate tracks.
 enum { WORDS = 23 };
-extern bool roost_pack(float *, size_t, int16_t *, size_t);
-extern bool roost_unpack(int16_t *, size_t, float *, size_t);
+
 static struct Lap {
   unsigned ticks;
   int16_t poses[HISTORY][WORDS];
@@ -93,7 +90,7 @@ static void bestLap(void) {
   static struct Lap next;
   for (unsigned i = 0; i <= n; i++) {
     float *p = history[(start + i) % HISTORY].data + HEADER;
-    if (!roost_pack(p, STRIDE, next.poses[i], WORDS))
+    if (!api.pack(p, STRIDE, next.poses[i], WORDS))
       return;
   }
   next.ticks = n;
@@ -106,7 +103,7 @@ static bool ghostPose(void) {
       t > (int)lap->ticks)
     return false;
   float *p = state + HEADER, *q = p + STRIDE;
-  if (!roost_unpack(lap->poses[t], WORDS, q, STRIDE))
+  if (!api.unpack(lap->poses[t], WORDS, q, STRIDE))
     return false;
   return hypot(hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2]) > .44;
 }

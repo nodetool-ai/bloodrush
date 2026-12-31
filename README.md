@@ -79,9 +79,24 @@ Bloodfall's interactive replay editor GUI (`Y` / `N`) is macOS-only; headless re
 
 ## Games
 
-[**ROOST RC · Off-road racing**](examples/roost/README.md) · [Native Linux build](examples/roost/README.md#native-linux) — Race a 1:8 electric buggy on three dirt circuits. Pull the shell, tune the suspension on a four-post rig and replay a jump at 480 Hz to see where each tyre takes load.
+### [ROOST RC · Off-road racing](examples/roost/README.md)
 
-[![ROOST RC buggy ready to race on Copper Ridge](docs/images/roost.webp)](examples/roost/README.md)
+Race four rivals on three dirt circuits in a 1:8 electric buggy. Pull the shell, tune the suspension on a four-post rig, then scrub a landing at 480 Hz to see where each tyre takes load.
+
+[![ROOST RC jumps on Copper Ridge](docs/images/roost-racing.webp)](examples/roost/README.md)
+
+[Play in a browser](examples/roost/README.md#browser) · [Build for Linux](examples/roost/README.md#native-linux) · [Reload Blood code during a race](examples/roost/README.md#hot-reload-on-linux)
+
+After installing the [native prerequisites](examples/roost/README.md#native-linux), start a live race from the repository root.
+
+```sh
+./scripts/build-roost-linux.sh
+python3 scripts/live3d.py -- --watch --cinematic
+```
+
+Change the spring colour in [wheels.blood](examples/roost/wheels.blood) and save. The Linux player rebuilds the Blood library while the race runs, then switches at a tick boundary. A compile error leaves the previous build running.
+
+### More games
 
 [**Sunbreak · Surf game**](examples/sunbreak/README.md) — Surf an open ocean of crossing swells and islands, ride inside a barrel or race the reef for 60 seconds. All three modes run in Blood compiled to WebAssembly.
 

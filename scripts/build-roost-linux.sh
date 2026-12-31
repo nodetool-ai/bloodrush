@@ -15,7 +15,7 @@ fi
 blood build game2d.roost --dev --opt 1 --lto off --emit cdylib -o "$out/libroost.so"
 cp "$gpu/lib/libwgpu_native_real.so" "$src/roost.wgsl" "$out/"
 cc -O2 -std=gnu11 -Isrc/metal -I"$gpu/include" "$src/main.c" src/metal/effects.c \
-    -L"$out" -lroost -lwgpu_native_real -Wl,-rpath,'$ORIGIN' \
+    -L"$out" -ldl -lwgpu_native_real -Wl,-rpath,'$ORIGIN' \
     $(pkg-config --cflags --libs sdl3 cairo) -lz -lm -o "$out/roost"
 cp LICENSE "$src/README.md" "$out/"
 archive="build/ROOST-linux-$(uname -m).tar.gz"

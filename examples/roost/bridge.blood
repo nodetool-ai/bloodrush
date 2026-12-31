@@ -113,3 +113,31 @@ pub fn unpack(words: [i16],mut car: [f32]) -> bool {
 }
 @export("roost_layout")
 pub fn stream_layout(mut out: [f32]) -> bool { game2d.racing.layout(mut out) }
+
+// No handles or pointers cross the shared-library boundary.
+@export("roost_transfer")
+pub fn transfer(handle: u64,mut data: [f64],restore: bool) -> bool {
+    if data.len()<1454 {return false}
+    let .Some(g)=std.hot.try_box_take<Game>(handle) else {return false}
+    let ok=g.race.transfer(mut data,restore)
+    if ok {
+        if restore {
+            g.rig.mode=data[1448+0].to_u32()
+            g.rig.steps=data[1448+1].to_u64()
+            g.rig.front.speed=data[1448+2]
+            g.rig.front.angle=data[1448+3]
+            g.rig.rear.speed=data[1448+4]
+            g.rig.rear.angle=data[1448+5]
+            g.setup=g.race.racers[0].car.setup
+        } else {
+            data[1448+0]=g.rig.mode.to_f64()
+            data[1448+1]=g.rig.steps.to_f64()
+            data[1448+2]=g.rig.front.speed
+            data[1448+3]=g.rig.front.angle
+            data[1448+4]=g.rig.rear.speed
+            data[1448+5]=g.rig.rear.angle
+        }
+    }
+    std.hot.box_put(handle,move g)
+    ok
+}

@@ -15,6 +15,20 @@ Run `./scripts/fetch-wgpu.sh` once if the pinned wgpu-native build is missing. B
 
 The [Linux player](linux/README.md) loads the Blood library directly and uses [Bloodrush’s native pass API](../../src/metal/wgpu_pass.h) with SDL3 and wgpu-native. It renders to 1600 × 900 with 4× MSAA. The build script also produces an archive under `build/`.
 
+## Hot reload on Linux
+
+After the native build, launch the watcher from the repository root.
+
+```sh
+python3 scripts/live3d.py -- --watch --cinematic
+```
+
+Omit `--watch` to drive yourself. For a visible edit, change `lacquer(0xffc42c)` in [the coil generator](wheels.blood) to `lacquer(0x00ff28)`. Save and look for the green springs. Press **X** to remove the shell. The terminal prints the restored tick and car count.
+
+The [watcher](../../scripts/live3d.py) checks Blood files under `src/` and `examples/roost/`, the workspace and the package lock. The running player keeps its window, controls, camera, replay history and audio. Each replacement recreates the field, restores the live race and rig, and stages new meshes before swapping. Scrubbing replay delays installation until you return to live play. A failed build, mismatched layout or changed course map leaves the old generation active. A brief pause can occur during mesh upload.
+
+Rebuild and restart for C host, WGSL, decal atlas, course layout or ABI changes. Only load trusted local modules. A crash in native game code can terminate the host. See [the 3D host contract](../../docs/LIVE_CONTROL.md#native-3d-hot-reload) for integration details.
+
 ## Browser
 
 From the repository root, use Blood 0.0.28, Python 3 and `wasm-ld`. You can set `BLOOD_WASM_LD` to an explicit linker path. If needed, the script also recognises Homebrew LLD and Emscripten, or Zig's `wasm-ld` subcommand from `PATH` or `build/wasm-tools/zig`.
@@ -83,7 +97,7 @@ The replay retains up to five minutes of driving in memory. Car 07 has all eight
 * [course.blood](course.blood) samples a closed spline by arc length. [track.blood](track.blood) draws the same vertices and triangle diagonals used by the tyre contacts. [race.blood](race.blood) handles steering assistance, opponents and lap timing. [game.blood](game.blood) resolves impacts and runs the workshop rigs.
 * The [buggy](buggy.blood), [shell](shell.blood) and [suspension](wheels.blood) are procedural Blood meshes. [pose.blood](pose.blood) builds a palette of 56 transforms per car, including the servo, spur, pinion, CV shafts, coils, shock bodies and pistons. [camera.blood](camera.blood) works on recorded or live poses.
 * [bridge.blood](bridge.blood) exports a handle and typed buffers. The browser host handles input, storage, instruments, mechanical sound, textures and WebGL 2 drawing. It reduces render resolution and shading cost on slower GPUs. The simulation always uses the same fixed step. A very slow device can run behind wall time.
-* [effects.blood](effects.blood) exports contact data for tracks, loose grit and dust. Seeking reconstructs the recent emissions. No external model, image or audio files are required.
+* [tracks.blood](../../src/racing/tracks.blood) exports contact data for tracks, loose grit and dust. Seeking reconstructs the recent emissions. No external model, image or audio files are required.
 
 The model is designed for an RC racing game. Tyres have compliant contact patches and combined slip, the chassis uses box contacts against other cars, and suspension links follow the calculated hub motion. The solver does not simulate structural damage, individual tread-block contacts or soil displacement.
 
