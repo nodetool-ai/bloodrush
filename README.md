@@ -96,9 +96,19 @@ python3 scripts/live3d.py -- --watch --cinematic
 
 Change the spring colour in [wheels.blood](examples/roost/wheels.blood) and save. The Linux player rebuilds the Blood library while the race runs, then switches at a tick boundary. A compile error leaves the previous build running.
 
-### More games
+### [Sunbreak · Surf game](examples/sunbreak/README.md)
 
-[**Sunbreak · Surf game**](examples/sunbreak/README.md) — Surf an open ocean of crossing swells and islands, ride inside a barrel or race the reef for 60 seconds. All three modes run in Blood compiled to WebAssembly.
+Tuck under a curling wave in **Barrel**, chase crossing swells between islands in **Open Sea**, or try to survive **Reef Run** for 60 seconds on three lives.
+
+| [Barrel](examples/sunbreak/README.md#barrel) | [Open Sea](examples/sunbreak/README.md#open-sea) |
+| --- | --- |
+| [![Chase view from inside a breaking wave](docs/images/sunbreak-barrel.png)](docs/images/sunbreak-barrel.png) | [![Surfer crossing a crest between islands](docs/images/sunbreak-open-sea.png)](docs/images/sunbreak-open-sea.png) |
+
+Bloodrush’s [foam particles](src/water/foam.blood) spill from breaking crests and spray off the board’s rails. The [surfer’s stance](examples/sunbreak/stance.blood) adjusts to each turn and landing, keeping both feet on the deck.
+
+[Build and run locally](examples/sunbreak/README.md#run-locally) in a WebGL 2 browser. In Barrel, use **A/D** to carve, **W/S** to drive or stall, and hold **Space** to tuck under the lip. On touchscreens, drag to steer and hold **Crouch** to tuck.
+
+### More games
 
 [**Tide · Water lab**](examples/tide/README.md) — Send waves around a reef, break a dam or stir the surface in the rain.
 
