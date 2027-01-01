@@ -1,0 +1,922 @@
+namespace game2d.visuals
+
+// The rain corridor. All lights, shop signs and windows are ordinary 3D
+// objects so their reflections remain in perspective as the camera moves.
+const CYAN: u32 = 0x28ddff
+const PINK: u32 = 0xff1954
+const PEACH: u32 = 0xff9a47
+const IRON: u32 = 0x273144
+const BLACK: u32 = 0x171420
+const TRIM: u32 = game2d.render3d.SATIN
+const WALL: u32 = game2d.render3d.CONCRETE
+const PANE: u32 = game2d.render3d.GLASS
+const PAINT: u32 = game2d.render3d.ENAMEL
+
+fn panel(mut w: game2d.scenery.World,front: game2d.render3d.Pose,p: game2d.math3d.Vec3,
+         size: game2d.math3d.Vec3,tint: u32,material: u32) {
+    w.add(w.box_mesh,front.child(game2d.render3d.Pose {pos:p}).scaled(size),tint,material,0.0)
+}
+fn lit_panel(mut w: game2d.scenery.World,front: game2d.render3d.Pose,p: game2d.math3d.Vec3,
+             size: game2d.math3d.Vec3,tint: u32,energy: f64) {
+    w.emitter(front.child(game2d.render3d.Pose {pos:p}),size,tint,energy)
+}
+
+// Neon glyphs on a nine-unit baseline grid. Each integer encodes one
+// segment as the four decimal digits x0,y0,x1,y1 (leading zeros omitted).
+fn neon(mut w: game2d.scenery.World,front: game2d.render3d.Pose,size: f64,
+        strokes: [u64],tint: u32,power: f64) {
+    for s in strokes {
+        let a=v((s/1000).to_f64(),(s/100%10).to_f64(),0.0)
+        let b=v((s/10%10).to_f64(),(s%10).to_f64(),0.0)
+        w.tube(front.point(a.scale(size)),front.point(b.scale(size)),size*0.46,tint,power)
+    }
+}
+fn letters(mut w: game2d.scenery.World,front: game2d.render3d.Pose,word: [str],
+           height: f64,vertical: bool,tint: u32,power: f64) {
+    let step=height/9.0
+    for i in 0u64..word.len() {
+        let delta=i.to_f64()-(word.len().to_f64()-1.0)*0.5
+        let x=if vertical {-3.0} else {-3.0+9.76*delta}
+        let y=if vertical {-4.5-13.1*delta} else {-4.5}
+        let origin=front.child(game2d.render3d.Pose {pos:v(x*step,y*step,0.0)})
+        let c=word[i]
+        let strokes: Vec<u64>=if c=="A" {[8u64,819,1959,5968,6860,464]}
+            else if c=="B" {[9u64,959,5968,6866,6655,5505,5564,6461,6150,5000]}
+            else if c=="C" {[6859u64,5919,1908,801,110,1050,5061]}
+            else if c=="D" {[9u64,949,4967,6762,6240,4000]}
+            else if c=="E" {[9u64,969,555,60]}
+            else if c=="H" {[9u64,464,6960]}
+            else if c=="I" {[3930u64,959,1050]}
+            else if c=="K" {[9u64,469,2460]}
+            else if c=="L" {[9u64,60]}
+            else if c=="M" {[9u64,935,3569,6960]}
+            else if c=="N" {[9u64,960,6069]}
+            else if c=="O" {[108u64,819,1959,5968,6861,6150,5010,1001]}
+            else if c=="P" {[9u64,959,5968,6865,6554,5404]}
+            else if c=="R" {[9u64,959,5968,6865,6554,5404,3460]}
+            else if c=="S" {[6859u64,5919,1908,806,615,1555,5564,6461,6150,5010,1001]}
+            else if c=="T" {[969u64,3930]}
+            else if c=="U" {[901u64,110,1050,5061,6169]}
+            else if c=="V" {[930u64,3069]}
+            else if c=="X" {[960u64,69]}
+            else if c=="Y" {[934u64,3469,3430]}
+            else {[842u64,4268,807,620,2040,4062]}
+        neon(mut w,origin,step,strokes,tint,power)
+    }
+}
+
+fn blade_sign(mut w: game2d.scenery.World,p: game2d.math3d.Vec3,word: [str],size: f64,
+              foreground: u32,edge: u32) {
+    let height=(word.len().to_f64()*1.46+0.47)*size
+    let width=1.27*size
+    let face=game2d.render3d.Pose {pos:p}
+    w.place(w.rounded,p,v(width,height,0.34),0.0,IRON,TRIM)
+    panel(mut w,face,v(0.0,0.0,0.172),v(width*0.91,height-0.13,0.061),0x241527,PANE)
+    for i in 0u64..2u64 {
+        let d=if i==0 {-1.0} else {1.0}
+        lit_panel(mut w,face,v(width*0.451*d,0.0,0.23),v(0.033,height-0.21,0.035),edge,2.4)
+        lit_panel(mut w,face,v(0.0,(height*0.5-0.103)*d,0.23),v(width*0.92,0.038,0.033),edge,2.4)
+        let s=if p.x<0.0 {-1.0} else {1.0}
+        let a=p.add(v(0.29*size*s,d*height*0.35,0.0))
+        w.beam(a,v(6.5*s,a.y,p.z),0.067,IRON,TRIM)
+    }
+    letters(mut w,face.child(game2d.render3d.Pose {pos:v(0.0,0.0,0.25)}),word,size,true,foreground,3.8)
+}
+
+// Ragged ends of a paper-shop screen sit behind this hanging neon emblem.
+fn noodle_sign(mut w: game2d.scenery.World,p: game2d.math3d.Vec3) {
+    let face=game2d.render3d.Pose {pos:p}
+    let cab=game2d.render3d.Pose.at(p,0.0,TAU*0.25,0.0)
+    let drum=w.bank.turned(72,[-0.14,-0.14,-0.12,0.12,0.14,0.14],[0.0,1.24,1.27,1.27,1.24,0.0])
+    w.add(drum,cab,0x221b28,TRIM,0.0)
+    let ring=w.bank.torus(72,12,1.166,0.038)
+    w.add(ring,cab.child(game2d.render3d.Pose {pos:v(0.0,0.172,0.0)}),PINK,0,4.27)
+    for i in 0u64..2u64 {
+        let s=if i==0 {-1.0} else {1.0}
+        w.beam(p.add(v(-1.04,s*0.47,0.0)),v(-6.3,p.y+s*0.47,p.z),0.043,IRON,TRIM)
+    }
+    let bowl=face.child(game2d.render3d.Pose {pos:v(-0.748,-0.759,0.183)})
+    neon(mut w,bowl,0.166,[494u64,413,1331,3161,6183,8394,2070],0xff571a,4.7)
+    for i in 0u64..3u64 {
+        let a=bowl.child(game2d.render3d.Pose {pos:v(0.25+0.376*i.to_f64(),0.0,0.0)})
+        neon(mut w,a,0.172,[1526u64,2617,1729],0xffdf8d,2.8)
+    }
+}
+
+fn street(mut w: game2d.scenery.World,mut rig: Rig) {
+    rig.eye=v(-1.26,1.26,9.3)
+    rig.target=v(0.55,3.54,-13.6)
+    rig.fov=1.03
+    rig.key(v(-1.26,1.26,9.3),v(0.55,3.54,-13.6))
+    rig.key(v(-0.55,1.55,1.5),v(0.1,3.4,-22.0))
+    rig.key(v(0.85,1.95,-10.5),v(-0.3,3.6,-34.0))
+    rig.key(v(-0.25,2.55,-24.5),v(0.4,5.2,-52.0))
+    rig.key(v(0.0,4.6,-39.5),v(1.2,12.0,-81.0))
+    w.sky=game2d.render3d.Environment.night()
+    w.sky.rain=0.88
+    w.sky.wetness=0.97
+    w.sky.wind=1.07
+    w.sun=game2d.render3d.Sun {direction:v(0.25,0.36,-0.9),center:v(0.0,5.23,-15.0),radius:28.0,fog:0.032}
+    district(mut w)
+    skyline(mut w)
+    viaduct(mut w,mut rig.traffic)
+    pavement(mut w)
+    services(mut w)
+    night_walk(mut w,mut rig.traffic)
+    taxis(mut w)
+    bicycle(mut w)
+    w.block(v(0.0,-0.17,-40.0),v(100.0,0.34,125.0),0x564f5a,game2d.render3d.ASPHALT)
+    noodle_sign(mut w,v(-4.49,4.62,-1.17))
+    blade_sign(mut w,v(4.86,6.73,-5.27),["H","O","T","E","L"],0.79,CYAN,PINK)
+    blade_sign(mut w,v(-4.48,4.98,-12.1),["B","A","R"],0.61,PINK,PEACH)
+    blade_sign(mut w,v(4.89,6.62,-15.83),["V","I","N","Y","L"],0.72,PINK,CYAN)
+    blade_sign(mut w,v(-4.71,7.52,-20.47),["A","R","C","A","D","E"],0.79,CYAN,CYAN)
+    let _=w.light(v(-4.39,3.2,-0.63),v(1.0,0.084,0.013),29.0,11.0)
+    let _=w.light(v(4.61,3.14,-4.27),v(0.01,0.62,1.0),43.0,12.0)
+}
+
+
+// Street-level glazing is backed by a second layer of ribs, shutters,
+// lowered blinds and posters. Shop interiors are set back from the kerb.
+fn shop(mut w: game2d.scenery.World,front: game2d.render3d.Pose,width: f64,
+        style: u64,mut rng: game2d.math3d.Sampler) {
+    let warm=style==0 || style==3 || style==5 || style==6 || style%5==2
+    let tint=if style==0 {PEACH} else if style==1 {CYAN} else if style==2 {PINK} else if style==3 {0xff6271u32} else if warm {PEACH} else {CYAN}
+    let paint=if warm {0x90321fu32} else {0x263953u32}
+    let lights=[0xfcb65bu32,0xc0e5ff,0xfb7343,0x5698ff,0xff284f,0x72eff8]
+    let accent=lights[style%6]
+    let canopy=if warm {1.33} else {0.93}
+    panel(mut w,front,v(0.0,1.8,-1.34),v(width,3.6,0.33),BLACK,WALL)
+    panel(mut w,front,v(0.0,3.42,0.09),v(width,0.24,canopy*2.0),IRON,TRIM)
+    panel(mut w,front,v(0.0,3.31,canopy),v(width-0.18,0.35,0.17),paint,PAINT)
+    lit_panel(mut w,front,v(0.0,3.172,canopy+0.092),v(width-0.25,0.054,0.041),accent,1.95)
+    lit_panel(mut w,front,v(0.0,3.14,0.67),v(width-0.28,0.047,0.21),tint,1.75)
+    for i in 0u64..2u64 {
+        let s=if i==0 {-1.0} else {1.0}
+        panel(mut w,front,v(s*(width*0.5-0.17),1.69,-0.32),v(0.34,3.38,1.6),IRON,WALL)
+        panel(mut w,front,v(s*(width*0.5-0.17),1.32,0.53),v(0.29,2.4,0.11),paint,TRIM)
+    }
+    let count=if warm {11u64} else {7u64}
+    let stride=(width-0.76)/count.to_f64()
+    let x0=(0.5-0.5*count.to_f64())*stride
+    for i in 0u64..count {
+        let x=x0+i.to_f64()*stride
+        let box=i%5!=1 && i%5!=2
+        let light=if warm {rng.range(0.16,0.76)} else {rng.range(0.09,0.27)}
+        let h=if box {1.81} else {2.56}
+        let y=2.86-h*0.5
+        lit_panel(mut w,front,v(x,y,-1.064),v(stride*0.966,h,0.07),tint,light)
+        panel(mut w,front,v(x-0.5*stride,1.6,0.079),v(0.074,3.04,0.134),BLACK,TRIM)
+        panel(mut w,front,v(x,2.67,0.08),v(stride,0.057,0.12),IRON,TRIM)
+        if box {
+            panel(mut w,front,v(x,0.48,-0.17),v(stride,0.96,0.58),paint,4)
+            panel(mut w,front,v(x,1.03,0.099),v(stride,0.15,0.43),IRON,TRIM)
+        } else {
+            panel(mut w,front,v(x-0.36*stride,1.23,0.14),v(0.034,0.49,0.089),0x997c5c,TRIM)
+        }
+        let fill=if box {9u64} else {3u64}
+        for j in 0u64..fill {
+            let slat=2.96-0.134*j.to_f64()
+            panel(mut w,front,v(x,slat,-0.17),v(stride*0.93,0.039,0.18),IRON,TRIM)
+        }
+        if warm {
+            // Noren curtains and ribbed paper lanterns.
+            let mark=if style==0 {0x652321u32} else {0x273652u32}
+            panel(mut w,front,v(x,2.64,0.42),v(stride*0.935,rng.range(0.55,0.78),0.058),mark,8)
+            if style==0 {
+                let seal=front.child(game2d.render3d.Pose {pos:v(x-0.121,2.508,0.46)})
+                neon(mut w,seal,0.027,[494u64,413,1331,3161,6183,8394,2070,1528,4558,7588],0xffdea1,0.51)
+                for k in 0u64..5u64 {
+                    let xx=x+stride*0.176*(k.to_f64()-2.0)
+                    panel(mut w,front,v(xx,1.53,-0.278),v(0.021,1.09,0.041),0x6a3721,4)
+                    panel(mut w,front,v(x,1.16+k.to_f64()*0.219,-0.254),v(stride,0.018,0.061),0x532c20,4)
+                    if box {
+                        panel(mut w,front,v(xx,0.56,0.142),v(0.032,0.88,0.05),0x632e21,4)
+                        let bottle=front.child(game2d.render3d.Pose {pos:v(xx,1.216,0.118)})
+                        let h0=0.11+0.052*((k+i)%3).to_f64()
+                        w.add(w.pin,bottle.scaled(v(0.051,h0,0.051)),lights[(k+i)%6],PANE,0.05)
+                    }
+                }
+            }
+            if i%2==0 {
+                let p=v(x,2.83,1.036)
+                let pose=front.child(game2d.render3d.Pose {pos:p})
+                w.add(w.ball,pose.scaled(v(0.444,0.633,0.444)),0xff461a,0,1.73)
+                for k in 0u64..2u64 {
+                    let s=if k==0 {1.0} else {-1.0}
+                    panel(mut w,front,p.add(v(0.0,0.301*s,0.0)),v(0.257,0.077,0.257),BLACK,TRIM)
+                }
+                for j in 0u64..3u64 {
+                    let h0=j.to_f64()*0.148-0.148
+                    let r=if j==1 {0.224} else {0.202}
+                    let ring=front.child(game2d.render3d.Pose {pos:p.add(v(0.0,h0,0.0))})
+                    w.add(w.rod,ring.scaled(v(r,0.009,r)),0xbb2c16,0,0.37)
+                }
+            }
+        } else {
+            // Offset vending cabinets, bottles and price strips behind glass.
+            if style==1 {
+                panel(mut w,front,v(x,1.19,-0.35),v(stride*0.947,2.18,0.67),paint,TRIM)
+                lit_panel(mut w,front,v(x,1.842,-0.013),v(stride*0.849,0.96,0.021),tint,0.068)
+                panel(mut w,front,v(x,0.63,0.061),v(stride*0.67,0.25,0.057),BLACK,TRIM)
+                panel(mut w,front,v(x,0.617,0.092),v(stride*0.502,0.123,0.034),0x485166,TRIM)
+                panel(mut w,front,v(x+stride*0.279,1.177,0.019),v(0.202,0.35,0.067),BLACK,TRIM)
+                lit_panel(mut w,front,v(x+stride*0.279,1.224,0.061),v(0.162,0.046,0.021),CYAN,0.57)
+                for k in 0u64..7u64 {
+                    panel(mut w,front,v(x,0.14+0.039*k.to_f64(),0.053),v(stride*0.75,0.019,0.038),BLACK,TRIM)
+                }
+            } else {
+                panel(mut w,front,v(x,1.8,-0.25),v(stride*0.921,1.12,0.35),IRON,TRIM)
+            }
+            for k in 0u64..4u64 {
+                let y0=1.453+0.237*k.to_f64()
+                lit_panel(mut w,front,v(x,y0,0.035),v(stride*0.85,0.031,0.051),if style==1 {CYAN} else {accent},0.79)
+                for j in 0u64..5u64 {
+                    let xx=x+0.17*stride*(j.to_f64()-2.0)
+                    let hue=lights[(j+k+i)%6]
+                    if style==1 {
+                        let slot=front.child(game2d.render3d.Pose {pos:v(xx,y0+0.104,0.058)})
+                        let r=if k==3 {0.037} else {0.047}
+                        w.add(w.pin,slot.scaled(v(r,0.15,r)),hue,PAINT,0.286)
+                        panel(mut w,slot,v(0.0,0.079,0.0),v(0.059,0.011,0.047),IRON,TRIM)
+                        lit_panel(mut w,slot,v(0.0,0.022,r),v(0.069,0.024,0.011),0xc0e5ff,0.32)
+                    } else {
+                        lit_panel(mut w,front,v(xx,y0+0.11,-0.052),v(0.082,0.137,0.021),hue,0.35)
+                    }
+                }
+            }
+        }
+    }
+    panel(mut w,front,v(0.0,0.082,0.24),v(width-0.22,0.164,0.96),0x746e70,WALL)
+    if style<2 {
+        panel(mut w,front,v(0.0,4.21,0.58),v(width-0.3,1.08,0.38),BLACK,TRIM)
+        let face=front.child(game2d.render3d.Pose {pos:v(if warm {-0.77} else {0.0},4.18,0.865)})
+        if warm {letters(mut w,face,["R","A","M","E","N"],0.57,false,0xff7139,3.12)}
+        else {letters(mut w,face,["N","O","V","A"],0.664,false,CYAN,3.4)}
+    }
+}
+
+fn district(mut w: game2d.scenery.World) {
+    let rng=game2d.math3d.Sampler {state:121234u32}
+    let walls=[0x675d58u32,0x3e4c61,0x614844,0x30293b,0x2d3e53]
+    for side in 0u64..2u64 {
+        let s=if side==0 {-1.0} else {1.0}
+        let yaw=-s*TAU*0.25
+        let end=if side==0 {6.73} else {7.98}
+        for j in 0u64..9u64 {
+            let width=if j==0 {10.77} else {rng.range(6.7,12.41)}
+            let height=rng.range(14.1,28.2)
+            let x=(6.18+rng.range(0.0,if j<2 {0.45} else {1.37}))*s
+            let z=end-0.5*width
+            let style=j*2+side
+            let pose=game2d.render3d.Pose.at(v(x,0.14,z),yaw,0.0,0.0)
+            let color=walls[style%5]
+            panel(mut w,pose,v(0.0,1.7,-5.27),v(width,3.51,7.83),color,WALL)
+            panel(mut w,pose,v(0.0,3.49+height*0.5,-4.58),v(width,height,9.23),color,WALL)
+            shop(mut w,pose,width,style,mut rng)
+            let windows=pose.child(game2d.render3d.Pose {pos:v(0.0,4.8,0.09)})
+            w.curtain_wall(windows,width-0.7,height-1.6,6,(height/3.2).to_u64(),rng.state,0.23)
+            if j<4 {
+                // Narrow servicing balconies and louvered condenser units.
+                for k in 0u64..3u64 {
+                    let y=4.97+k.to_f64()*3.24
+                    panel(mut w,pose,v(0.0,y,0.49),v(width-0.66,0.14,0.95),IRON,TRIM)
+                    panel(mut w,pose,v(0.0,y+0.82,0.92),v(width-0.66,0.04,0.04),IRON,TRIM)
+                    for n in 0u64..29u64 {
+                        let xx=(width-0.71)*(n.to_f64()/28.0-0.5)
+                        panel(mut w,pose,v(xx,y+0.42,0.92),v(0.022,0.82,0.039),IRON,TRIM)
+                    }
+                    let ac=pose.child(game2d.render3d.Pose {pos:v(-2.11+k.to_f64()*1.27,y+0.47,0.543)})
+                    panel(mut w,ac,v(0.0,0.0,0.0),v(1.184,0.754,0.47),0x847567,TRIM)
+                    for n in 0u64..14u64 {
+                        panel(mut w,ac,v(0.0,-0.302+n.to_f64()*0.046,0.254),v(0.956,0.028,0.031),BLACK,TRIM)
+                    }
+                }
+            }
+            // Roof plant and communications masts.
+            panel(mut w,pose,v(1.0,4.36+height,-3.3),v(3.43,2.65,4.86),IRON,WALL)
+            let antenna=pose.point(v(1.2,5.3+height,-2.81))
+            w.beam(antenna,antenna.add(v(0.0,5.38,0.0)),0.038,BLACK,TRIM)
+            lit_panel(mut w,pose,v(1.2,10.64+height,-2.81),v(0.113,0.17,0.113),PINK,3.4)
+            if j<5 {
+                for k in 0u64..2u64 {
+                    let a=pose.point(v(width*0.5-0.128-0.117*k.to_f64(),0.0,0.222))
+                    w.beam(a,a.add(v(0.0,height+2.7,0.0)),0.058,0x675660,TRIM)
+                }
+            }
+            end-=width+rng.range(0.16,1.08)
+            if j==1 {end-=6.98}
+        }
+    }
+}
+
+
+// Vary depth, setback, illuminated floors and crown silhouette. Window
+// casts use a new seed on every face but remain stationary across frames.
+fn skyline(mut w: game2d.scenery.World) {
+    let rng=game2d.math3d.Sampler {state:67431u32}
+    let lights=[0x9ed3ffu32,0xfa387a,0xff784d,0x6bb2ff,0xd4e8ff]
+    for i in 0u64..19u64 {
+        let s=if i%2==0 {-1.0} else {1.0}
+        let near=i<7
+        let z=if near {-33.2-6.75*i.to_f64()} else {rng.range(-143.0,-102.3)}
+        let x=if near {s*rng.range(10.47,13.18)} else {rng.range(-24.0,28.0)}
+        let h=if near {rng.range(29.42,57.03)} else {rng.range(24.2,70.5)}
+        let width=rng.range(8.44,11.06)
+        let tint=lights[i%5]
+        let foot=game2d.render3d.Pose {pos:v(x,0.0,z)}
+        panel(mut w,foot,v(0.0,0.5*h,-7.0),v(width,h,14.04),0x293345,TRIM)
+        w.curtain_wall(foot,width-0.21,h,7,(h/2.57).to_u64(),rng.state,0.53)
+        if near {
+            let face=game2d.render3d.Pose.at(v(x-0.5*s*width,0.0,z-7.0),-s*TAU*0.25,0.0,0.0)
+            w.curtain_wall(face,13.9,h,9,(h/2.57).to_u64(),rng.state,0.23)
+        }
+        let crown=v(x,h,z-6.9)
+        w.block(crown,v(width+0.1,0.87,14.32),BLACK,TRIM)
+        w.block(crown.add(v(0.4,1.71,-0.76)),v(width*0.74,3.54,8.43),IRON,TRIM)
+        if i%3==0 {
+            lit_panel(mut w,foot,v(0.0,h-0.51,0.29),v(width,0.19,0.16),tint,2.38)
+            lit_panel(mut w,foot,v(0.5*s*width,h*0.5,0.15),v(0.13,h,0.15),tint,1.66)
+        } else {
+            for j in 0u64..5u64 {
+                lit_panel(mut w,foot,v(0.0,h*(0.12+0.19*j.to_f64()),0.316),v(width,0.059,0.055),tint,0.94)
+            }
+        }
+        let mast=rng.range(3.12,12.42)
+        w.beam(crown,crown.add(v(0.0,mast,0.0)),0.083,BLACK,TRIM)
+        lit_panel(mut w,foot,v(0.0,h+mast,-6.9),v(0.2,0.23,0.2),PINK,3.72)
+    }
+    // A media tower marks the end of the road.
+    let axis=game2d.render3d.Pose {pos:v(2.6,0.0,-81.03)}
+    panel(mut w,axis,v(0.0,18.3,-4.71),v(8.6,36.64,9.43),IRON,TRIM)
+    w.curtain_wall(axis,8.38,36.48,5,16,882u32,0.62)
+    for i in 0u64..3u64 {
+        let y=36.4+0.22*i.to_f64()
+        lit_panel(mut w,axis,v(0.0,y,0.27),v(8.76,0.12,0.19),CYAN,2.67)
+    }
+    panel(mut w,axis,v(-1.63,22.43,0.56),v(4.62,18.16,0.33),BLACK,TRIM)
+    let sign=axis.child(game2d.render3d.Pose {pos:v(-1.63,24.73,0.77)})
+    letters(mut w,sign,["S","K","Y"],2.24,true,0xff7754,3.12)
+}
+
+// An elevated line spans the junction. Truss webs and sliding doors break
+// the horizontal light band, leaving the distant street visible below it.
+fn viaduct(mut w: game2d.scenery.World,mut traffic: StreetMotion) {
+    let z=-26.9
+    let bridge=game2d.render3d.Pose {pos:v(0.0,4.73,z)}
+    panel(mut w,bridge,v(0.0,0.18,-1.84),v(25.0,0.81,4.0),0x526174,WALL)
+    panel(mut w,bridge,v(0.0,0.29,0.26),v(25.0,0.46,0.18),IRON,TRIM)
+    lit_panel(mut w,bridge,v(0.0,-0.17,0.23),v(24.0,0.039,0.19),0x589cd4,2.2)
+    for i in 0u64..2u64 {
+        let s=if i==0 {-1.0} else {1.0}
+        let x=4.98*s
+        w.block(v(x,2.4,z-0.63),v(0.76,4.8,1.11),0x696b73,WALL)
+        w.beam(v(x,2.24,z-0.63),v(x-2.37*s,4.66,z-0.63),0.28,IRON,TRIM)
+    }
+    for i in 0u64..24u64 {
+        let x=i.to_f64()-12.0
+        let s=if i%2==0 {-1.0} else {1.0}
+        w.beam(bridge.point(v(x,0.27+s*0.317,0.42)),bridge.point(v(x+1.0,0.27-s*0.317,0.42)),0.047,0x69717d,TRIM)
+    }
+    for i in 0u64..5u64 {
+        let first=w.scene.objects.len()
+        let car=bridge.child(game2d.render3d.Pose {pos:v(0.0,2.067,-0.67)})
+        w.add(w.rounded,car.scaled(v(11.9,2.77,3.31)),0xb5c6cf,TRIM,0.0)
+        panel(mut w,car,v(0.0,0.17,1.63),v(11.77,1.39,0.12),BLACK,TRIM)
+        lit_panel(mut w,car,v(0.0,-0.76,1.699),v(11.75,0.113,0.09),PINK,1.51)
+        for j in 0u64..9u64 {
+            let x=j.to_f64()*1.297-5.181
+            lit_panel(mut w,car,v(x,0.24,1.706),v(1.086,0.86,0.055),0xffcf9a,1.3)
+            let door=j==1 || j==7
+            if door {
+                panel(mut w,car,v(x,-0.063,1.75),v(0.094,2.43,0.103),IRON,TRIM)
+            } else {
+                panel(mut w,car,v(x-0.14,-0.07,1.751),v(0.34,0.3,0.054),IRON,TRIM)
+                w.place(w.ball,car.point(v(x-0.14,0.139,1.766)),v(0.21,0.261,0.2),0.0,IRON,TRIM)
+            }
+        }
+        let group=w.scene.take_group(first,v(0.0,0.0,0.0))
+        traffic.cars.push(move group)
+    }
+}
+
+
+// Road paint is a thin asphalt layer. Keeping its material means puddles
+// and raindrop normals run continuously across the markings.
+fn pavement(mut w: game2d.scenery.World) {
+    let road=game2d.render3d.ASPHALT
+    let slab=game2d.render3d.PAVERS
+    let bone=0xbcb8abu32
+    let rng=game2d.math3d.Sampler {state:844u32}
+    for side in 0u64..2u64 {
+        let s=if side==0 {-1.0} else {1.0}
+        w.block(v(5.41*s,0.043,-32.0),v(3.43,0.178,82.0),0x6a6771,slab)
+        w.block(v(3.56*s,0.0007,-32.0),v(0.26,0.0014,82.0),0x433e43,WALL)
+        w.block(v(3.18*s,0.001,-32.0),v(0.107,0.002,82.0),bone,road)
+        for i in 0u64..68u64 {
+            let z=8.36-1.19*i.to_f64()
+            let color=if i%3==0 {0x7d7773u32} else {0x5a5552u32}
+            w.place(w.rounded,v(s*3.68,0.083,z),v(0.22,0.164,1.173),0.0,color,WALL)
+            if i%7==3 {
+                w.block(v(s*3.46,0.0068,z),v(0.352,0.011,0.681),BLACK,TRIM)
+                for k in 0u64..13u64 {
+                    w.block(v(s*3.47,0.014,z-0.31+0.049*k.to_f64()),v(0.342,0.009,0.021),0x716966,TRIM)
+                }
+            }
+        }
+        // Short bollards with retroreflective bands.
+        for i in 0u64..13u64 {
+            let p=v(s*3.9,0.13,4.32-3.72*i.to_f64())
+            w.beam(p,p.add(v(0.0,0.73,0.0)),0.071,IRON,TRIM)
+            w.beam(p,p.add(v(0.0,0.084,0.0)),0.114,IRON,TRIM)
+            for k in 0u64..2u64 {
+                let b=p.add(v(0.0,0.54+0.119*k.to_f64(),0.0))
+                w.beam(b,b.add(v(0.0,0.046,0.0)),0.073,0xc79955,PAINT)
+            }
+        }
+    }
+    for i in 0u64..16u64 {
+        let z=5.17-5.06*i.to_f64()
+        if i==2 || i==5 {continue}
+        w.block(v(-0.14,0.0012,z),v(0.091,0.0024,2.14),0xc4a767,road)
+        w.block(v(0.099,0.0012,z),v(0.091,0.0024,2.14),0xc4a767,road)
+        w.place(w.rounded,v(0.0,0.015,z+0.97),v(0.077,0.031,0.083),0.0,0x8c8167,TRIM)
+        w.emitter(game2d.render3d.Pose {pos:v(0.0,0.021,z+1.018)},v(0.067,0.017,0.007),PEACH,0.51)
+    }
+    for i in 0u64..2u64 {
+        let z=if i==0 {-5.6} else {-20.11}
+        for j in 0u64..11u64 {
+            let x=j.to_f64()*0.558-2.79
+            let tint=if j%3==0 {0xa8a098u32} else {bone}
+            w.block(v(x,0.00169,z),v(0.32,0.0034,2.78),tint,road)
+            for k in 0u64..7u64 {
+                let p=v(x+rng.range(-0.111,0.111),0.00387,z+rng.range(-1.32,1.32))
+                w.block(p,v(rng.range(0.037,0.099),0.001,rng.range(0.04,0.19)),0x514958,road)
+            }
+        }
+        w.block(v(-1.64,0.0012,z+2.01),v(2.94,0.0024,0.211),bone,road)
+    }
+    // Raised manhole rim, cast iron radial ribs and drilled slots.
+    let p=v(-2.01,0.003,4.79)
+    w.rim(p,0.367,0.411,0.016,0.005,54,0x897362,TRIM)
+    w.rim(p,0.0,0.362,0.014,0.005,54,0x403e44,TRIM)
+    for i in 0u64..26u64 {
+        let a=TAU*i.to_f64()/26.0
+        w.place(w.box_mesh,p.add(v(0.257*sin(a),0.009,0.257*cos(a))),v(0.032,0.01,0.163),a,0x72695f,TRIM)
+    }
+}
+
+
+// Street furniture. Distribution cables cross at several depths with a
+// different sag on each run. Keep the centre clear below the bridge.
+fn services(mut w: game2d.scenery.World) {
+    for s in 0u64..2u64 {
+        let d=if s==0 {-1.0} else {1.0}
+        let z=if s==0 {-2.83} else {-9.32}
+        for n in 0u64..4u64 {
+            let p=v(d*4.12,0.128,z-13.41*n.to_f64())
+            w.beam(p,p.add(v(0.0,12.42,0.0)),0.109,IRON,TRIM)
+            w.beam(p,p.add(v(0.0,1.075,0.0)),0.159,BLACK,TRIM)
+            for i in 0u64..12u64 {
+                let t=i.to_f64()
+                let a=p.add(v(0.0,1.19+t*0.64,0.0))
+                w.beam(a,a.add(v(0.0,0.046,0.0)),0.134,0x899097,TRIM)
+            }
+            w.place(w.rounded,p.add(v(-0.14*d,2.1,0.0)),v(0.274,0.612,0.441),0.0,0x62545c,TRIM)
+            let offset=v(-0.33*d,2.18,0.153)
+            w.emitter(game2d.render3d.Pose {pos:p.add(offset)},v(0.06,0.046,0.054),CYAN,1.37)
+            let arm=p.add(v(-1.96*d,5.07,0.0))
+            let base=p.add(v(0.0,4.53,0.0))
+            w.beam(base,arm,0.049,IRON,TRIM)
+            w.beam(arm.add(v(0.4*d,-0.1,0.0)),base.add(v(0.0,0.87,0.0)),0.021,IRON,TRIM)
+            w.place(w.rounded,arm,v(0.953,0.16,0.41),0.0,BLACK,TRIM)
+            let tint=if s==0 {0xffcf9au32} else {0x93d8ffu32}
+            w.emitter(game2d.render3d.Pose {pos:arm.add(v(0.0,-0.091,0.02))},v(0.81,0.057,0.342),tint,5.7)
+            for j in 0u64..3u64 {
+                let a=p.add(v(-0.82,8.35+0.89*j.to_f64(),0.0))
+                w.beam(a,a.add(v(1.64,0.0,0.0)),0.039,IRON,TRIM)
+                for k in 0u64..3u64 {
+                    let ins=a.add(v(0.128+0.687*k.to_f64(),0.0,0.0))
+                    let top=ins.add(v(0.0,0.24,0.0))
+                    w.beam(ins,top,0.061,0x44666a,PAINT)
+                    if n<3 && j==0 {
+                        w.cable(top,top.add(v(0.0,0.0,-13.41)),0.71+0.216*k.to_f64(),0.014,15,BLACK)
+                    }
+                }
+            }
+        }
+    }
+    for i in 0u64..4u64 {
+        let z=-2.83-13.41*i.to_f64()
+        for j in 0u64..4u64 {
+            let n=j.to_f64()
+            let a=v(-4.12,8.28+0.37*n,z)
+            let b=v(4.12,8.76+0.18*n,z-6.49)
+            w.cable(a,b,1.232+0.363*n,0.013+0.004*n,19,BLACK)
+        }
+    }
+    // A compact signal at the first junction.
+    let signal=game2d.render3d.Pose {pos:v(3.84,3.54,-8.84)}
+    panel(mut w,signal,v(0.0,0.0,0.0),v(0.43,1.27,0.31),BLACK,TRIM)
+    w.beam(signal.pos,v(4.12,3.54,-9.32),0.041,IRON,TRIM)
+    for i in 0u64..3u64 {
+        let y=0.391-0.391*i.to_f64()
+        let lamp=signal.child(game2d.render3d.Pose.at(v(0.0,y,0.178),0.0,TAU*0.25,0.0))
+        w.add(w.rod,lamp.scaled(v(0.147,0.094,0.147)),if i==0 {0xff1a17} else {0x444652},0,if i==0 {3.8} else {0.0})
+        panel(mut w,signal,v(0.0,y+0.17,0.257),v(0.397,0.032,0.24),IRON,TRIM)
+    }
+    w.lights.push(game2d.render3d.Light {position:v(-2.16,4.94,-2.83),color:v(1.0,0.57,0.29),intensity:66.0,
+        radius:9.3,direction:v(0.31,-1.0,0.11),cone:0.73})
+    w.lights.push(game2d.render3d.Light {position:v(2.16,4.94,-9.32),color:v(0.32,0.68,1.0),intensity:94.0,
+        radius:10.4,direction:v(-0.19,-1.0,0.23),cone:0.74})
+    let _=w.light(v(-4.51,2.43,-11.68),v(1.0,0.012,0.124),41.0,12.0)
+    let _=w.light(v(4.21,1.71,2.31),v(0.024,0.61,1.0),31.0,9.0)
+    let _=w.light(v(-4.39,1.98,3.46),v(1.0,0.237,0.061),26.0,8.9)
+    let _=w.light(v(0.0,3.63,-25.58),v(0.64,0.046,0.172),67.0,12.7)
+}
+
+
+// The canopy has a different sag at each rib and between ribs. Smooth
+// meridians and a scalloped edge keep its silhouette legible in reflection.
+fn parasol_point(a: f64,t: f64) -> game2d.math3d.Vec3 {
+    let rib=abs(sin(a*5.0))
+    let edge=1.0-0.65*rib
+    let r=t*(0.736+0.044*edge)
+    let drop=(0.279+0.044*edge)*t*t+0.054*t
+    v(r*sin(a),-drop,r*cos(a))
+}
+fn parasol_surface(a: f64,t: f64) -> game2d.render3d.SurfacePoint {
+    let p=parasol_point(a,t)
+    let ta=parasol_point(a+0.015,t).sub(parasol_point(a-0.015,t))
+    let t0=if t<0.02 {0.0} else {t-0.015}
+    let t1=if t>0.98 {1.0} else {t+0.015}
+    let tr=parasol_point(a,t1).sub(parasol_point(a,t0))
+    let n=tr.cross(ta).normalized()
+    let normal=if n.len_sq()<0.5 {v(0.0,1.0,0.0)} else if n.y<0.0 {n.scale(-1.0)} else {n}
+    game2d.render3d.SurfacePoint {p,n:normal}
+}
+fn pedestrian(mut w: game2d.scenery.World,mut traffic: StreetMotion,base: game2d.render3d.Pose,cloth: u32,
+              shade: u32,glow: f64,stride: f64,hero: bool) {
+    let coat_sides=if hero {48u64} else {20u64}
+    let shoe_mesh=if hero {w.bank.beveled(v(1.0,1.0,1.0),0.36,4)} else {w.rounded}
+    let bag_mesh=if hero {w.bank.beveled(v(1.0,1.0,1.0),0.19,4)} else {w.rounded}
+    let hood=base.point(v(0.0,1.596,-0.043))
+    let raincoat=w.bank.turned(coat_sides,
+        [0.49f64,0.52,0.64,0.771,0.88,0.98,1.118,1.24,1.353,1.436,1.502,1.552,1.568],
+        [0.242,0.268,0.248,0.228,0.219,0.206,0.192,0.214,0.236,0.228,0.158,0.106,0.088])
+    w.add(raincoat,base.scaled(v(1.0,1.0,0.723)),cloth,8,0.0)
+    // Contoured draped hood and raised raincoat collar.
+    if hero {
+        let head_shell=w.bank.sphere(32,20)
+        w.place(head_shell,hood,v(0.287,0.366,0.323),0.0,0x211c23,8)
+        let cowl=w.bank.turned(36,[1.46,1.52,1.6,1.69,1.76,1.79],[0.155,0.185,0.192,0.174,0.118,0.0])
+        w.add(cowl,base.child(game2d.render3d.Pose {pos:v(0.0,0.0,0.025)}).scaled(v(1.0,1.0,1.08)),cloth,8,0.0)
+    } else {
+        w.place(w.ball,hood,v(0.287,0.366,0.323),0.0,0x211c23,8)
+        w.place(w.ball,base.point(v(0.0,1.516,0.038)),v(0.374,0.192,0.343),0.0,cloth,8)
+    }
+    for i in 0u64..2u64 {
+        let s=if i==0 {-1.0} else {1.0}
+        let knee=base.point(v(s*0.1,0.502,s*0.478*stride-0.069))
+        let ankle=base.point(v(s*0.124,0.114,s*stride))
+        w.beam(base.point(v(s*0.114,0.91,0.0)),knee,0.095,BLACK,8)
+        w.beam(knee,ankle,0.066,BLACK,8)
+        w.place(w.ball,knee,v(0.155,0.20,0.155),0.0,BLACK,8)
+        let shoe=base.child(game2d.render3d.Pose {pos:v(s*0.124,0.078,s*stride-0.05)})
+        w.add(shoe_mesh,shoe.scaled(v(0.114,0.104,0.286)),0x35222a,game2d.render3d.RUBBER,0.0)
+        if hero {
+            let cuff=base.child(game2d.render3d.Pose {pos:v(s*0.124,0.15,s*stride+0.008)})
+            w.add(w.rod,cuff.scaled(v(0.062,0.13,0.066)),0x2a1d24,game2d.render3d.RUBBER,0.0)
+        }
+        let sole=shoe.child(game2d.render3d.Pose {pos:v(0.0,-0.048,0.0)})
+        w.add(shoe_mesh,sole.scaled(v(0.12,0.036,0.298)),0x12141f,TRIM,0.0)
+        let arm=base.point(v(s*0.191,1.39,0.0))
+        let elbow=base.point(v(s*0.273,1.127,-0.011))
+        let hand=if i==0 {base.point(v(-0.28,0.881,-0.118))} else {base.point(v(0.227,1.222,-0.293))}
+        w.place(w.ball,arm,v(0.182,0.174,0.196),0.0,cloth,8)
+        w.beam(arm,elbow,0.088,cloth,8)
+        w.place(w.ball,elbow,v(0.172,0.195,0.172),0.0,cloth,8)
+        w.beam(elbow,hand,0.074,cloth,8)
+        w.place(w.ball,hand,v(0.104,0.142,0.122),0.0,BLACK,8)
+        w.beam(base.point(v(s*0.113,1.439,0.069)),base.point(v(s*0.148,1.011,0.092)),0.029,BLACK,8)
+    }
+    let satchel=base.child(game2d.render3d.Pose {pos:v(0.0,1.164,0.165)})
+    w.add(bag_mesh,satchel.scaled(v(0.336,0.443,0.176)),0x2d3b52,game2d.render3d.RUBBER,0.0)
+    w.add(bag_mesh,satchel.child(game2d.render3d.Pose {pos:v(0.0,0.118,0.084)}).scaled(v(0.312,0.142,0.056)),0x72594d,8,0.0)
+    if hero {
+        w.add(bag_mesh,satchel.child(game2d.render3d.Pose {pos:v(0.0,-0.085,0.092)}).scaled(v(0.26,0.15,0.052)),0x222d40,game2d.render3d.RUBBER,0.0)
+    }
+    lit_panel(mut w,satchel,v(0.0,-0.074,0.116),v(0.113,0.023,0.02),0xfcb555,0.22)
+    let start=w.scene.objects.len()
+    let handle=base.point(v(0.227,1.222,-0.293))
+    let top=base.point(v(0.091,2.224,0.041))
+    let frame=game2d.render3d.Pose.between(handle,top,base.z)
+    frame.pos=top
+    w.beam(handle.offset(frame.y,-0.132),top.offset(frame.y,0.063),0.013,BLACK,TRIM)
+    let segs=if hero {80u64} else {40u64}
+    let rings=if hero {10u64} else {5u64}
+    let first=w.bank.start()
+    for i in 0u64..segs {
+        let a=TAU*i.to_f64()/segs.to_f64()
+        let b=TAU*(i+1).to_f64()/segs.to_f64()
+        for j in 0u64..rings {
+            let t=j.to_f64()/rings.to_f64()
+            let u=(j+1).to_f64()/rings.to_f64()
+            w.bank.patch(parasol_surface(a,t),parasol_surface(a,u),parasol_surface(b,u),parasol_surface(b,t))
+        }
+        let p=frame.point(parasol_point(a,1.0))
+        if i%(segs/10)==0 {
+            let joint=frame.point(parasol_point(a,0.63)).offset(frame.y,-0.009)
+            w.beam(p.offset(frame.y,-0.013),joint,0.005,BLACK,TRIM)
+            w.beam(top.offset(frame.y,-0.412),joint,0.005,BLACK,TRIM)
+            w.place(w.ball,p,v(0.025,0.025,0.025),0.0,BLACK,TRIM)
+        }
+        if hero {w.beam(p,frame.point(parasol_point(b,1.0)),0.007,BLACK,TRIM)}
+    }
+    let canopy=w.bank.finish(first)
+    w.add(canopy,frame,shade,PAINT,glow)
+    let group=w.scene.take_group(start,handle)
+    traffic.umbrellas.push(RainShelter {canopy:move group,hand:handle})
+}
+
+fn night_walk(mut w: game2d.scenery.World,mut traffic: StreetMotion) {
+    pedestrian(mut w,mut traffic,game2d.render3d.Pose.at(v(1.21,0.0,1.82),0.354,0.0,0.0),
+        0x48576a,0xffb226,0.195,0.17,true)
+    pedestrian(mut w,mut traffic,game2d.render3d.Pose.at(v(-4.37,0.132,-8.15),-0.15,0.0,0.0),
+        0x554937,0x50365e,0.026,0.13,false)
+    pedestrian(mut w,mut traffic,game2d.render3d.Pose.at(v(3.21,0.0,-14.62),0.56,0.0,0.0),
+        0x233541,0xff2a39,0.14,0.196,true)
+    pedestrian(mut w,mut traffic,game2d.render3d.Pose.at(v(0.74,0.0,-20.4),-1.42,0.0,0.0),
+        0x33231f,0x4f87bc,0.057,0.21,false)
+}
+
+// Train cars and umbrella hubs are independent rigid assemblies. Evaluating
+// from absolute simulation time keeps captures identical after a seek.
+struct RainShelter {
+    canopy: game2d.render3d.RigidGroup
+    hand: game2d.math3d.Vec3
+}
+struct StreetMotion {
+    cars: Vec<game2d.render3d.RigidGroup> = []
+    umbrellas: Vec<RainShelter> = []
+}
+fn StreetMotion.bind(mut traffic: StreetMotion,mut packed: Vec<f32>) {
+    for car in mut traffic.cars {let _=car.bind(mut packed)}
+    for item in mut traffic.umbrellas {let _=item.canopy.bind(mut packed)}
+}
+fn StreetMotion.apply(traffic: StreetMotion,mut packed: [f32],time: f64) {
+    for i in 0u64..traffic.cars.len() {
+        let travel=6.59-12.0*i.to_f64()+time*6.4
+        let x=travel-96.0*std.f64.floor((travel+48.0)/96.0)
+        let _=traffic.cars[i].place(mut packed,game2d.render3d.Pose {pos:v(x,0.0,0.0)})
+    }
+    for item in traffic.umbrellas {
+        let wind=time*1.631+0.293*item.hand.z
+        let roll=0.038*sin(wind)+0.017*sin(wind*4.32)
+        let pitch=0.049*sin(wind*0.64)+0.014*sin(wind*4.11)
+        let _=item.canopy.place(mut packed,game2d.render3d.Pose.at(item.hand,0.14*sin(wind*0.82),pitch,roll))
+    }
+}
+
+
+// Sculpted Japanese sedan body with smooth lofted fenders, hood crown,
+// curved greenhouse, torus tires and recessed multi-spoke alloy wheels.
+// Shared across all taxis so high-poly curvature costs almost no extra bank memory.
+fn cab_hull_point(z: f64,a: f64) -> game2d.math3d.Vec3 {
+    // Lengthwise profile z in [-2.18, 2.22] (+Z is front nose).
+    let front=smooth(1.15,2.22,z)
+    let rear=smooth(-1.35,-2.18,z)
+    let nose_taper=1.0-0.16*front*front-0.11*rear*rear
+    let half_w=0.93*nose_taper
+    let belt=0.93-0.21*front*front-0.06*rear*rear
+    let belly=0.25+0.09*front*front+0.11*rear*rear
+    // Wheel-arch flare bulge over front (z=1.35) and rear (z=-1.33) axles.
+    let fw=exp_bump(z-1.35,0.44)
+    let rw=exp_bump(z+1.33,0.44)
+    let flare=0.042*(fw+rw)
+    // Cross-section superellipse around angle a in [0, TAU].
+    let cx=sin(a)
+    let cy=cos(a)
+    let sx=if cx<0.0 {-1.0} else {1.0}
+    let sy=if cy<0.0 {-1.0} else {1.0}
+    let ax=abs(cx)
+    let ay=abs(cy)
+    // Tighter shoulders on top, tucked rocker panel underneath.
+    let p_exp=if cy>0.0 {0.42} else {0.58}
+    let ux=sx*std.f64.pow(ax,p_exp)
+    let uy=sy*std.f64.pow(ay,p_exp)
+    let crown=if cy>0.0 {0.045*(1.0-ax*ax)*(1.0-0.5*front)} else {0.0}
+    let x=ux*(half_w+flare*(0.5+0.5*abs(cx)))*(if cy>0.2 {1.0-0.08*cy} else {1.0})
+    let y=mix(belly,belt,0.5+0.5*uy)+crown
+    v(x,y,z)
+}
+fn exp_bump(d: f64,w: f64) -> f64 {
+    let t=d/w
+    std.f64.exp(-t*t)
+}
+fn cab_hull_surface(z: f64,a: f64) -> game2d.render3d.SurfacePoint {
+    let p=cab_hull_point(z,a)
+    let dz=cab_hull_point(z+0.025,a).sub(cab_hull_point(z-0.025,a))
+    let da=cab_hull_point(z,a+0.03).sub(cab_hull_point(z,a-0.03))
+    let n=dz.cross(da).normalized()
+    let center=v(0.0,0.58,z)
+    let normal=if n.len_sq()<0.5 {p.sub(center).normalized()} else if n.dot(p.sub(center))<0.0 {n.scale(-1.0)} else {n}
+    game2d.render3d.SurfacePoint {p,n:normal}
+}
+fn cab_glass_point(z: f64,a: f64) -> game2d.math3d.Vec3 {
+    // Greenhouse z in [-1.52, 1.16], smoothly raked front windshield and rear glass.
+    let front=smooth(0.45,1.16,z)
+    let rear=smooth(-0.98,-1.52,z)
+    let half_w=0.84*(1.0-0.14*front-0.12*rear)
+    let top_w=0.68*(1.0-0.12*front-0.1*rear)
+    let top_y=1.50-0.55*front*front-0.52*rear*rear
+    let base_y=0.89
+    let cx=sin(a)
+    let cy=cos(a)
+    let u=clamp(0.5+0.5*cy,0.0,1.0)
+    let w_at=mix(half_w,top_w,u*u)
+    let sx=if cx<0.0 {-1.0} else {1.0}
+    let x=sx*std.f64.pow(abs(cx),0.45)*w_at
+    let y=mix(base_y,top_y,std.f64.pow(u,0.62))+0.035*(1.0-cx*cx)*u
+    v(x,y,z)
+}
+fn cab_glass_surface(z: f64,a: f64) -> game2d.render3d.SurfacePoint {
+    let p=cab_glass_point(z,a)
+    let dz=cab_glass_point(z+0.02,a).sub(cab_glass_point(z-0.02,a))
+    let da=cab_glass_point(z,a+0.03).sub(cab_glass_point(z,a-0.03))
+    let n=dz.cross(da).normalized()
+    let center=v(0.0,1.05,z)
+    let normal=if n.len_sq()<0.5 {v(0.0,1.0,0.0)} else if n.dot(p.sub(center))<0.0 {n.scale(-1.0)} else {n}
+    game2d.render3d.SurfacePoint {p,n:normal}
+}
+
+struct CabMeshes {
+    hull: game2d.render3d.Mesh
+    greenhouse: game2d.render3d.Mesh
+    roof: game2d.render3d.Mesh
+    bumper: game2d.render3d.Mesh
+    tire: game2d.render3d.Mesh
+    rim_barrel: game2d.render3d.Mesh
+    hub: game2d.render3d.Mesh
+    sign_cap: game2d.render3d.Mesh
+}
+fn build_cab_meshes(mut w: game2d.scenery.World) -> CabMeshes {
+    // 1. Lofted sedan body with closed rounded front/rear caps.
+    let h0=w.bank.start()
+    let nz=30u64
+    let na=32u64
+    for iz in 0u64..nz {
+        let z0=mix(-2.16,2.20,iz.to_f64()/nz.to_f64())
+        let z1=mix(-2.16,2.20,(iz+1).to_f64()/nz.to_f64())
+        for ia in 0u64..na {
+            let a0=TAU*ia.to_f64()/na.to_f64()
+            let a1=TAU*(ia+1).to_f64()/na.to_f64()
+            w.bank.patch(cab_hull_surface(z0,a0),cab_hull_surface(z1,a0),
+                cab_hull_surface(z1,a1),cab_hull_surface(z0,a1))
+        }
+    }
+    // Close front (+Z) and rear (-Z) fascias smoothly.
+    for end in 0u64..2u64 {
+        let z=if end==0 {2.20} else {-2.16}
+        let n=v(0.0,0.0,if end==0 {1.0} else {-1.0})
+        let center=game2d.render3d.SurfacePoint {p:v(0.0,0.56,z+0.03*n.z),n}
+        for ia in 0u64..na {
+            let a0=TAU*ia.to_f64()/na.to_f64()
+            let a1=TAU*(ia+1).to_f64()/na.to_f64()
+            let p0=cab_hull_surface(z,a0)
+            let p1=cab_hull_surface(z,a1)
+            if end==0 {
+                w.bank.surface_point(center)
+                w.bank.surface_point(p1)
+                w.bank.surface_point(p0)
+            } else {
+                w.bank.surface_point(center)
+                w.bank.surface_point(p0)
+                w.bank.surface_point(p1)
+            }
+        }
+    }
+    let hull=w.bank.finish(h0)
+    // 2. Curved greenhouse glass.
+    let g0=w.bank.start()
+    let gnz=20u64
+    let gna=28u64
+    for iz in 0u64..gnz {
+        let z0=mix(-1.50,1.14,iz.to_f64()/gnz.to_f64())
+        let z1=mix(-1.50,1.14,(iz+1).to_f64()/gnz.to_f64())
+        for ia in 0u64..gna {
+            let a0=mix(-TAU*0.26,TAU*0.26,ia.to_f64()/gna.to_f64())
+            let a1=mix(-TAU*0.26,TAU*0.26,(ia+1).to_f64()/gna.to_f64())
+            w.bank.patch(cab_glass_surface(z0,a0),cab_glass_surface(z1,a0),
+                cab_glass_surface(z1,a1),cab_glass_surface(z0,a1))
+        }
+    }
+    let greenhouse=w.bank.finish(g0)
+    let roof=w.bank.beveled(v(1.26,0.095,1.44),0.044,4)
+    let bumper=w.bank.beveled(v(1.86,0.22,0.34),0.075,4)
+    let tire=w.bank.torus(40,14,0.265,0.088)
+    let rim_barrel=w.bank.turned(36,[-0.095,-0.095,0.095,0.095],[0.0,0.205,0.205,0.0])
+    let hub=w.bank.turned(28,[-0.11,-0.11,0.11,0.11],[0.0,0.072,0.072,0.0])
+    let sign_cap=w.bank.beveled(v(0.46,0.15,0.24),0.055,4)
+    CabMeshes {hull,greenhouse,roof,bumper,tire,rim_barrel,hub,sign_cap}
+}
+
+fn cab(mut w: game2d.scenery.World,m: CabMeshes,axis: game2d.render3d.Pose,paint: u32) {
+    w.add(m.hull,axis,paint,PAINT,0.0)
+    w.add(m.greenhouse,axis,0x1c2f42,PANE,0.0)
+    w.add(m.roof,axis.child(game2d.render3d.Pose {pos:v(0.0,1.468,-0.25)}),paint,PAINT,0.0)
+    // Lower skirt and rounded front/rear bumpers.
+    panel(mut w,axis,v(0.0,0.28,0.0),v(1.76,0.14,3.88),IRON,TRIM)
+    w.add(m.bumper,axis.child(game2d.render3d.Pose {pos:v(0.0,0.37,2.08)}),0x222733,TRIM,0.0)
+    w.add(m.bumper,axis.child(game2d.render3d.Pose {pos:v(0.0,0.39,-2.04)}),0x222733,TRIM,0.0)
+    // Glowing aerodynamic roof taxi lantern.
+    w.add(m.sign_cap,axis.child(game2d.render3d.Pose {pos:v(0.0,1.625,0.12)}),PEACH,0,2.85)
+    // Front chrome radiator grille recess and slats.
+    panel(mut w,axis,v(0.0,0.59,2.19),v(0.86,0.24,0.06),BLACK,TRIM)
+    for i in 0u64..4u64 {
+        panel(mut w,axis,v(0.0,0.51+0.054*i.to_f64(),2.225),v(0.8,0.018,0.022),0x9aa4b0,TRIM)
+    }
+    panel(mut w,axis,v(0.0,0.38,2.255),v(0.4,0.14,0.02),0xe2dcca,0)
+    panel(mut w,axis,v(0.0,0.54,-2.185),v(0.4,0.14,0.02),0xe2dcca,0)
+    for i in 0u64..2u64 {
+        let s=if i==0 {-1.0} else {1.0}
+        let x=0.72*s
+        // A, B and C roof pillars + wing mirrors + door handles.
+        w.beam(axis.point(v(0.66*s,1.49,0.5)),axis.point(v(0.81*s,0.92,1.12)),0.036,paint,PAINT)
+        w.beam(axis.point(v(0.68*s,1.49,-0.2)),axis.point(v(0.82*s,0.92,-0.22)),0.034,BLACK,TRIM)
+        w.beam(axis.point(v(0.65*s,1.49,-0.94)),axis.point(v(0.80*s,0.92,-1.44)),0.044,paint,PAINT)
+        w.beam(axis.point(v(0.84*s,0.96,0.72)),axis.point(v(0.99*s,1.01,0.68)),0.026,BLACK,TRIM)
+        w.add(w.rounded,axis.child(game2d.render3d.Pose {pos:v(1.03*s,1.02,0.66)}).scaled(v(0.18,0.11,0.14)),paint,PAINT,0.0)
+        panel(mut w,axis,v(0.935*s,0.79,0.12),v(0.03,0.035,0.14),0x9aa2ad,TRIM)
+        panel(mut w,axis,v(0.935*s,0.79,-0.72),v(0.03,0.035,0.14),0x9aa2ad,TRIM)
+        // Multi-element headlights, amber indicators, lower fogs, wrap-around LED taillights & exhausts.
+        lit_panel(mut w,axis,v(0.62*s,0.66,2.19),v(0.36,0.11,0.05),0xdcf6ff,6.5)
+        lit_panel(mut w,axis,v(0.83*s,0.64,2.15),v(0.07,0.13,0.08),0xff8616,2.1)
+        lit_panel(mut w,axis,v(x,0.38,2.24),v(0.17,0.052,0.036),0xbadeff,1.05)
+        lit_panel(mut w,axis,v(0.63*s,0.74,-2.165),v(0.46,0.095,0.065),0xff161a,5.1)
+        lit_panel(mut w,axis,v(0.86*s,0.74,-2.11),v(0.06,0.095,0.12),0xff161a,3.4)
+        w.beam(axis.point(v(0.58*s,0.28,-2.06)),axis.point(v(0.58*s,0.28,-2.22)),0.044,0x8a929e,TRIM)
+        // Sculpted torus rubber tires + recessed 10-spoke alloy rims + wheel arches.
+        for j in 0u64..2u64 {
+            let z=if j==0 {1.35} else {-1.33}
+            let wheel=axis.child(game2d.render3d.Pose.at(v(s*0.86,0.353,z),0.0,0.0,TAU*0.25))
+            w.add(m.tire,wheel,BLACK,game2d.render3d.RUBBER,0.0)
+            w.add(m.rim_barrel,wheel,0x282d35,TRIM,0.0)
+            w.add(m.hub,wheel,0xa8b0ba,TRIM,0.0)
+            for k in 0u64..10u64 {
+                let ang=TAU*k.to_f64()/10.0
+                let spoke_out=wheel.point(v(0.195*cos(ang),s*0.075,0.195*sin(ang)))
+                let spoke_in=wheel.point(v(0.055*cos(ang),s*0.092,0.055*sin(ang)))
+                w.beam(spoke_in,spoke_out,0.014,0xaab3be,TRIM)
+            }
+        }
+    }
+}
+fn taxis(mut w: game2d.scenery.World) {
+    let m=build_cab_meshes(mut w)
+    cab(mut w,m,game2d.render3d.Pose.at(v(-1.68,0.0,-11.42),0.019,0.0,0.0),0x852d2b)
+    cab(mut w,m,game2d.render3d.Pose.at(v(1.71,0.0,-34.17),TAU*0.5,0.0,0.0),0x123541)
+}
+
+
+// A delivery bicycle propped against the kerb. Its open frame and spokes
+// make high-frequency details particularly visible in motion.
+fn bicycle(mut w: game2d.scenery.World) {
+    let pose=game2d.render3d.Pose.at(v(-4.37,0.468,1.98),-0.877,-0.084,0.0)
+    let paint=0xe45121u32
+    let tire=w.bank.torus(40,8,0.31,0.029)
+    let rim=w.bank.torus(40,6,0.277,0.012)
+    for i in 0u64..2u64 {
+        let x=if i==0 {-0.54} else {0.54}
+        let wheel=pose.child(game2d.render3d.Pose.at(v(x,0.0,0.0),0.0,TAU*0.25,0.0))
+        w.add(tire,wheel,BLACK,game2d.render3d.RUBBER,0.0)
+        w.add(rim,wheel,0x8992a1,TRIM,0.0)
+        for j in 0u64..16u64 {
+            let a=TAU*j.to_f64()/16.0
+            let end=wheel.point(v(0.282*sin(a),0.0,0.282*cos(a)))
+            w.beam(wheel.pos,end,0.0029,0x796969,TRIM)
+        }
+    }
+    let a=pose.point(v(-0.54,0.0,0.0))
+    let b=pose.point(v(-0.1,0.027,0.0))
+    let c=pose.point(v(-0.22,0.427,0.0))
+    let d=pose.point(v(0.326,0.463,0.0))
+    let e=pose.point(v(0.378,0.318,0.0))
+    let f=pose.point(v(0.54,0.0,0.0))
+    w.beam(a,b,0.014,paint,PAINT)
+    w.beam(a,c,0.013,paint,PAINT)
+    w.beam(b,c,0.025,paint,PAINT)
+    w.beam(c,d,0.019,paint,PAINT)
+    w.beam(b,e,0.029,paint,PAINT)
+    w.beam(d,e,0.024,paint,PAINT)
+    w.beam(e,f,0.021,IRON,TRIM)
+    w.beam(c,pose.point(v(-0.26,0.643,0.0)),0.014,IRON,TRIM)
+    w.beam(d,pose.point(v(0.306,0.679,0.0)),0.017,IRON,TRIM)
+    panel(mut w,pose,v(-0.261,0.654,0.0),v(0.215,0.054,0.143),BLACK,TRIM)
+    panel(mut w,pose,v(0.306,0.679,0.0),v(0.039,0.039,0.614),IRON,TRIM)
+    let box=pose.child(game2d.render3d.Pose {pos:v(-0.56,0.578,0.0)})
+    w.add(w.rounded,box.scaled(v(0.43,0.384,0.41)),0x4b4441,8,0.0)
+    panel(mut w,box,v(0.0,0.123,0.0),v(0.449,0.093,0.423),paint,8)
+    lit_panel(mut w,box,v(-0.22,0.04,0.0),v(0.013,0.072,0.149),PINK,1.03)
+    w.beam(b,pose.point(v(-0.173,-0.34,0.173)),0.013,BLACK,TRIM)
+}

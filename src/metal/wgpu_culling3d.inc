@@ -116,6 +116,7 @@ static inline bool inOrthoBox3d(const OrthoBox3d *o, g2_v3 c, g2_v3 ext, float t
 typedef struct {
     size_t camOpaqueCount;
     size_t camDiscardCount;
+    size_t mirrorCount;
     size_t nearShadowCount;
     size_t farShadowCount;
     size_t hudCount;
@@ -133,7 +134,8 @@ typedef struct {
 static CullCounts3d cullAll3d(const float *mesh, const float *items, size_t count,
                               const Post3D *post, const float *nearVPMat, const float *farVPMat,
                               float *camOpaqueOut, float *camDiscardOut,
-                              float *nearOut, float *farOut, float *hudOut) {
+                              float *nearOut, float *farOut, float *hudOut,
+                              float *mirrorOut, float level) {
     CullCounts3d res;
     memset(&res, 0, sizeof(res));
     if (!count) return res;
@@ -141,6 +143,18 @@ static CullCounts3d cullAll3d(const float *mesh, const float *items, size_t coun
     g2_v4 camPlanes[6], camW;
     g2_v3 camAbs[6];
     extractFrustum3d(&post->vp, camPlanes, camAbs, &camW);
+    // The mirror projection has 12% overscan for refraction at image edges.
+    g2_v4 mirrorPlanes[6];
+    g2_v3 mirrorAbs[6];
+    if (mirrorOut) {
+        g2_m4 wideVP = post->vp;
+        g2_v4 unused;
+        float elements[16];
+        memcpy(elements, &wideVP, sizeof(elements));
+        for (int i = 0; i < 16; i += 4) { elements[i] *= .88f; elements[i+1] *= .88f; }
+        memcpy(&wideVP, elements, sizeof(elements));
+        extractFrustum3d(&wideVP, mirrorPlanes, mirrorAbs, &unused);
+    }
     g2_v3 camAbsW = v3_abs(v4_xyz(camW));
     g2_m4 nearVP, farVP;
     memcpy(&nearVP, nearVPMat, sizeof(nearVP));
@@ -202,6 +216,10 @@ static CullCounts3d cullAll3d(const float *mesh, const float *items, size_t coun
                 extent = v3_add(v3_scale(extent, 1.35f), v3_make(.25f, .25f, .25f));
             } else if (kind == 10) extent = v3_add(extent, v3_make(.36f, .36f, .36f));
 
+            else if (kind == 22) extent = v3_add(extent, v3_make(7.f, 11.f, 7.f)); // displacement at maximum swell
+            else if (kind == 17 || kind == 27) extent = v3_add(extent, v3_make(.32f, .16f, .32f));
+            else if (kind == 26) extent = v3_add(extent, v3_make(10.f, 12.f, 10.f));
+
             // 1. Shadow near frustum (3-axis ortho box test)
             g2_v3 c3 = v3_make(cx0, cx1, cx2);
             if (inOrthoBox3d(&nearBox, c3, extent, -.05f)) {
@@ -212,6 +230,17 @@ static CullCounts3d cullAll3d(const float *mesh, const float *items, size_t coun
             float maxExt = fmaxf(baseExt.x, fmaxf(baseExt.y, baseExt.z));
             if (maxExt >= 0.08f && inOrthoBox3d(&farBox, c3, extent, -.05f)) {
                 memcpy(farOut + 20 * res.farShadowCount++, item, 20 * sizeof(float));
+            }
+
+            // Reflect the AABB before testing the camera planes so objects
+            // outside the normal frustum still appear in the water. Skip
+            // the water itself and vegetation smaller than a few pixels.
+            if (mirrorOut && kind != 22 && kind != 28 && kind != 26 &&
+                cx1 + ex1 > level + .004f && !(kind >= 18 && kind <= 20 && cx1 + ex1 <= level + .34f)) {
+                g2_v4 reflected = v4_make(cx0, 2.f*level - cx1, cx2, 1.f);
+                if ((item[15] > 0.f || maxExt * post->pixelLens.z >= 3.f * v4_dot(camW, reflected)) &&
+                    inFrustum3d(mirrorPlanes, mirrorAbs, reflected, extent, -.08f))
+                    memcpy(mirrorOut + 20 * res.mirrorCount++, item, 20 * sizeof(float));
             }
 
             // 3. Camera frustum + occluders + LOD + Early-Z opaque promotion

@@ -7,6 +7,7 @@ Workspace {
         "src/vehicle"
         "src/sim3d"
         "src/render3d"
+        "src/scenery"
         "src/racing"
         "src/ecs"
         "src/physics2d"
@@ -28,6 +29,7 @@ Workspace {
         "examples/roost"
         "examples/sunder"
         "examples/skyward"
+        "examples/visuals"
         "examples/bloodfall"
         "tests"
     ]

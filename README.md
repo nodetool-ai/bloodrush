@@ -73,6 +73,7 @@ Every game is an example you can copy from. Each guide has its build steps, cont
 | [Sunbreak](examples/sunbreak/README.md) | Three surf modes, from barrel riding to open sea | Moving water, foam, procedural animation | Browser |
 | [Sunder](examples/sunder/README.md) | An aerial sword duel against a sky serpent | 2D sprites, effects, recorded runs | macOS, Linux, browser |
 | [Skyward](examples/skyward/README.md) | A seven-island 3D platformer | Character controller, level editor, [3D audio](src/audio3d/README.md) | macOS, Linux, [browser](platforms/web3d/README.md) |
+| [Visuals](examples/visuals/README.md) | Five procedural 3D flythrough scenes (`forest`, `valley`, `ocean`, `street`, `studio`) | Native 3D materials, compute sunbeams, planar reflections, [demo videos](examples/visuals/README.md), [benchmarks](examples/visuals/BENCHMARKS.md) | macOS, Linux |
 | [Ember Leap](docs/EXAMPLES_2D.md) | A small 2D platformer | **The best first read** | macOS, Linux |
 | [Formica](docs/EXAMPLES_2D.md) | An ant colony with a four-minute season | Many agents, live control | macOS, Linux |
 | [Chrono Dash](docs/EXAMPLES_2D.md) | A precision platformer with time rewind | Snapshots, ghosts, Apple shell | macOS, Linux, iOS |

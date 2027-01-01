@@ -1,0 +1,81 @@
+namespace game2d.scenery
+
+/// Paint a smooth shore-break mask into the second UV component of a water
+/// grid. Center is in mesh space. Overlap multiple ellipses for rough coasts.
+/// V = 0 leaves the open ocean unchanged, V = 1 creates persistent churn.
+pub fn World.shoal(mut w: World,mesh: game2d.render3d.Mesh,center: game2d.math3d.Vec3,
+                   radius_x: f64,radius_z: f64) -> bool {
+    if radius_x<=0.0 || radius_z<=0.0 || mesh.first>w.bank.start() ||
+        mesh.count==0 || mesh.count>w.bank.start()-mesh.first {return false}
+    for i in mesh.first..(mesh.first+mesh.count) {
+        let x=(w.bank.vertices[8*i].to_f64()-center.x)/radius_x
+        let z=(w.bank.vertices[8*i+2].to_f64()-center.z)/radius_z
+        let d=x*x+z*z
+        if d>=1.0 {continue}
+        let weight=(1.0-smooth(0.13,1.0,d)).to_f32()
+        if weight>w.bank.vertices[i*8+7] {w.bank.vertices[i*8+7]=weight}
+    }
+    true
+}
+
+/// Create a cloud of deterministic ballistic emitters. Place this mesh
+/// with translation only, material SPRAY, at the environment sea level.
+/// Raising it by up to one metre increases the splash near obstructions.
+/// A single instance serves the entire cloud. The shader computes the
+/// birth position, age, wind drift and ballistic trajectory of every drop.
+pub fn World.spindrift(mut w: World,seed: u32,count: u64,
+                       radius_x: f64,radius_z: f64) -> game2d.render3d.Mesh {
+    let first=w.bank.start()
+    if radius_x<=0.0 || radius_z<=0.0 {return w.bank.finish(first)}
+    let rng=game2d.math3d.Sampler {state:seed}
+    for _i in 0u64..count {
+        let angle=rng.range(0.0,TAU)
+        let r=std.f64.sqrt(rng.unit())
+        let x=std.f64.floor(64.0*radius_x*r*cos(angle)+0.5)/64.0
+        let z=std.f64.floor(64.0*radius_z*r*sin(angle)+0.5)/64.0
+        let size=rng.range(0.0016,0.0061)
+        w.bank.quad(v(x-size,0.0,z),v(x,-size,z),v(x+size,0.0,z),v(x,size,z))
+    }
+    w.bank.finish(first)
+}
+/// Sea stack with tilted bedding, joint erosion and a scalloped crown.
+/// The footprint is roughly a metre across with a buried quarter metre.
+pub fn World.basalt(mut w: World,seed: u32) -> game2d.render3d.Mesh {
+    let first=w.bank.start()
+    let rng=game2d.math3d.Sampler {state:seed}
+    let slope=rng.range(-0.49,0.49)
+    let lean=rng.range(-0.26,0.26)
+    let twist=rng.range(-0.38,0.38)
+    let beds=[-0.27f64,0.0,0.33,0.46,0.479,0.58,0.7,0.731,0.79,0.857,0.91,0.954,0.98,1.0]
+    let span=[0.58f64,0.59,0.553,0.496,0.462,0.473,0.457,0.414,0.436,0.402,0.371,0.331,0.223,0.091]
+    let sides=39u64
+    let points=Vec.with_capacity<game2d.math3d.Vec3>(sides*beds.len())
+    for i in 0u64..sides {
+        let angle=TAU*(i.to_f64()+rng.range(-0.25,0.25))/sides.to_f64()
+        let normal=dir(angle)
+        let joint=noise(normal.x*6.37,normal.z*6.37,seed)
+        let fracture=smooth(0.0,0.28,joint)
+        let distance=(0.79+0.13*joint+0.08*fracture)/(0.36+0.64*std.f64.max(abs(normal.x),abs(normal.z)))
+        for k in 0u64..beds.len() {
+            let h=beds[k]
+            let d=dir(angle+twist*h)
+            let scallop=noise(normal.x*5.31+h*8.14,normal.z*5.31+h*1.7,seed)
+            let erosion=noise(normal.x*9.67+h,normal.z*9.67+h*9.24,seed)
+            let side=span[k]*distance*(0.86+0.17*scallop+0.087*erosion)
+            let p=d.scale(side)
+            let lifted=h+slope*p.x+0.081*p.z+(scallop-0.5)*0.064+(joint-0.5)*span[k]*0.1
+            points.push(p.add(v(h*lean,lifted,0.0)))
+        }
+    }
+    let top=beds.len()-1
+    for i in 0u64..sides {
+        let j=i*beds.len()
+        let k=(i+1)%sides*beds.len()
+        for h in 1u64..beds.len() {
+            w.bank.quad(points[j+h-1],points[k+h-1],points[k+h],points[j+h])
+        }
+        w.bank.triangle(points[j+top],points[k+top],v(lean,1.0,0.0))
+        w.bank.triangle(points[k],points[j],v(0.0,-0.27,0.0))
+    }
+    w.bank.finish(first)
+}

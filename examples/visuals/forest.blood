@@ -1,0 +1,341 @@
+namespace game2d.visuals
+
+fn abs(x: f64) -> f64 {std.f64.abs(x)}
+fn mix(a: f64,b: f64,t: f64) -> f64 {a+(b-a)*t}
+fn clamp(x: f64,lo: f64,hi: f64) -> f64 {std.f64.clamp(x,lo,hi)}
+fn smooth(a: f64,b: f64,x: f64) -> f64 {
+    let t=clamp((x-a)/(b-a),0.0,1.0)
+    t*t*(3.0-2.0*t)
+}
+fn noise(x: f64,z: f64) -> f64 {game2d.scenery.noise(x,z,1732u32)}
+fn fbm(x: f64,z: f64) -> f64 {game2d.scenery.terrain_noise(x,z,25631u32)}
+fn path_x(z: f64) -> f64 {1.38*sin(0.384*z-0.3)+2.4*sin(0.157*z+1.23)-1.12}
+fn path_d(x: f64,z: f64) -> f64 {abs(x-path_x(z))+0.37*noise(x*1.57,z*1.57)}
+fn forest_y(x: f64,z: f64) -> f64 {
+    let d=path_d(x,z)
+    let hummock=fbm(x*0.374,z*0.374)
+    let roots=fbm(x*0.118+41.0,z*0.118)
+    let edge=smooth(0.86,2.1,d)
+    let trail=(hummock-0.561)*0.104+0.034*noise(1.7*x,1.7*z)
+    let rise=smooth(2.2,12.0,d)*(1.96*roots+1.06)
+    trail+rise+edge*(0.57*hummock+0.58*roots-0.29)+smooth(7.0,37.0,-z)*(4.21*roots+1.7)
+}
+fn soil(x: f64,z: f64) -> game2d.math3d.Vec3 {v(x,forest_y(x,z),z)}
+
+// A stone path lantern at the bend. The light passes through an open
+// hexagonal housing, with a second warm bounce just above the wet trail.
+fn forest_lantern(mut w: game2d.scenery.World,p: game2d.math3d.Vec3) {
+    let grey=0x93816au32
+    let dark=0x75664fu32
+    let stone=game2d.render3d.STONE
+    let pose=game2d.render3d.Pose.at(p,0.28,0.0,0.0)
+    let plinth=w.bank.turned(48,[-0.28,-0.28,-0.04,0.0,0.05,0.09,0.134,0.155,0.187,0.215,0.242,0.255,0.255],
+        [0.0,0.405,0.405,0.39,0.375,0.352,0.37,0.352,0.275,0.252,0.228,0.21,0.0])
+    let column=w.bank.turned(48,[0.224,0.26,0.29,0.312,0.335,0.36,0.388,0.44,0.62,0.69,0.718,0.743,0.758,0.778,0.812,0.845],
+        [0.198,0.19,0.179,0.168,0.162,0.136,0.142,0.129,0.118,0.116,0.138,0.128,0.148,0.162,0.195,0.226])
+    let base=w.bank.turned(48,[0.79,0.79,0.84,0.878,0.915,0.942,0.968,0.996,1.015,1.015],
+        [0.0,0.19,0.24,0.282,0.324,0.392,0.41,0.407,0.383,0.0])
+    // Smooth curved upturned stone pagoda roof (6-lobed concave eaves).
+    let roof_start=w.bank.start()
+    let roof_seg=72u64
+    let roof_rings=10u64
+    for i in 0u64..roof_seg {
+        let a0=TAU*i.to_f64()/roof_seg.to_f64()
+        let a1=TAU*(i+1).to_f64()/roof_seg.to_f64()
+        let l0=1.0+0.135*cos(6.0*a0)
+        let l1=1.0+0.135*cos(6.0*a1)
+        for j in 0u64..roof_rings {
+            let t0=j.to_f64()/roof_rings.to_f64()
+            let t1=(j+1).to_f64()/roof_rings.to_f64()
+            let r0=mix(0.11,0.615,t0)
+            let r1=mix(0.11,0.615,t1)
+            let y0=1.715-0.275*t0+0.075*t0*t0+0.032*t0*t0*cos(6.0*a0)
+            let y1=1.715-0.275*t1+0.075*t1*t1+0.032*t1*t1*cos(6.0*a0)
+            let y2=1.715-0.275*t1+0.075*t1*t1+0.032*t1*t1*cos(6.0*a1)
+            let y3=1.715-0.275*t0+0.075*t0*t0+0.032*t0*t0*cos(6.0*a1)
+            let p0=radial(a0,r0*l0,y0)
+            let p1=radial(a0,r1*l0,y1)
+            let p2=radial(a1,r1*l1,y2)
+            let p3=radial(a1,r0*l1,y3)
+            let n0=radial(a0,0.44-0.22*t0,0.9).normalized()
+            let n1=radial(a0,0.44-0.22*t1,0.9).normalized()
+            let n2=radial(a1,0.44-0.22*t1,0.9).normalized()
+            let n3=radial(a1,0.44-0.22*t0,0.9).normalized()
+            w.bank.patch(game2d.render3d.SurfacePoint {p:p0,n:n0},game2d.render3d.SurfacePoint {p:p1,n:n1},
+                game2d.render3d.SurfacePoint {p:p2,n:n2},game2d.render3d.SurfacePoint {p:p3,n:n3})
+        }
+        // Thick carved stone eaves soffit under the curved roof rim.
+        let p_out0=radial(a0,0.615*l0,1.515+0.032*cos(6.0*a0))
+        let p_out1=radial(a1,0.615*l1,1.515+0.032*cos(6.0*a1))
+        let p_lo0=radial(a0,0.585*l0,1.448+0.024*cos(6.0*a0))
+        let p_lo1=radial(a1,0.585*l1,1.448+0.024*cos(6.0*a1))
+        let p_in0=radial(a0,0.29*l0,1.415)
+        let p_in1=radial(a1,0.29*l1,1.415)
+        let ne0=radial(a0,0.92,-0.38).normalized()
+        let ne1=radial(a1,0.92,-0.38).normalized()
+        w.bank.patch(game2d.render3d.SurfacePoint {p:p_out0,n:ne0},game2d.render3d.SurfacePoint {p:p_lo0,n:ne0},
+            game2d.render3d.SurfacePoint {p:p_lo1,n:ne1},game2d.render3d.SurfacePoint {p:p_out1,n:ne1})
+        let dn=v(0.0,-1.0,0.0)
+        w.bank.patch(game2d.render3d.SurfacePoint {p:p_lo0,n:dn},game2d.render3d.SurfacePoint {p:p_in0,n:dn},
+            game2d.render3d.SurfacePoint {p:p_in1,n:dn},game2d.render3d.SurfacePoint {p:p_lo1,n:dn})
+    }
+    let roof=w.bank.finish(roof_start)
+    let finial=w.bank.turned(42,[1.682,1.72,1.755,1.78,1.805,1.835,1.868,1.903,1.94,1.978],
+        [0.174,0.168,0.112,0.092,0.105,0.114,0.096,0.062,0.028,0.0])
+    w.add(plinth,pose,dark,stone,0.0)
+    w.add(column,pose,grey,stone,0.0)
+    w.add(base,pose,dark,stone,0.0)
+    w.add(roof,pose,dark,stone,0.0)
+    w.add(finial,pose,grey,stone,0.0)
+    let moss=w.tuft(8243,21)
+    let rng=game2d.math3d.Sampler {state:18791u32}
+    for i in 0u64..6u64 {
+        let a=i.to_f64()*TAU/6.0
+        let post=game2d.render3d.Pose.at(radial(a,0.269,1.201),a,0.0,0.0)
+        w.add(w.rounded,pose.child(post).scaled(v(0.097,0.396,0.094)),grey,stone,0.0)
+        let shutter=game2d.render3d.Pose.at(radial(a+TAU/12.0,0.165,1.201),a+TAU/12.0,0.0,0.0)
+        w.add(w.box_mesh,pose.child(shutter).scaled(v(0.192,0.34,0.016)),0xff9432,0,2.18)
+        for k in 0u64..2u64 {
+            let slat=game2d.render3d.Pose.at(radial(a+TAU/12.0,0.187,1.123+0.157*k.to_f64()),a+TAU/12.0,0.0,0.0)
+            w.add(w.box_mesh,pose.child(slat).scaled(v(0.24,0.014,0.014)),0x51412e,0,0.0)
+        }
+        for k in 0u64..2u64 {
+            let y=if k==0 {1.048} else {1.361}
+            let trim=game2d.render3d.Pose.at(radial(a,0.264,y),a,0.0,0.0)
+            w.add(w.rounded,pose.child(trim).scaled(v(0.149,0.074,0.117)),grey,stone,0.0)
+        }
+        let edge=pose.point(radial(a,0.568,1.531))
+        let spine=pose.point(radial(a,0.14,1.678))
+        w.beam(edge,spine,0.029,dark,stone)
+        let wedge=pose.point(radial(a,0.565,1.566))
+        w.beam(edge,wedge,0.042,dark,stone)
+        // Moss collects in sparse clumps along the eaves and in the foot.
+        for j in 0u64..39u64 {
+            let u=rng.unit()
+            let angle=a+TAU*u/6.0
+            let r=rng.range(0.32,0.54)*(1.0-0.12*sin(3.14*u))
+            let eave=pose.point(radial(angle,r,1.554-0.21*(r-0.41)-0.027*sin(3.14*u)))
+            let m=if j<24 {eave} else {pose.point(radial(angle,r*0.72,0.146))}
+            let h=rng.range(0.025,0.079)
+            if noise(m.x*8.0,m.z*8.0)>0.38 {
+                w.place(moss,m,v(0.115,h,0.095),angle,0x789037,game2d.render3d.REEDS)
+            }
+        }
+    }
+    let light=p.add(v(0.0,1.203,0.0))
+    let shade=w.bank.turned(36,[-0.186,-0.12,0.0,0.12,0.186],[0.105,0.118,0.124,0.118,0.105])
+    w.add(shade,game2d.render3d.Pose {pos:light},0xff9d38,0,2.7)
+    let _=w.light(light,v(1.0,0.346,0.057),3.37,2.4)
+    let _=w.light(light.add(v(0.373,-0.21,0.224)),v(1.0,0.344,0.047),1.31,2.7)
+}
+
+fn forest_shrubs(mut w: game2d.scenery.World) {
+    let rng=game2d.math3d.Sampler {state:4721u32}
+    let tall=w.sapling(536,5,true)
+    let mid=w.sapling(536,5,false)
+    let short=w.sapling(8471,2,false)
+    let green=[0x527b2du32,0x547732,0x31551a,0x669230,0x799e33]
+    let xs=[-2.92f64,-5.27,-3.93,-4.91,-8.7,-8.42,5.65,5.27,5.51,5.94,-1.09,7.23,-4.9]
+    let zs=[1.54f64,0.0,-3.68,-7.42,-14.7,-3.18,-0.21,-4.57,-7.61,-12.1,-13.3,-1.62,-14.1]
+    let hs=[6.48f64,8.35,6.17,7.13,4.68,6.2,5.4,6.91,7.83,6.21,4.86,3.9,5.14]
+    for i in 0u64..xs.len() {
+        w.plant(if zs[i]> -4.8 && abs(xs[i])<6.0 {tall} else {mid},soil(xs[i],zs[i]),hs[i],hs[i]*1.16,rng.unit()*TAU,green[i%5])
+    }
+    for i in 0u64..91u64 {
+        let x=rng.range(-14.0,14.4)
+        let z=rng.range(-23.1,4.4)
+        if path_d(x,z)<2.78 || abs(x-1.42)<1.17 {continue}
+        let h=rng.range(0.72,2.53)
+        w.plant(short,soil(x,z),h,h*1.41,rng.unit()*TAU,green[i%5])
+    }
+}
+
+// Mixed-age patches. Shade and trail traffic keep the centre sparse,
+// while litter and small flowering plants settle into the verges.
+fn woodland_floor(mut w: game2d.scenery.World,leaf: game2d.render3d.Mesh) {
+    let rng=game2d.math3d.Sampler {state:56263u32}
+    let flowers=[w.wildflower(724,6),w.wildflower(1271,7)]
+    let white=[0xe7dcbcu32,0xcac8e2,0xf6ebdc,0xf8f8e6,0xf3b24e]
+    let meadow=[0x658032u32,0x446520,0x566821,0x7d9132,0x92ac45]
+    let litter=[0x996028u32,0x765230,0x422c21,0x724320,0xc4722b,0x92572a]
+    let tuft=w.tuft(671,10)
+    for i in 0u64..53u64 {
+        let z0=rng.range(-8.1,5.4)
+        let d=if i%2==0 {-1.0} else {1.0}
+        let x0=path_x(z0)+d*rng.range(1.11,4.27)
+        for j in 0u64..11u64 {
+            let x=x0+rng.range(-0.46,0.46)
+            let z=z0+rng.range(-0.44,0.44)
+            if path_d(x,z)<1.17 {continue}
+            let h=rng.range(0.137,0.395)
+            let size=v(h,h,h)
+            let a=rng.unit()*TAU
+            if j>=9 {continue}
+            let p=soil(x,z)
+            let bloom=flowers[j%2]
+            w.place(bloom.stem,p,size,a,meadow[i%5],game2d.render3d.REEDS)
+            w.place(bloom.petals,p,size,a,white[i%5],game2d.render3d.REEDS)
+        }
+    }
+    for i in 0u64..2342u64 {
+        let z=rng.range(-8.33,6.42)
+        let t=noise(0.23*z+6.48,0.78*z)
+        let side=if i%2==0 {-1.0} else {1.0}
+        let x=path_x(z)+side*(0.43+0.64*rng.unit()+t*0.39)
+        let p=soil(x,z)
+        let d=path_d(x,z)
+        let mask=noise(x*1.63,z*1.63)
+        let a=rng.unit()*TAU
+        if d>0.84 && mask>0.29 && i%4!=0 {
+            let h=rng.range(0.03,0.143)*smooth(0.78,1.34,d)
+            if h>0.022 {
+                w.place(tuft,p,v(h*1.52,h,h*1.52),a,meadow[i%5],game2d.render3d.REEDS)
+            }
+        } else if mask<0.35 {
+            let size=rng.range(0.057,0.141)
+            let y=forest_y(x+0.03*sin(a),z+0.03*cos(a))
+            let pitch=clamp((p.y-y)*22.0,-0.6,0.6)
+            let pose=game2d.render3d.Pose.at(p.add(v(0.0,0.008,0.0)),a,pitch,0.0)
+            w.add(leaf,pose.scaled(v(size*1.06,size*0.49,size)),litter[i%6],0,0.0)
+        }
+    }
+}
+
+fn forest(mut w: game2d.scenery.World,mut rig: Rig) {
+    rig.eye=v(2.04,1.35,6.17)
+    rig.target=v(-0.91,1.38,-4.74)
+    rig.fov=0.812
+    rig.key(v(2.04,1.35,6.17),v(-0.91,1.38,-4.74))
+    rig.key(v(0.75,1.48,1.0),v(-1.1,1.55,-8.5))
+    rig.key(v(-1.25,1.75,-4.8),v(0.4,2.2,-16.0))
+    rig.key(v(0.95,2.85,-12.5),v(1.6,3.8,-28.0))
+    rig.key(v(1.85,4.6,-21.5),v(1.4,5.5,-42.0))
+    w.sun=game2d.render3d.Sun {direction:v(0.016,0.238,-0.89),center:v(1.2,5.6,-7.2),radius:21.3,fog:0.018}
+    w.sky.sunlight=v(8.48,5.39,2.63)
+    w.sky.zenith=v(0.057,0.148,0.241)
+    w.sky.horizon=v(0.25,0.363,0.417)
+    w.sky.bounce=v(0.111,0.144,0.112)
+    w.sky.wetness=0.87
+    w.sky.rain=0.08
+    w.sky.clouds=0.43
+    w.sky.shafts=1.48
+    w.sky.falloff=0.09
+    w.sky.wind=0.6
+    let rng=game2d.math3d.Sampler {state:36513u32}
+    let g=game2d.scenery.Grid {columns:257}
+    for y in 0u64..265u64 {
+        let t=y.to_f64()/264.0
+        let z=8.5-16.0*t-57.0*t*t*t
+        for i in 0u64..257u64 {
+            let u=(i.to_f64()-128.0)/128.0
+            let x=(8.5*u+20.0*u*u*u)*(1.0+0.97*t*t)
+            g.points.push(soil(x,z))
+        }
+    }
+    let bed=g.build(mut w.bank)
+    w.place(bed,v(0.0,0.0,0.0),v(1.0,1.0,1.0),0.0,0x805939,game2d.render3d.EARTH)
+    let near=[w.fir(147,0.56,2),w.fir(42,0.62,2),w.fir(338,0.543,2)]
+    let mid=[w.fir(3429,0.46,1),w.fir(3128,0.37,1),w.fir(7213,0.48,1)]
+    let far=[w.fir(51,0.38,0),w.fir(436,0.439,0)]
+    let needles=[0x284326u32,0x315339,0x365534,0x416027,0x3f5732]
+    for i in 0u64..689u64 {
+        let depth=rng.unit()
+        let z=4.2-63.7*depth
+        let x=rng.range(-1.0,1.0)*(14.8+depth*36.2)
+        if path_d(x,z)<2.57 || (z> -42.0 && abs(x+0.038*z-2.04)<2.01) {continue}
+        if z> -3.1 && abs(x)<4.0 {continue}
+        if z< -21.0 || abs(x)>17.0 {
+            let h=rng.range(12.0,34.0)
+            w.plant(far[i%2],soil(x,z),h,h*0.85,rng.unit()*TAU,needles[i%5])
+        } else {
+            let h=rng.range(13.0,27.0)
+            let width=h*rng.range(0.61,0.96)
+            let yaw=rng.unit()*TAU
+            if z< -9.0 && abs(x-1.0)<3.3 {continue}
+            w.plant(mid[i%3],soil(x,z),h,width,yaw,needles[i%5])
+        }
+    }
+    // Individual old-growth trunks define the near gap in the canopy.
+    let xs=[-2.94f64,5.14,-3.39,-6.69,4.23,0.49,-3.39,-5.22,7.44,4.59,6.18,-10.1]
+    let zs=[2.09f64,2.03,-2.51,-4.22,-1.51,-6.83,-7.32,-1.42,-0.57,-13.6,-6.4,-12.1]
+    for i in 0u64..xs.len() {
+        let h=rng.range(16.0,27.7)
+        w.plant(near[i%3],soil(xs[i],zs[i]),h,h*0.84,rng.unit()*TAU,needles[i%5])
+    }
+    forest_shrubs(mut w)
+    let lamp=soil(-1.53,-1.19)
+    forest_lantern(mut w,lamp)
+    let bark=game2d.render3d.BARK
+    let stone=game2d.render3d.STONE
+    let hero_rocks=[w.crag(232,12),w.crag(8711,12),w.crag(2371,12)]
+    let far_rocks=[w.crag(232,4),w.crag(8711,4),w.crag(2371,4)]
+    let tufts=[w.tuft(8291,14),w.tuft(43,11),w.tuft(683,20)]
+    let lawn=w.tuft(9268,7)
+    let fern=[w.fern(846,13,16),w.fern(19,10,14),w.fern(912,11,11)]
+    let bracken=w.fern(361,6,9)
+    let grass=[0x5c7829u32,0x617e3f,0x37551e,0x89a539,0x586d30,0x386126,0x849b30]
+    for i in 0u64..9201u64 {
+        let d=rng.unit()
+        let z=6.9-23.4*d
+        let x=rng.range(-1.0,1.0)*(4.64+10.7*d)
+        let margin=path_d(x,z)
+        if abs(x-lamp.x)<0.47 && abs(z-lamp.z)<0.47 {continue}
+        let tuft=if margin<1.17 {0.07} else if margin<1.48 {0.41} else {1.0}
+        if rng.unit()>tuft {continue}
+        let p=soil(x,z)
+        let a=rng.unit()*TAU
+        let l=noise(x*1.29,z*1.29)
+        if i%23==0 && margin>1.49 {
+            let h=rng.range(0.27,0.81)*(0.74+l*0.73)
+            w.place(if z< -3.2 || abs(x)>6.6 {bracken} else {fern[i%3]},p,v(h,h,h),a,grass[i%7],game2d.render3d.LEAF)
+        } else if i%16==0 {
+            let r=rng.range(0.12,0.63)*tuft
+            let rock_mesh=if z> -16.0 && abs(x)<8.5 && r>0.18 {hero_rocks[i%3]} else {far_rocks[i%3]}
+            w.place(rock_mesh,p.add(v(0.0,-r*0.27,0.0)),v(r,0.58*r,r*0.83),a,0x585041,stone)
+        } else if l>0.22 {
+            let h=rng.range(0.126,0.435)*(0.13+0.87*tuft)*(0.31+l)
+            w.place(if z< -3.2 || abs(x)>6.6 {lawn} else {tufts[i%3]},p,v(h*1.7,h,h*1.7),a,grass[i%7],game2d.render3d.REEDS)
+        }
+    }
+    // Litter caught in the hollows, broken twigs and polished stones.
+    let leaf=w.leaf()
+    woodland_floor(mut w,leaf)
+    let ochre=[0x975221u32,0xd78c31,0xcd4921,0x7d5236,0xc47125]
+    for i in 0u64..372u64 {
+        let z=rng.range(-9.0,5.17)
+        let x=path_x(z)+rng.range(-1.74,1.74)
+        let p=soil(x,z)
+        if noise(x*1.431,z*1.431)<0.31 {continue}
+        let r=rng.range(0.014,0.089)
+        let a=rng.unit()*TAU
+        if i%19==0 {
+            w.beam(p,p.add(radial(a,r*3.86,0.014)),0.005,0x5c371e,bark)
+        } else if i%2==0 {
+            w.place(far_rocks[i%3],p,v(r,r*0.32,r*0.75),a,0x756451,stone)
+        } else {
+            w.place(leaf,p.add(v(0.0,0.004,0.0)),v(r*1.8,r*0.71,r*1.4),a,ochre[i%5],0)
+        }
+    }
+    let logA=soil(-2.81,0.93).add(v(0.0,0.19,0.0))
+    let logB=soil(-5.4,-2.69).add(v(0.0,0.31,0.0))
+    w.beam(logA,logB,0.34,0x66442a,bark)
+    let axis=logA.sub(logB).normalized()
+    w.beam(logA,logA.offset(axis,0.014),0.286,0xb67848,4)
+    let cap=w.bank.turned(21,[-0.007,0.0,0.004,0.013,0.024,0.038,0.049,0.058,0.063,0.065],
+        [0.016,0.064,0.071,0.069,0.061,0.048,0.036,0.027,0.014,0.0])
+    let stain=[0xae3f17u32,0xd78f32,0xb44914,0xd5833e]
+    for i in 0u64..5u64 {
+        let z=rng.range(-2.41,4.64)
+        let side=if i%2==0 {-1.0} else {1.0}
+        let x=path_x(z)+side*rng.range(1.17,1.41)
+        for _j in 0u64..4u64 {
+            let p=soil(x+rng.range(-0.17,0.17),z+rng.range(-0.13,0.13))
+            let h=rng.range(0.036,0.103)
+            let lean=rng.range(-0.27,0.27)
+            let q=p.add(v(h*lean,h,0.0))
+            w.beam(p.add(v(0.0,-0.045,0.0)),q,0.011,0xd5bd91,0)
+            let k=h*8.42
+            w.add(cap,game2d.render3d.Pose.at(q,0.0,lean,-lean).scaled(v(k,0.84*k,k)),stain[i%4],COAT,0.0)
+        }
+    }
+}

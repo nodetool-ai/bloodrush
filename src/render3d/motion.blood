@@ -1,0 +1,90 @@
+namespace game2d.render3d
+
+/// A rigid assembly appended after static geometry. Only the transform
+/// columns change during animation. Poses are evaluated from the original
+/// mesh placements every time so seeking never accumulates drift.
+pub struct RigidGroup {
+    local: Scene
+    pivot: game2d.math3d.Vec3
+    first: Option<u64> = .None
+}
+
+/// Detach the instances added since first, before calling Scene.batch().
+/// The pivot becomes their local origin. Empty ranges make empty groups.
+pub fn Scene.take_group(mut s: Scene, first: u64, pivot: game2d.math3d.Vec3) -> RigidGroup {
+    let local=Scene {}
+    if first<s.objects.len() {
+        for i in first..s.objects.len() {
+            let item=s.objects[i].clone()
+            item.pose.pos=item.pose.pos.sub(pivot)
+            local.objects.push(move item)
+        }
+        s.objects.truncate(first)
+    }
+    RigidGroup {local:move local,pivot}
+}
+
+/// Append this assembly to a packed scene, before HUD overlays. Bind once
+/// after every rebuild of the static batch, then call place each frame.
+pub fn RigidGroup.bind(mut g: RigidGroup,mut batch: Vec<f32>) -> bool {
+    if batch.len()%20!=0 {return false}
+    g.first=.Some(batch.len()/20)
+    let rest=g.local.batch()
+    for x in rest {batch.push(x)}
+    g.place(mut batch,Pose {pos:g.pivot})
+}
+
+/// Place the pivot at world.pos and transform all parts in place. A missing
+/// binding or short stream returns false without changing any records.
+pub fn RigidGroup.place(g: RigidGroup,mut batch: [f32],world: Pose) -> bool {
+    let .Some(first)=g.first else {return false}
+    let count=batch.len()/20
+    if first>count || g.local.objects.len()>count-first {return false}
+    let i=first*20
+    for part in g.local.objects {
+        let p=world.child(part.pose)
+        batch[i]=p.x.x.to_f32()
+        batch[i+1]=p.y.x.to_f32()
+        batch[i+2]=p.z.x.to_f32()
+        batch[i+3]=p.pos.x.to_f32()
+        batch[i+4]=p.x.y.to_f32()
+        batch[i+5]=p.y.y.to_f32()
+        batch[i+6]=p.z.y.to_f32()
+        batch[i+7]=p.pos.y.to_f32()
+        batch[i+8]=p.x.z.to_f32()
+        batch[i+9]=p.y.z.to_f32()
+        batch[i+10]=p.z.z.to_f32()
+        batch[i+11]=p.pos.z.to_f32()
+        i+=20
+    }
+    true
+}
+
+test "rigid assemblies seek without changing static instances, material or scale" {
+    let s=Scene {}
+    let b=MeshBank {}
+    let box=b.cube()
+    let ball=b.sphere(8,5)
+    let pivot=point(3.0,1.0,-2.0)
+    s.objects.push(Instance {mesh:box,pose:Pose {},color:0xffffff})
+    s.objects.push(Instance {mesh:ball,pose:Pose {pos:pivot},color:0xff0000})
+    let pos=pivot.add(point(0.0,0.0,1.0))
+    s.objects.push(Instance {mesh:box,pose:Pose {pos}.scaled(point(2.0,1.0,1.0)),color:0x442211,material:BRUSHED})
+    let group=s.take_group(1,pivot)
+    let data=s.batch()
+    assert data.len()==20
+    assert !group.place(mut data,Pose {})
+    assert group.bind(mut data)
+    assert data.len()==60
+    let original=data.clone()
+    assert group.place(mut data,Pose.at(pivot,std.f64.HALF_PI,0.0,0.0))
+    assert data[23]==4.0f32 && data[27]==1.0f32 && data[31]== -2.0f32
+    assert data[28]== -2.0f32 && data[38]==12.0f32
+    assert data[43]==3.0f32 && data[47]==1.0f32 && data[51]== -2.0f32
+    assert group.place(mut data,Pose {pos:pivot})
+    assert data==original
+    data.truncate(59)
+    let short=data.clone()
+    assert !group.place(mut data,Pose {})
+    assert data==short
+}

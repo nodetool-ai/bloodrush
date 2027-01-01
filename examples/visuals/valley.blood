@@ -1,0 +1,397 @@
+namespace game2d.visuals
+
+// Mountain ridges on two scales. Distort the drainage pattern before
+// folding it so snow collects on shelves instead of following a contour.
+fn peak(x: f64,z: f64) -> f64 {
+    let a=fbm(x*0.042,z*0.033)
+    let b=fbm(x*0.074+32.0,z*0.091)
+    let q=x+10.0*(a-0.5)
+    let u=z+9.0*(b-0.5)
+    let basin=abs(x+0.16*z-1.6)
+    let foot=smooth(7.7,46.0,basin)
+    let hills=smooth(29.0,82.0,-z)+0.71*smooth(22.0,53.0,abs(x))
+    let west=40.8-0.72*abs(q+38.5)-0.111*abs(u+95.0)-1.51*abs(u+95.0-0.26*(q+38.5))
+    let ledge=34.81-0.43*abs(q+30.8)-1.51*abs(u+89.0-0.11*q)
+    let ridge=31.6-0.61*abs(q+23.4)-0.68*abs(u+81.4)
+    let east=42.2-0.55*abs(q-51.2)-0.76*abs(u+114.0)
+    let flank=33.2-0.62*abs(q-33.8)-1.47*abs(u+109.0-0.092*q)
+    let north=48.2-0.89*abs(q+13.0)-0.66*abs(u+183.0)
+    let far=36.0*smooth(110.0,177.0,-z)*(0.51+foot*0.61)
+    let range=std.f64.max(std.f64.max(std.f64.max(west,ledge),ridge),std.f64.max(east,flank))
+    let h=std.f64.max(range,std.f64.max(far,north))
+    // Cut branching gullies into the flanks, then introduce smaller
+    // asymmetric fracture lines across the glacial headwalls.
+    let gully=q+0.29*u+1.23*b
+    let folds=abs(noise(gully*0.132,u*0.067)-0.46)+0.41*abs(noise(q*0.227,u*0.131)-0.49)
+    let strata=abs(noise(gully*0.79,u*0.19)-0.5)
+    let erosion=6.9*folds+2.63*strata+0.84*abs(noise(x*0.97,z*1.038)-0.5)
+    let rock=h*(0.84+0.42*a+0.19*b)-erosion
+    let lower=foot*hills*(2.5+17.6*a*a+6.5*b)
+    return std.f64.max(rock,lower)-5.8
+}
+
+fn shore(x: f64,z: f64) -> f64 {
+    let n=fbm(x*0.26,z*0.26)
+    let bank=smooth(3.21,9.3,z+0.51*sin(1.14*x)+2.41*(n-0.38)+0.17*abs(x))
+    let left=smooth(4.4,11.7,-x-0.023*(z+15.0)*(z+15.0)+2.4*n)
+    let right=smooth(9.4,25.8,x-0.015*(z+29.0)*(z+29.0)+5.6*n)
+    let a=bank*(1.13+1.12*n+0.71*smooth(1.3,6.2,abs(x)))
+    let b=left*(0.94+0.54*n+1.61*smooth(9.8,16.3,-x)+1.55*smooth(4.4,9.6,abs(z+15.0)))
+    let c=right*(1.09+3.46*n+2.88*right)
+    let level=std.f64.max(std.f64.max(a,b),c)-1.21
+    let cut=1.0-smooth(0.0,1.97,std.f64.max(abs(x+9.12)-2.84,abs(z+15.0)-2.68))
+    return mix(level,std.f64.min(level,0.29+0.04*n),cut)
+}
+
+// The cabin stands on a low stone foundation above the spring waterline.
+// Reuse this same joinery on both the gable and lake-facing wall.
+fn cabin_window(mut w: game2d.scenery.World,center: game2d.math3d.Vec3,yaw: f64,width: f64,height: f64,glow: f64) {
+    let pose=game2d.render3d.Pose.at(center,yaw,0.0,0.0)
+    w.add(w.box_mesh,pose.scaled(v(width+0.16,height+0.19,0.09)),0x351e15,4,0.0)
+    for i in 0u64..3u64 {
+        for j in 0u64..2u64 {
+            let at=v((i.to_f64()-1.0)*width/3.0,(j.to_f64()-0.5)*height/2.0,0.049)
+            let pane=pose.child(game2d.render3d.Pose {pos:at}).scaled(v(width/3.0-0.044,height/2.0-0.044,0.014))
+            let tint=if j==0 {0xff963c} else {0xffbe61}
+            w.add(w.box_mesh,pane,tint,0,glow*(0.86+0.14*i.to_f64()))
+        }
+    }
+    for k in 0u64..2u64 {
+        let d=if k==0 {1.0} else {-1.0}
+        let plank=pose.child(game2d.render3d.Pose {pos:v(0.0,d*(height*0.5+0.095),0.071)})
+        w.add(w.box_mesh,plank.scaled(v(width+0.36,0.082,0.192)),0xa37149,4,0.0)
+        let post=pose.child(game2d.render3d.Pose {pos:v(d*(width*0.5+0.058),0.0,0.049)})
+        w.add(w.box_mesh,post.scaled(v(0.084,height+0.07,0.096)),0x744330,4,0.0)
+    }
+}
+
+fn dock_lantern(mut w: game2d.scenery.World,p: game2d.math3d.Vec3,brightness: f64) {
+    let globe=w.bank.turned(36,[-0.105,-0.075,0.0,0.075,0.105],[0.064,0.088,0.095,0.086,0.064])
+    w.add(globe,game2d.render3d.Pose {pos:p},0xffaa44,0,brightness)
+    let brass=0x5d3517u32
+    let base_cap=w.bank.turned(36,[-0.155,-0.155,-0.12,-0.098],[0.0,0.118,0.122,0.086])
+    let top_cap=w.bank.turned(36,[0.096,0.112,0.135,0.162,0.195,0.228],[0.086,0.145,0.136,0.092,0.068,0.0])
+    w.add(base_cap,game2d.render3d.Pose {pos:p},brass,game2d.render3d.SATIN,0.0)
+    w.add(top_cap,game2d.render3d.Pose {pos:p},brass,game2d.render3d.SATIN,0.0)
+    for i in 0u64..4u64 {
+        let a=TAU*i.to_f64()/4.0
+        w.beam(p.add(radial(a,0.106,-0.12)),p.add(radial(a,0.106,0.11)),0.008,brass,game2d.render3d.SATIN)
+    }
+    let _=w.light(p.add(v(0.0,0.18,0.36)),v(1.0,0.31,0.069),brightness*0.52,3.54)
+}
+
+fn lodge(mut w: game2d.scenery.World,p: game2d.math3d.Vec3) {
+    let beams=0x5a321eu32
+    let trim=0x9e6745u32
+    let plank=4u32
+    let slates=[0x44434cu32,0x434755,0x3c4049,0x56545a,0x494852]
+    let wood=[0x84502eu32,0x85482a,0x7d492c,0x925332,0x734628]
+    // Stepped pier foundation and staggered log courses.
+    w.block(p.add(v(0.0,-0.49,0.0)),v(4.84,1.98,4.42),0x433d37,game2d.render3d.STONE)
+    for i in 0u64..15u64 {
+        let a=i.to_f64()*0.182
+        let wall=p.add(v(0.0,0.59+a,0.0))
+        w.place(w.rounded,wall,v(4.9,0.213,4.37),0.0,wood[i%5],plank)
+        for k in 0u64..2u64 {
+            let s=if k==0 {1.0} else {-1.0}
+            let end=if i%2==0 {0.23} else {0.14}
+            w.beam(wall.add(v(-2.39-end,0.0,2.18*s)),wall.add(v(2.39+end,0.0,2.18*s)),0.103,wood[i%5],plank)
+            w.beam(wall.add(v(2.42*s,0.091,-2.14-end)),wall.add(v(2.42*s,0.091,2.14+end)),0.103,wood[(i+2)%5],plank)
+        }
+    }
+    // Boarded gable, timber truss, corrugated seams and bargeboards.
+    for i in 0u64..23u64 {
+        let x=(i.to_f64()-11.0)*0.21
+        let h=2.19-0.86*abs(x)
+        w.block(p.add(v(x,3.12+h*0.5,2.14)),v(0.208,h,0.113),wood[(i*3)%5],plank)
+    }
+    let roof=0x262d3bu32
+    let ridge=p.add(v(0.0,5.38,0.31))
+    w.place(w.rounded,ridge.add(v(0.0,0.084,0.0)),v(0.271,0.21,6.11),0.0,roof,game2d.render3d.SATIN)
+    for i in 0u64..2u64 {
+        let s=if i==0 {1.0} else {-1.0}
+        let pose=game2d.render3d.Pose.at(ridge.add(v(1.522*s,-1.301,0.0)),0.0,0.0,-s*0.708)
+        w.add(w.box_mesh,pose.scaled(v(4.074,0.136,5.96)),0x222230,game2d.render3d.SATIN,0.0)
+        for j in 0u64..16u64 {
+            let z=j.to_f64()*0.37-2.78
+            let sheet=pose.child(game2d.render3d.Pose {pos:v(0.0,0.073,z)})
+            w.add(w.box_mesh,sheet.scaled(v(4.076,0.038,0.368)),slates[j%5],game2d.render3d.SATIN,0.0)
+            let seam=pose.child(game2d.render3d.Pose {pos:v(0.0,0.102,z+0.185)})
+            w.add(w.box_mesh,seam.scaled(v(4.079,0.049,0.043)),roof,game2d.render3d.SATIN,0.0)
+        }
+        let board=pose.child(game2d.render3d.Pose {pos:v(0.0,-0.042,3.0)})
+        w.add(w.box_mesh,board.scaled(v(4.069,0.237,0.129)),trim,plank,0.0)
+        w.block(p.add(v(2.3*s,1.96,3.05)),v(0.148,2.86,0.148),trim,plank)
+        w.block(p.add(v(2.3*s,3.21,0.16)),v(0.18,0.18,6.35),beams,plank)
+        w.beam(p.add(v(2.31*s,2.65,3.05)),p.add(v(1.45*s,3.26,3.05)),0.073,trim,plank)
+        w.beam(p.add(v(0.0,3.24,3.05)),p.add(v(1.17*s,4.12,3.05)),0.06,beams,plank)
+    }
+    w.block(p.add(v(0.0,3.22,3.05)),v(4.91,0.191,0.19),beams,plank)
+    w.block(p.add(v(0.0,4.18,3.05)),v(0.125,1.92,0.17),trim,plank)
+    // Door, stoop, windows and a steel flue on the chimney.
+    w.block(p.add(v(0.29,1.64,2.291)),v(1.17,2.21,0.16),0x372116,plank)
+    for i in 0u64..5u64 {
+        w.block(p.add(v(-0.102+i.to_f64()*0.195,1.613,2.372)),v(0.186,2.061,0.024),wood[i%5],plank)
+    }
+    w.place(w.ball,p.add(v(0.657,1.52,2.43)),v(0.099,0.099,0.12),0.0,0xc99343,game2d.render3d.BRUSHED)
+    cabin_window(mut w,p.add(v(-1.26,1.91,2.311)),0.0,1.197,1.052,1.97)
+    cabin_window(mut w,p.add(v(1.6,1.91,2.311)),0.0,0.769,1.052,1.14)
+    cabin_window(mut w,p.add(v(2.57,1.91,0.17)),TAU*0.25,1.62,1.044,1.42)
+    cabin_window(mut w,p.add(v(0.0,3.927,2.262)),0.0,0.954,0.562,0.85)
+    let chimney=p.add(v(-1.52,4.7,-0.57))
+    for j in 0u64..12u64 {
+        let pos=chimney.add(v(0.0,0.193*j.to_f64()-0.92,0.0))
+        let x=if j%2==0 {0.64} else {0.69}
+        w.block(pos,v(x,0.19,0.696),0x754836,game2d.render3d.CONCRETE)
+    }
+    w.block(chimney.add(v(0.0,1.341,0.0)),v(0.84,0.113,0.86),0x634737,game2d.render3d.STONE)
+    w.place(w.rod,chimney.add(v(0.0,1.56,0.0)),v(0.166,0.35,0.166),0.0,0x443630,game2d.render3d.SATIN)
+    w.place(w.rod,chimney.add(v(0.0,1.751,0.0)),v(0.241,0.058,0.241),0.0,0x49332b,game2d.render3d.SATIN)
+    // A timber porch meets the floating jetty with a pair of steps.
+    for i in 0u64..24u64 {
+        let c=p.add(v(-2.656+0.231*i.to_f64(),0.51,2.89))
+        w.block(c,v(0.221,0.134,1.47),wood[i%5],plank)
+    }
+    for i in 0u64..8u64 {
+        let x=if i<5 {i.to_f64()*0.531-2.66} else {(i.to_f64()-5.0)*0.763+1.12}
+        let c=p.add(v(x,0.0,3.51))
+        w.block(c.add(v(0.0,1.062,0.0)),v(0.093,0.99,0.094),beams,plank)
+        if i%2==0 || i==7 {w.block(c.add(v(0.0,-0.576,0.0)),v(0.175,2.19,0.175),beams,plank)}
+    }
+    for i in 0u64..2u64 {
+        let y=1.53-0.54*i.to_f64()
+        w.block(p.add(v(-1.59,y,3.51)),v(2.31,0.102,0.136),trim,plank)
+        w.block(p.add(v(1.875,y,3.51)),v(1.69,0.102,0.136),trim,plank)
+        w.block(p.add(v(0.283,0.399-0.134*i.to_f64(),3.771+0.276*i.to_f64())),v(1.63,0.127,0.322),trim,plank)
+    }
+    w.block(p.add(v(0.0,0.43,3.51)),v(5.58,0.2,0.17),beams,plank)
+    let lamp=p.add(v(-0.419,2.592,2.56))
+    w.block(lamp.add(v(0.0,0.19,-0.16)),v(0.044,0.045,0.36),beams,game2d.render3d.SATIN)
+    dock_lantern(mut w,lamp,3.71)
+    let _=w.light(p.add(v(0.32,1.967,3.1)),v(1.0,0.38,0.129),4.3,4.6)
+    let _=w.light(p.add(v(2.91,1.96,0.29)),v(1.0,0.36,0.078),2.6,3.4)
+}
+
+fn jetty(mut w: game2d.scenery.World) {
+    let plank=4u32
+    for i in 0u64..35u64 {
+        let p=v(-9.85+0.246*i.to_f64(),0.36,-10.51)
+        w.block(p,v(0.229,0.134,1.57),0x975e36,plank)
+        if i%7==0 || i==34 {
+            for j in 0u64..2u64 {
+                let post=p.add(v(0.0,0.48,-0.825+j.to_f64()*1.65))
+                if i==7 && j==0 {continue}
+                w.beam(post.add(v(0.0,-2.36,0.0)),post,0.085,0x563b2d,game2d.render3d.BARK)
+                w.place(w.pin,post,v(0.095,0.071,0.095),0.0,0xa36e42,plank)
+                if i==34 && j==1 {dock_lantern(mut w,post.add(v(0.0,0.167,0.0)),7.69)}
+            }
+        }
+    }
+    for j in 0u64..2u64 {
+        w.block(v(-5.65,0.224,-11.14+1.21*j.to_f64()),v(8.67,0.156,0.19),0x5d351e,4)
+    }
+}
+
+// Cedar canoe. The rocker lifts both ends at the waterline, and the
+// gunwales follow a shallower arc so that the middle stays low to paddle.
+fn canoe_point(x: f64,height: f64,scale: f64) -> game2d.math3d.Vec3 {
+    let edge=x*x
+    let rise=edge*edge*edge
+    let width=0.474*(1.0-edge)*scale
+    let y=height+(0.27+0.182*height)*rise
+    return v((1.986+0.27*height)*x,y,width)
+}
+
+fn canoe_surface(x: f64,height: f64,scale: f64,side: f64) -> game2d.render3d.SurfacePoint {
+    let p=canoe_point(x,height,scale*side)
+    let x0=clamp(x-0.02,-1.0,1.0)
+    let x1=clamp(x+0.02,-1.0,1.0)
+    let dx=canoe_point(x1,height,scale*side).sub(canoe_point(x0,height,scale*side))
+    let dh=canoe_point(x,height+0.02,scale*side).sub(canoe_point(x,height-0.02,scale*side))
+    let n=dx.cross(dh).normalized()
+    let outward=v(0.0,-0.25,side)
+    let normal=if n.len_sq()<0.5 {outward.normalized()} else if n.dot(outward)<0.0 {n.scale(-1.0)} else {n}
+    game2d.render3d.SurfacePoint {p,n:normal}
+}
+
+fn canoe(mut w: game2d.scenery.World) {
+    let origin=game2d.render3d.Pose.at(v(-4.046,0.0,-9.034),-0.129,0.0,0.0)
+    let bands=[-0.164f64,-0.046,0.264,0.307,0.36,0.404]
+    let widths=[0.412f64,0.829,0.978,1.0,1.03,1.06]
+    let paint=[0x67211au32,0xe03019,0xf2bc68,0xb62011,0x874934]
+    let segs=56u64
+    for j in 1u64..bands.len() {
+        let start=w.bank.start()
+        for i in 0u64..segs {
+            let a=2.0*i.to_f64()/segs.to_f64()-1.0
+            let b=2.0*(i+1).to_f64()/segs.to_f64()-1.0
+            for k in 0u64..2u64 {
+                let s=if k==0 {1.0} else {-1.0}
+                let p0=canoe_surface(a,bands[j-1],widths[j-1],s)
+                let p1=canoe_surface(b,bands[j-1],widths[j-1],s)
+                let p2=canoe_surface(b,bands[j],widths[j],s)
+                let p3=canoe_surface(a,bands[j],widths[j],s)
+                if k==0 {
+                    w.bank.patch(p0,p1,p2,p3)
+                } else {
+                    w.bank.patch(p0,p3,p2,p1)
+                }
+            }
+        }
+        let section=w.bank.finish(start)
+        w.add(section,origin,paint[j-1],if j==5 {4} else {game2d.render3d.ENAMEL},0.0)
+    }
+    // Interior cedar hull ribs for close-up flyby realism.
+    for r in 0u64..11u64 {
+        let rx=(r.to_f64()-5.0)*0.145
+        for j in 1u64..5u64 {
+            for k in 0u64..2u64 {
+                let s=if k==0 {1.0} else {-1.0}
+                let p0=origin.point(canoe_point(rx,bands[j-1],widths[j-1]*s*0.95))
+                let p1=origin.point(canoe_point(rx,bands[j],widths[j]*s*0.95))
+                w.beam(p0,p1,0.014,0xa56434,4)
+            }
+        }
+    }
+    for i in 0u64..2u64 {
+        let s=if i==0 {1.0} else {-1.0}
+        for j in 0u64..32u64 {
+            let a=2.0*j.to_f64()/32.0-1.0
+            let b=2.0*(j+1).to_f64()/32.0-1.0
+            w.beam(origin.point(canoe_point(a,0.408,s*1.061)),origin.point(canoe_point(b,0.408,s*1.061)),0.027,0xc57739,4)
+        }
+        let seat=origin.child(game2d.render3d.Pose {pos:v(0.84*s,0.317,0.0)})
+        w.add(w.rounded,seat.scaled(v(0.257,0.058,0.81)),0xba7135,4,0.0)
+    }
+    w.beam(origin.point(v(0.0,0.376,-0.486)),origin.point(v(0.0,0.376,0.486)),0.041,0xc57836,4)
+    // A paddle rests across both gunwales with the blade toward the bow.
+    let paddle=origin.child(game2d.render3d.Pose.at(v(0.33,0.51,0.0),0.638,0.0,0.074))
+    w.beam(paddle.point(v(-0.977,0.0,0.0)),paddle.point(v(0.642,0.0,0.0)),0.028,0xdd914a,4)
+    w.add(w.rounded,paddle.child(game2d.render3d.Pose {pos:v(0.817,0.0,0.0)}).scaled(v(0.422,0.046,0.16)),0xb86c2f,4,0.0)
+    let rope=origin.point(canoe_point(1.0,0.38,0.0))
+    let slack=v(-1.79,0.611,-9.322)
+    w.beam(rope,slack,0.017,0xdbc896,0)
+    w.beam(slack,v(-1.49,0.734,-9.685),0.017,0xdbc896,0)
+}
+
+fn valley(mut w: game2d.scenery.World,mut rig: Rig) {
+    // Keep the sun in the saddle and the entire jetty in view at both ends of the dolly.
+    rig.eye=v(-0.63,3.73,10.65)
+    rig.target=v(1.11,6.34,-52.0)
+    rig.key(v(-0.63,3.73,10.65),v(1.11,6.34,-52.0))
+    rig.key(v(1.2,2.55,-2.0),v(-4.2,3.6,-34.0))
+    rig.key(v(3.8,4.8,-20.0),v(-1.5,6.0,-68.0))
+    rig.key(v(1.5,9.8,-42.0),v(0.5,10.5,-105.0))
+    rig.key(v(-2.0,16.5,-66.0),v(2.0,14.0,-145.0))
+    rig.fov=0.723
+    rig.distance=370.0
+    w.sky=game2d.render3d.Environment.sunset()
+    w.sky.sunlight=v(6.6,2.61,0.86)
+    w.sky.zenith=v(0.021,0.153,0.321)
+    w.sky.horizon=v(0.48,0.268,0.22)
+    w.sky.bounce=v(0.123,0.175,0.261)
+    w.sky.exposure=1.069
+    w.sky.falloff=0.094
+    w.sky.shafts=0.167
+    w.sky.clouds=0.385
+    w.sky.snow_line=17.63
+    w.sky.wind=0.58
+    w.sky.wetness=0.12
+    w.sun=game2d.render3d.Sun {direction:v(0.132,0.126,-1.0),center:v(0.0,6.0,-52.7),radius:68.0,fog:0.00342}
+    let rng=game2d.math3d.Sampler {state:348123u32}
+    // A widening grid spends more samples on nearby slopes, keeping distant
+    // mountain vertices lean so foreground hero rocks and cabin details stay high-LOD.
+    let mountain=game2d.scenery.Grid {columns:296}
+    for y in 0u64..236u64 {
+        let t=y.to_f64()/235.0
+        let z=-9.0-186.0*t+13.0*sin((t-0.3)*4.0)-26.0*t*t*t
+        for i in 0u64..296u64 {
+            let x=(i.to_f64()/295.0-0.5)*(80.0-z*1.062)
+            mountain.points.push(v(x,peak(x,z),z))
+        }
+    }
+    let wall=mountain.build(mut w.bank)
+    w.place(wall,v(0.0,0.0,0.0),v(1.0,1.0,1.0),0.0,0x484654,game2d.render3d.ALPINE)
+    let g=game2d.scenery.Grid {columns:161}
+    for y in 0u64..169u64 {
+        let t=y.to_f64()/168.0
+        let z=10.4-18.0*t-64.0*t*t
+        for i in 0u64..161u64 {
+            let x=(i.to_f64()/160.0-0.5)*(30.5+70.0*t)
+            g.points.push(v(x,shore(x,z),z))
+        }
+    }
+    let meadow=g.build(mut w.bank)
+    w.place(meadow,v(0.0,0.0,0.0),v(1.0,1.0,1.0),0.0,0x67532b,game2d.render3d.EARTH)
+    w.block(v(0.0,-0.17,-98.0),v(366.0,0.34,223.0),0x0f3f42,game2d.render3d.LAKE)
+    let woods=[w.fir(127,0.19,0),w.fir(521,0.13,0),w.fir(3112,0.26,0)]
+    let fir=[w.fir(1211,0.245,1),w.fir(974,0.119,1)]
+    let aspen_near=w.sapling(686,3,true)
+    let aspen_far=w.sapling(686,3,false)
+    let needles=[0x153132u32,0x143334,0x353621,0x253728,0x152732]
+    let camp=v(-9.12,0.28,-15.0)
+    for i in 0u64..9811u64 {
+        let z=rng.range(-142.0,-16.0)
+        let x=rng.range(-1.0,1.0)*(14.8-z*0.71)
+        let y=peak(x,z)
+        if y<0.21 || y>12.4+3.46*noise(0.543*x,0.431*z) {continue}
+        let h=rng.range(1.08,5.74)*(1.0-0.78*smooth(8.0,16.0,y))
+        w.plant(woods[i%3],v(x,y-0.53,z),h,h*0.85,rng.unit()*TAU,needles[i%5])
+    }
+    let hero_rocks=[w.crag(682,12),w.crag(6371,12),w.crag(912,12)]
+    let far_rocks=[w.crag(682,4),w.crag(6371,4),w.crag(912,4)]
+    for i in 0u64..1963u64 {
+        let z=rng.range(-54.0,7.0)
+        let x=rng.range(-1.0,1.0)*(13.8-0.51*z)
+        let y=shore(x,z)
+        if y< -0.51 {continue}
+        let p=v(x,y,z)
+        if x> -13.6 && x< -3.2 && z> -18.7 && z< -1.26 {continue}
+        if z> -0.85 {continue}
+        if i%4==0 || y<0.24 || (z> -6.0 && abs(x)<7.46) {
+            let r=rng.range(0.24,1.3)
+            let rock_mesh=if z> -26.0 && r>0.32 {hero_rocks[i%3]} else {far_rocks[i%3]}
+            w.place(rock_mesh,p,v(r,r*0.46,r*0.89),rng.unit(),0x594737,game2d.render3d.STONE)
+        } else {
+            let h=rng.range(1.69,6.42)
+            let tree=if z> -34.0 || (x>8.0 && z> -42.0 && i%4==1) {fir[i%2]} else {woods[i%3]}
+            w.plant(tree,p,h,h*0.86,rng.unit()*TAU,needles[i%5])
+        }
+    }
+    // Wind-sheltered deciduous pockets interrupt the conifer silhouette.
+    let autumn=[0xd59a2au32,0xc65819,0x966720,0x9c6e19]
+    for i in 0u64..148u64 {
+        let near=i<59
+        let z=if near {rng.range(-14.6,-6.8)} else {rng.range(-38.0,-18.7)}
+        let x=if near {rng.range(-13.1,-8.6)} else {rng.range(10.43,17.0)}
+        let y=shore(x,z)
+        if y<0.17 || (near && x> -12.56 && z< -9.83) || noise(x*0.42,z*0.42)<0.42 {continue}
+        let h=rng.range(0.97,3.8)*if near {0.5} else {1.0}
+        w.plant(if near {aspen_near} else {aspen_far},v(x,y,z),h,h*0.7,rng.unit()*TAU,autumn[i%4])
+    }
+    lodge(mut w,camp)
+    jetty(mut w)
+    canoe(mut w)
+    let grass=w.tuft(674,16)
+    let colours=[0x8c7934u32,0xab844b,0x687433,0xb68734,0x805122]
+    // Rushes, scattered granite and ginger sedge define the shallow
+    // shelves, with coarser fragments on the wave-washed perimeter.
+    for i in 0u64..6964u64 {
+        let near=i<3203
+        let z=if near {rng.range(-11.25,-2.16)} else {rng.range(-43.0,-13.1)}
+        let x=if near {rng.range(-13.94,-5.24)} else {rng.range(7.5,23.62)}
+        let y=shore(x,z)
+        if y< -0.46 || (near && z< -9.48 && x> -10.26) {continue}
+        let p=v(x,y,z)
+        let a=rng.unit()*TAU
+        let bank=noise(x*0.81,z*0.81)
+        if i%7==0 && bank>0.38 {
+            let r=rng.range(0.081,0.83)*(0.77+0.64*bank)
+            let rock_mesh=if near && r>0.26 {hero_rocks[i%3]} else {far_rocks[i%3]}
+            w.place(rock_mesh,p.add(v(0.0,-r*0.17,0.0)),v(r,0.46*r,r*0.93),a,0x7d6851,game2d.render3d.STONE)
+        } else if bank>0.27 && y> -0.16 {
+            let h=rng.range(0.116,0.43)*(0.52+bank)
+            w.place(grass,p,v(h*1.57,h,h*1.57),a,colours[i%5],game2d.render3d.REEDS)
+        }
+    }
+}

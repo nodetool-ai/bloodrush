@@ -1,0 +1,492 @@
+namespace game2d.scenery
+
+// Ribbons carry root-to-tip colour in v. Their second side is lit by
+// transmission, so a single thin shell suffices even in the shadow pass.
+fn blade(mut bank: game2d.render3d.MeshBank,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,
+         c: game2d.math3d.Vec3,lift: f64,base: f64) {
+    let n=b.sub(a).cross(c.sub(a)).normalized()
+    if n.len_sq()<0.0001 {return}
+    if n.y<0.0 {n=n.scale(-1.0)}
+    let normal=n.offset(up(),lift).normalized()
+    bank.surface_point(game2d.render3d.SurfacePoint {p:a,n:normal,v:base})
+    bank.surface_point(game2d.render3d.SurfacePoint {p:b,n:normal,u:1.0,v:base})
+    bank.surface_point(game2d.render3d.SurfacePoint {p:c,n:normal,u:0.5,v:1.0})
+}
+
+
+// Tapered, smooth sidewall shared by twigs, stalks and root runners.
+// Consecutive sections overlap slightly to make a seamless fork.
+fn shoot(mut bank: game2d.render3d.MeshBank,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,
+         r: f64,s: f64,sides: u64) {
+    let axis=b.sub(a)
+    if axis.len_sq()<0.00000001 {return}
+    let d=axis.normalized()
+    let x=d.cross(if abs(d.y)>0.9 {v(1.0,0.0,0.0)} else {up()}).normalized()
+    let z=x.cross(d)
+    let p=a.offset(d,-r*0.31)
+    let q=b.offset(d,s*0.39)
+    let taper=(r-s)/axis.length()
+    for j in 0u64..sides {
+        let t=TAU*j.to_f64()/sides.to_f64()
+        let u=TAU*(j+1).to_f64()/sides.to_f64()
+        let a0=x.scale(sin(t)).offset(z,cos(t))
+        let a1=x.scale(sin(u)).offset(z,cos(u))
+        let n=a0.offset(d,taper).normalized()
+        let m=a1.offset(d,taper).normalized()
+        bank.patch(game2d.render3d.SurfacePoint {p:p.offset(a0,r),n},
+                   game2d.render3d.SurfacePoint {p:p.offset(a1,r),n:m},
+                   game2d.render3d.SurfacePoint {p:q.offset(a1,s),n:m},
+                   game2d.render3d.SurfacePoint {p:q.offset(a0,s),n})
+    }
+}
+
+// One folded, lance-shaped leaflet. Roll the two halves away from the
+// midrib so a broadleaf catches two distinct highlights at grazing angles.
+fn leaflet(mut bank: game2d.render3d.MeshBank,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,
+           side: game2d.math3d.Vec3,arc: f64,value: f64) {
+    let mid=a.lerp(b,0.55).offset(up(),arc)
+    let left=mid.sub(side)
+    let right=mid.add(side)
+    let ridge=mid.offset(up(),side.length()*0.36)
+    blade(mut bank,a,left,ridge,0.16,value)
+    blade(mut bank,a,right,ridge,0.16,value)
+    blade(mut bank,ridge,right,b,0.15,value+0.21)
+    blade(mut bank,ridge,left,b,0.15,value+0.21)
+}
+
+/// A tuft of curved blades with a tapered tip. Unit height at full size.
+pub fn World.tuft(mut w: World,seed: u32,count: u64) -> game2d.render3d.Mesh {
+    let first=w.bank.start()
+    let rng=game2d.math3d.Sampler {state:seed}
+    for _i in 0u64..count {
+        let a=rng.unit()*TAU
+        let d=dir(a)
+        let side=dir(a+1.57+rng.range(-0.9,0.9)).scale(rng.range(0.012,0.036))
+        let p=d.scale(rng.range(0.0,0.54)).offset(up(),-0.14)
+        let h=rng.range(0.39,1.08)
+        let bend=rng.range(0.15,0.83)
+        let root=p.offset(d,0.21*bend).offset(up(),0.52*h)
+        let tip=p.offset(d,bend).offset(up(),h-0.39*bend)
+        let s=side.scale(0.77)
+        let n=up().offset(d,-1.7).normalized()
+        w.bank.patch(game2d.render3d.SurfacePoint {p:p.sub(side),n},
+            game2d.render3d.SurfacePoint {p:p.add(side),n,u:1.0},
+            game2d.render3d.SurfacePoint {p:root.add(s),n,u:1.0,v:0.56},
+            game2d.render3d.SurfacePoint {p:root.sub(s),n,v:0.56})
+        blade(mut w.bank,root.sub(s),root.add(s),tip,0.4,0.56)
+    }
+    w.bank.finish(first)
+}
+
+/// A rosette of divided fronds. Each leaf pair follows a bent midrib.
+pub fn World.fern(mut w: World,seed: u32,fronds: u64,pairs: u64) -> game2d.render3d.Mesh {
+    let first=w.bank.start()
+    let rng=game2d.math3d.Sampler {state:seed}
+    for i in 0u64..fronds {
+        let a=i.to_f64()*2.39996+rng.range(-0.24,0.24)
+        let d=dir(a)
+        let side=dir(a+TAU*0.25)
+        let h=rng.range(0.57,1.06)
+        let turn=rng.range(-0.32,0.32)
+        let fall=rng.range(0.39,0.92)
+        let point=v(0.0,-0.045,0.0)
+        let base=side.scale(0.0078)
+        for j in 1u64..(pairs+1) {
+            let t=j.to_f64()/pairs.to_f64()
+            let next=d.scale(t*(0.14+fall*t)).offset(up(),(1.64*t-1.42*fall*t*t)*h).offset(side,turn*t*t)
+            let rib=side.scale(0.0078*(1.0-0.82*t))
+            let tangent=next.sub(point).normalized()
+            let normal=side.cross(tangent).scale(-1.0)
+            w.bank.patch(game2d.render3d.SurfacePoint {p:point.sub(base),n:normal,v:t*0.7},
+                game2d.render3d.SurfacePoint {p:point.add(base),n:normal,v:t*0.7},
+                game2d.render3d.SurfacePoint {p:next.add(rib),n:normal,v:t},
+                game2d.render3d.SurfacePoint {p:next.sub(rib),n:normal,v:t})
+            if t>0.18 {
+                let width=(0.011+0.138*sin(3.14*t))*rng.range(0.82,1.12)
+                for k in 0u64..2u64 {
+                    let s=if k==0 {1.0} else {-1.0}
+                    let stalk=point.lerp(next,if k==0 {0.03} else {0.32})
+                    let tip=stalk.offset(side,width*s).offset(tangent,width*0.62+0.03).offset(up(),0.036-0.076*t)
+                    let spread=tangent.scale(0.007+0.106*width)
+                    leaflet(mut w.bank,stalk,tip,spread,0.004+0.09*width,0.24+0.26*t)
+                }
+            }
+            base=rib
+            point=next
+        }
+    }
+    w.bank.finish(first)
+}
+
+@derive(Copy)
+pub struct Tree {
+    pub trunk: game2d.render3d.Mesh
+    pub crown: game2d.render3d.Mesh
+}
+
+fn bole_point(a: f64,h: f64,r: f64,lean: f64,seed: u32) -> game2d.render3d.SurfacePoint {
+    let u=dir(a)
+    let ridge=noise(u.x*4.12,u.z*4.12+h*0.12,seed)
+    let p=u.scale(r*(0.82+0.37*ridge)).add(v(lean*h,h,0.08*sin(h*0.55)))
+    game2d.render3d.SurfacePoint {p,n:u.offset(up(),0.041).normalized()}
+}
+
+// At close range the base is a single fluted surface. Ridged wood flows
+// from the roots into the swollen trunk, then tapers into the canopy.
+fn fluted(a: f64,h: f64,lean: f64,seed: u32) -> game2d.math3d.Vec3 {
+    let twist=a+0.17*sin(0.81*h+a*3.0)+0.07*h
+    let d=dir(twist)
+    let ridge=noise(d.x*3.8+0.28*h,d.z*3.8-0.13*h,seed)
+    let bark=noise(d.x*9.1,d.z*9.1+0.36*h,seed)
+    let buttress=0.5+0.5*cos(8.0*a+0.68*sin(a*3.0)+0.32*sin(a*5.0+h)+ridge)
+    let root=(1.0-smooth(-0.223,0.92+0.49*ridge,h))
+    let foot=(0.074+0.225*buttress*buttress)*root*root+0.18*(1.0-smooth(-0.18,0.26,h))*buttress
+    let bole=(0.209-0.0198*h)*(0.82+0.24*ridge+0.19*bark)
+    let axis=v(lean*h+0.038*sin(0.97*h),h,0.08*sin(h*0.55))
+    axis.offset(dir(a),bole+foot)
+}
+
+fn fluted_point(a: f64,h: f64,lean: f64,seed: u32) -> game2d.render3d.SurfacePoint {
+    let p=fluted(a,h,lean,seed)
+    let x=fluted(a+0.041,h,lean,seed).sub(fluted(a-0.041,h,lean,seed))
+    let z=fluted(a,h+0.074,lean,seed).sub(fluted(a,h-0.074,lean,seed))
+    let n=x.cross(z).normalized()
+    game2d.render3d.SurfacePoint {p,n}
+}
+
+fn old_growth(mut bank: game2d.render3d.MeshBank,lean: f64,seed: u32) {
+    let heights=[-0.43f64,-0.16,-0.052,0.035,0.092,0.17,0.27,0.39,0.61,0.89,1.23,1.65,
+                 2.12,2.63,3.21,4.0,4.96,6.01,7.36,8.52,10.0]
+    let sides=84u64
+    for i in 0u64..sides {
+        let a=TAU*i.to_f64()/sides.to_f64()
+        let b=TAU*(i+1).to_f64()/sides.to_f64()
+        let left=fluted_point(a,heights[0],lean,seed)
+        let right=fluted_point(b,heights[0],lean,seed)
+        for j in 1u64..heights.len() {
+            let u=fluted_point(a,heights[j],lean,seed)
+            let t=fluted_point(b,heights[j],lean,seed)
+            bank.patch(left,right,t,u)
+            left=u
+            right=t
+        }
+    }
+    let rng=game2d.math3d.Sampler {state:seed}
+    for i in 0u64..13u64 {
+        let a=TAU*i.to_f64()/13.0+rng.range(-0.21,0.21)
+        let d=dir(a)
+        let side=dir(a+TAU*0.25)
+        let length=rng.range(0.47,1.03)
+        let bend=rng.range(-0.29,0.29)
+        let p=d.scale(0.177).offset(up(),rng.range(0.17,0.33))
+        let r=rng.range(0.084,0.143)
+        for j in 1u64..9u64 {
+            let t=j.to_f64()/8.0
+            let q=d.scale(0.177+length*t).offset(side,t*bend+0.051*sin(8.4*t))
+                .offset(up(),0.17*(1.0-smooth(0.0,0.41,t))-0.58*t*t+0.052*sin(10.2*t+a))
+            let s=r*(1.0-0.52*t)
+            shoot(mut bank,p,q,r,s,11)
+            if j==3 || j==5 {
+                let b=q.offset(d,0.25).offset(side,rng.range(-0.28,0.28)).offset(up(),-0.34)
+                shoot(mut bank,q,b,0.031,0.009,7)
+            }
+            p=q
+            r=s
+        }
+    }
+    // Old snapped boughs and fine forks below the living crown.
+    for i in 0u64..21u64 {
+        let h=rng.range(1.13,7.38)
+        let a=rng.unit()*TAU
+        let d=dir(a)
+        let side=dir(a+TAU*0.25)
+        let p=v(h*lean,h,0.08*sin(0.55*h))
+        let length=rng.range(0.23,0.94)
+        let q=p.offset(d,length*0.65).offset(up(),rng.range(-0.15,0.18))
+        let tip=q.offset(d,length*0.36).offset(side,rng.range(-0.071,0.11)).offset(up(),rng.range(-0.06,0.14))
+        shoot(mut bank,p,q,0.057,0.024,10)
+        shoot(mut bank,q,tip,0.024,0.009,8)
+        for j in 0u64..4u64 {
+            let base=q.lerp(tip,j.to_f64()*0.27)
+            let apex=base.offset(side,rng.range(-0.22,0.19)).offset(up(),rng.range(-0.18,0.16)).offset(d,0.07)
+            shoot(mut bank,base,apex,0.011,0.002,6)
+            let runner=base.lerp(apex,0.62)
+            shoot(mut bank,runner,runner.offset(d,0.084).offset(up(),-0.083),0.005,0.001,5)
+        }
+    }
+}
+
+// Interleaved, scalloped skirts fill the interior of a conifer when
+// viewed across a valley. Each whorl has a different azimuth and sag.
+fn whorls(mut bank: game2d.render3d.MeshBank,mut rng: game2d.math3d.Sampler,
+           base: f64,lean: f64,distant: bool) {
+    let count=if distant {12u64} else {14u64}
+    let sectors=if distant {6u64} else {9u64}
+    for i in 0u64..count {
+        let t=i.to_f64()/count.to_f64()
+        let h=mix(10.0*base,10.05,t)
+        let a=rng.unit()*TAU
+        let radius=(0.105+1.76*(1.0-0.84*t-0.143*t*t))*rng.range(0.74,1.12)*if distant {1.0} else {0.62}
+        let top=std.f64.min(10.13,h+0.29+0.52*radius)
+        let p=v(lean*top,top,0.08*sin(0.55*top))
+        let center=v(lean*h,h,0.08*sin(0.55*h))
+        let step=TAU/sectors.to_f64()
+        for j in 0u64..sectors {
+            let axis=a+j.to_f64()*step
+            let l=dir(axis)
+            let r=dir(axis+step)
+            let m=dir(axis+rng.range(0.34,0.66)*step)
+            let lo=center.offset(l,0.49*radius)
+            let hi=center.offset(r,0.49*radius)
+            let tip=center.offset(m,radius*rng.range(0.68,1.29)).offset(up(),-radius*rng.range(0.05,0.4))
+            blade(mut bank,p,lo,tip,0.11,0.14+0.32*t)
+            blade(mut bank,p,hi,tip,0.11,0.14+0.32*t)
+            if j%2==0 {
+                let spike=center.offset(l,radius*rng.range(0.68,1.36)).offset(up(),radius*rng.range(-0.16,0.22))
+                blade(mut bank,p.lerp(lo,0.37),tip.lerp(center,0.71),spike,0.24,0.31)
+            }
+        }
+    }
+}
+
+/// A ten metre conifer with variable crown clearance. Detail 0 uses
+/// broad, folded whorls. Detail 1 and 2 add individual drooping sprays.
+pub fn World.fir(mut w: World,seed: u32,clearance: f64,detail: u64) -> Tree {
+    let rng=game2d.math3d.Sampler {state:seed}
+    let first=w.bank.start()
+    let lean=rng.range(-0.036,0.036)
+    if detail>=2 {
+        old_growth(mut w.bank,lean,seed)
+    } else {
+        let sides=if detail==0 {6u64} else {22u64}
+        let heights=[-0.51f64,0.06,0.55,2.38,4.74,7.23,9.91]
+        let radii=[0.37f64,0.31,0.215,0.173,0.124,0.086,0.009]
+        for i in 0u64..sides {
+            let a=TAU*i.to_f64()/sides.to_f64()
+            let b=TAU*(i+1).to_f64()/sides.to_f64()
+            for j in 1u64..heights.len() {
+                if detail==0 && j<heights.len()-1 {continue}
+                let k=if detail==0 {0u64} else {j-1}
+                w.bank.patch(bole_point(a,heights[k],radii[k],lean,seed),bole_point(b,heights[k],radii[k],lean,seed),
+                    bole_point(b,heights[j],radii[j],lean,seed),bole_point(a,heights[j],radii[j],lean,seed))
+            }
+        }
+        if detail>0 {
+            for i in 0u64..29u64 {
+                let a=rng.unit()*TAU
+                let h=rng.range(1.45,8.63)
+                let p=v(h*lean,h,0.08*sin(h*0.55))
+                let tip=p.offset(dir(a),rng.range(0.18,0.64)).offset(up(),rng.range(-0.12,0.34))
+                let q=dir(a+TAU*0.25).scale(0.033)
+                w.bank.triangle(p.add(q),p.offset(up(),0.086),tip)
+                w.bank.triangle(p.offset(up(),0.086),p.sub(q),tip)
+                w.bank.triangle(p.sub(q),p.add(q),tip)
+            }
+        }
+    }
+    let trunk=w.bank.finish(first)
+    let start=w.bank.start()
+    let base=clamp(clearance,0.03,0.87)
+    if detail<2 {whorls(mut w.bank,mut rng,base,lean,detail==0)}
+    let branches=if detail==0 {0u64} else if detail==1 {116u64} else {196u64}
+    let pairs=if detail==1 {5u64} else {10u64}
+    for i in 0u64..branches {
+        let t=i.to_f64()/branches.to_f64()
+        let h=mix(10.0*base,9.95,t)+rng.range(-0.18,0.15)
+        let a=i.to_f64()*2.4+rng.range(-0.27,0.27)
+        let d=dir(a)
+        let side=dir(a+1.5708)
+        let length=(0.154+2.01*(1.0-t*t*0.52-t*0.48))*rng.range(0.64,1.19)
+        let down=rng.range(0.09,0.47)
+        let p=v(lean*h,h,0.08*sin(h*0.55))
+        let tip=p.offset(d,length).offset(up(),0.19-length*down)
+        let mid=p.lerp(tip,0.47).offset(up(),0.13)
+        for k in 0u64..2u64 {
+            let s=if k==0 {1.0} else {-1.0}
+            let width=0.178
+            let edge=mid.offset(side,width*s*length).offset(up(),-0.164*length-0.05)
+            blade(mut w.bank,p,edge,tip,0.18,0.23+0.39*t)
+            for j in 0u64..pairs {
+                let u=(j.to_f64()+rng.range(0.07,0.82))/pairs.to_f64()
+                let base0=p.lerp(tip,u)
+                let end=base0.offset(d,0.29*length).offset(side,s*(0.42-0.27*u)*length*rng.range(0.67,1.33))
+                    .offset(up(),rng.range(-0.32,-0.02)*length)
+                let x=base0.offset(d,0.17*length)
+                blade(mut w.bank,base0,x,end,0.16,0.28+0.33*t)
+                if detail==2 {
+                    let middle=base0.lerp(end,0.66)
+                    blade(mut w.bank,middle,x,end.offset(d,0.12).offset(up(),-0.17),0.16,0.41)
+                    blade(mut w.bank,middle,base0,end.offset(d,-0.14).offset(up(),-0.086),0.16,0.37)
+                }
+            }
+        }
+    }
+    Tree {trunk,crown:w.bank.finish(start)}
+}
+
+// Encode a lamina in u=2..3, with u=2.5 along the central vein.
+// A low-detail leaf keeps the same parameterization on its four faces.
+fn leaf_point(p: game2d.math3d.Vec3,n: game2d.math3d.Vec3,u: f64,t: f64) -> game2d.render3d.SurfacePoint {
+    game2d.render3d.SurfacePoint {p,n,u:u+2.5,v:t}
+}
+
+fn broadleaf(mut bank: game2d.render3d.MeshBank,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,
+             side: game2d.math3d.Vec3,detail: bool) {
+    let n=side.cross(b.sub(a)).normalized()
+    if n.y<0.0 {n=n.scale(-1.0)}
+    let start=leaf_point(a,n,0.0,0.0)
+    let end=leaf_point(b,n,0.0,1.0)
+    let width=side.length()
+    let ridge=leaf_point(a.lerp(b,0.48).offset(n,width*0.68),n,0.0,0.48)
+    for k in 0u64..2u64 {
+        let s=if k==0 {1.0} else {-1.0}
+        let normal=n.offset(side,0.45*s/width).normalized()
+        let m=a.lerp(b,0.451).offset(n,width*0.27).offset(side,s)
+        let margin=leaf_point(m,normal,0.5*s,0.451)
+        if detail {
+            let base=a.lerp(b,0.183).offset(side,0.58*s).offset(n,0.14*width)
+            let tip=a.lerp(b,0.731).offset(side,0.72*s).offset(n,0.03*width)
+            bank.patch(start,leaf_point(base,normal,0.29*s,0.183),margin,ridge)
+            bank.patch(ridge,margin,leaf_point(tip,normal,0.36*s,0.731),end)
+        } else {
+            bank.patch(margin,start,ridge,end)
+        }
+    }
+}
+
+/// A curled leaf for fallen litter or loose wind-blown leaves. Unit
+/// length on the Z axis. Use a static material for leaves on the ground.
+pub fn World.leaf(mut w: World) -> game2d.render3d.Mesh {
+    let first=w.bank.start()
+    broadleaf(mut w.bank,v(0.0,0.0,-0.5),v(0.0,0.018,0.5),v(0.214,0.035,0.01),true)
+    w.bank.finish(first)
+}
+
+// Keep leaf and wood geometry in separate contiguous ranges so the
+// engine can shade each correctly while instancing an entire sapling.
+@derive(Copy)
+struct Twig {
+    start: game2d.math3d.Vec3
+    end: game2d.math3d.Vec3
+    angle: f64
+}
+
+/// A multi-stem broadleaf with spreading, backlit crowns. Plant at tree
+/// scale for canopy, or with a wider footprint for understory shrubs.
+pub fn World.sapling(mut w: World,seed: u32,stems: u64,detail: bool) -> Tree {
+    let first=w.bank.start()
+    let rng=game2d.math3d.Sampler {state:seed}
+    let tips: Vec<Twig>=[]
+    let sprigs=if detail {6u64} else {4u64}
+    let leaves=if detail {13u64} else {9u64}
+    let stem_sides=if detail {10u64} else {6u64}
+    let bough_sides=if detail {8u64} else {5u64}
+    let sprig_sides=if detail {5u64} else {3u64}
+    for i in 0u64..stems {
+        let a=i.to_f64()*2.39996+rng.range(-0.47,0.47)
+        let d=dir(a)
+        let h=rng.range(6.7,9.72)
+        let width=rng.range(1.37,3.8)
+        let p=d.scale(0.24).offset(up(),-0.75)
+        let r=rng.range(0.103,0.186)
+        for j in 1u64..7u64 {
+            let t=j.to_f64()/6.0
+            let q=d.scale(width*t*t).add(v(rng.range(-0.45,0.45),h*t,rng.range(-0.36,0.36)))
+            let s=r*(1.0-0.64*t)
+            shoot(mut w.bank,p,q,r,s,stem_sides)
+            if j>1 {
+                for k in 0u64..2u64 {
+                    let axis=a+rng.range(0.21,1.48)*if k==0 {1.0} else {-1.0}
+                    let side=dir(axis)
+                    let root=p.lerp(q,rng.range(0.11,0.87))
+                    let len=rng.range(1.06,2.41)*(1.26-0.52*t)
+                    let middle=root.offset(side,len*0.43).offset(up(),rng.range(0.16,0.71))
+                    let end=middle.offset(side,len*0.56).offset(up(),rng.range(-0.46,0.63))
+                    shoot(mut w.bank,root,middle,0.062,0.032,bough_sides)
+                    shoot(mut w.bank,middle,end,0.032,0.011,bough_sides)
+                    for n in 0u64..sprigs {
+                        let angle=axis+rng.range(0.33,1.14)*if n%2==0 {1.0} else {-1.0}
+                        let pos=middle.lerp(end,(n.to_f64()+0.13)/sprigs.to_f64())
+                        let apex=pos.offset(dir(angle),rng.range(0.41,1.09)).offset(up(),rng.range(-0.43,0.57))
+                        shoot(mut w.bank,pos,apex,0.018,0.004,sprig_sides)
+                        tips.push(Twig {start:pos,end:apex,angle})
+                    }
+                }
+            }
+            p=q
+            r=s
+        }
+    }
+    let trunk=w.bank.finish(first)
+    let start=w.bank.start()
+    for tip in tips {
+        for j in 0u64..leaves {
+            let t=(j.to_f64()+1.0)/leaves.to_f64()
+            let a=tip.angle+rng.range(0.36,1.68)*if j%2==0 {1.0} else {-1.0}
+            let length=if detail {rng.range(0.156,0.341)} else {rng.range(0.223,0.49)}
+            let p=tip.start.lerp(tip.end,t)
+            let q=p.offset(dir(a),length).offset(up(),length*rng.range(-0.57,0.14))
+            let side=dir(a+TAU*0.25).offset(up(),rng.range(-0.76,0.76)).scale(length*0.31)
+            broadleaf(mut w.bank,p,q,side,detail)
+        }
+    }
+    Tree {trunk,crown:w.bank.finish(start)}
+}
+
+/// A slender flower with a bent stem, basal leaves and cupped petals.
+/// Use REEDS and the same pose for both meshes so the wind keeps the
+/// blossom attached. Unit height includes the petal tips.
+@derive(Copy)
+pub struct Flower {
+    pub stem: game2d.render3d.Mesh
+    pub petals: game2d.render3d.Mesh
+}
+
+pub fn World.wildflower(mut w: World,seed: u32,count: u64) -> Flower {
+    let first=w.bank.start()
+    let rng=game2d.math3d.Sampler {state:seed}
+    let bend=dir(rng.unit()*TAU)
+    let middle=bend.scale(0.085).offset(up(),0.427)
+    let top=bend.scale(0.111).offset(up(),0.879)
+    shoot(mut w.bank,v(0.0,-0.153,0.0),middle,0.012,0.008,3)
+    shoot(mut w.bank,middle,top,0.008,0.006,3)
+    for j in 0u64..5u64 {
+        let a=j.to_f64()*2.39996+rng.range(-0.4,0.4)
+        let root=middle.scale(rng.range(0.36,0.93))
+        let tip=root.offset(dir(a),rng.range(0.17,0.39)).offset(up(),rng.range(0.086,0.21))
+        broadleaf(mut w.bank,root,tip,dir(a+TAU*0.25).scale(0.074),false)
+    }
+    let normal=up().offset(bend,0.71).normalized()
+    shoot(mut w.bank,top,top.offset(normal,0.021),0.026,0.018,6)
+    let stem=w.bank.finish(first)
+    let start=w.bank.start()
+    for i in 0u64..count {
+        let a=TAU*i.to_f64()/count.to_f64()
+        let ray=dir(a)
+        let d=ray.offset(normal,-ray.dot(normal)).normalized()
+        let side=d.cross(normal)
+        let rim=top.offset(d,0.069).offset(normal,rng.range(0.014,0.037))
+        let tip=rim.offset(d,rng.range(0.032,0.057)).offset(normal,0.014)
+        let n=normal.offset(d,-0.28).normalized()
+        let right=rim.offset(side,0.046)
+        let left=rim.offset(side,-0.046)
+        let root=game2d.render3d.SurfacePoint {p:top,n,v:0.42}
+        let a0=game2d.render3d.SurfacePoint {p:left,n,v:0.85}
+        let a1=game2d.render3d.SurfacePoint {p:right,n,v:0.85}
+        let b0=game2d.render3d.SurfacePoint {p:tip.offset(side,-0.021),n:normal,v:0.96}
+        let b1=game2d.render3d.SurfacePoint {p:tip.offset(side,0.021),n:normal,v:1.0}
+        let middle=game2d.render3d.SurfacePoint {p:rim.offset(normal,-0.016),n,v:0.77}
+        w.bank.patch(a0,b0,middle,root)
+        w.bank.patch(middle,b1,a1,root)
+        w.bank.surface_point(middle)
+        w.bank.surface_point(b0)
+        w.bank.surface_point(b1)
+    }
+    Flower {stem,petals:w.bank.finish(start)}
+}
+
+pub fn World.plant(mut w: World,tree: Tree,p: game2d.math3d.Vec3,height: f64,width: f64,yaw: f64,green: u32) {
+    let size=v(width*0.1,height*0.1,width*0.1)
+    w.place(tree.trunk,p,size,yaw,0x684431,game2d.render3d.BARK)
+    w.place(tree.crown,p,size,yaw,green,game2d.render3d.LEAF)
+}

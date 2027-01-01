@@ -1,0 +1,249 @@
+namespace game2d.tests
+
+// Exercise the public Blood geometry and native draw3d layout without a GPU.
+priv fn scene_point(x: f64, y: f64, z: f64) -> game2d.math3d.Vec3 {
+    game2d.math3d.Vec3.new(x,y,z)
+}
+
+priv fn scene_camera() -> game2d.render3d.Camera {
+    game2d.render3d.Camera { eye: scene_point(1.0,2.0,5.0), target: game2d.math3d.Vec3.zero() }
+}
+
+test "visuals preserve camera and light records and append seven environment vectors" {
+    let c = scene_camera()
+    let w = game2d.scenery.World.new()
+    let camera = c.uniforms(1.5,w.sun,2.0)
+    assert camera.len() == 44
+    let day = w.uniforms(c,1.5,2.0)
+    assert day.len() == 72 && day[63] == 0.0f32 && day[71] == 1.0f32
+    for i in 0u64..44u64 { assert day[i] == camera[i] }
+
+    // Distinct values catch accidentally swapped fields in the packed ABI.
+    w.sky = game2d.render3d.Environment {
+        sunlight: scene_point(1.1,1.2,1.3), exposure: 1.4
+        zenith: scene_point(0.21,0.22,0.23), clouds: 0.24
+        horizon: scene_point(0.31,0.32,0.33), shafts: 0.34
+        bounce: scene_point(0.41,0.42,0.43), wetness: 0.44
+        wind: 2.5, swell: 3.0, snow_line: 40.0, studio: true
+        fog_base: -2.0, falloff: 0.15, bloom: 0.16, rain: 0.17
+        wind_x: -0.75, wind_z: 0.5, sea_level: 5.0
+    }
+    let expected = [
+        1.1f32,1.2,1.3,1.4, 0.21,0.22,0.23,0.24, 0.31,0.32,0.33,0.34,
+        0.41,0.42,0.43,0.44, 2.5,3.0,40.0,1.0, -2.0,0.15,0.16,0.17, -0.75,0.5,5.0,1.0
+    ]
+    assert !w.light(c.eye,c.eye,1.0,0.0)
+    for i in 0u64..8u64 {
+        assert w.light(c.eye,scene_point(1.0,0.4,0.2),i.to_f64()+1.0,3.0)
+        assert w.lights[i].append(mut camera)
+        let data = w.uniforms(c,1.5,2.0)
+        assert data.len() == camera.len()+expected.len()
+        for j in 0u64..camera.len() { assert data[j] == camera[j] }
+        for j in 0u64..expected.len() { assert data[camera.len()+j] == expected[j] }
+    }
+    assert !w.light(c.eye,c.eye,1.0,1.0) && w.lights.len() == 8
+}
+
+test "visuals reject invalid environment data without changing the existing frame" {
+    let c = scene_camera()
+    let d = c.uniforms(1.0,game2d.render3d.Sun {},0.0)
+    let before = d.clone()
+    let e = game2d.render3d.Environment.storm()
+    for bad in [game2d.render3d.Environment { exposure: 0.0 }, game2d.render3d.Environment { swell: -0.01 },
+                game2d.render3d.Environment { swell: 3.01 }, game2d.render3d.Environment { exposure: 1e60 }] {
+        assert !bad.append(mut d)
+        assert d == before
+    }
+    let short: Vec<f32> = []
+    assert !e.append(mut short) && short.is_empty()
+    d.push(0.0f32)
+    assert !e.append(mut d) && d.len() == 45
+    let light = game2d.render3d.Light {position:c.eye, radius:1.0, color:scene_point(1.0,0.5,0.0)}
+    let packed = before.clone()
+    assert e.append(mut packed)
+    assert !e.append(mut packed) && !light.append(mut packed) && packed.len() == 72
+    for sky in [e,game2d.render3d.Environment.softbox(),game2d.render3d.Environment.sunset(),
+                game2d.render3d.Environment.night()] {
+        let data = before.clone()
+        assert sky.append(mut data) && data.len() == 72
+        for f in data { assert std.f32.is_finite(f) }
+    }
+}
+
+priv fn scene_xyz(b: game2d.render3d.MeshBank, index: u64) -> game2d.math3d.Vec3 {
+    scene_point(b.vertices[index].to_f64(),b.vertices[index+1].to_f64(),b.vertices[index+2].to_f64())
+}
+
+// Check actual packed vertices, including winding relative to every corner
+// normal. A correctly sized mesh can still have reversed or collapsed faces.
+priv fn check_solid(b: game2d.render3d.MeshBank, m: game2d.render3d.Mesh) {
+    assert m.count > 0 && m.count%3 == 0 && m.first+m.count <= b.start()
+    for i in 0u64..(m.count/3) {
+        let base = (m.first+3*i)*8
+        let a = scene_xyz(b,base)
+        let ab = scene_xyz(b,base+8).sub(a)
+        let ac = scene_xyz(b,base+16).sub(a)
+        let face = ab.cross(ac)
+        for k in 0u64..3u64 {
+            let normal = scene_xyz(b,base+8*k+4)
+            assert std.f64.abs(normal.len_sq()-1.0) < 1e-5
+            assert face.dot(normal) > 0.0
+        }
+    }
+}
+
+test "visuals preserve outward winding on turned caps, rounded edges and torus seams" {
+    let b = game2d.render3d.MeshBank {}
+    let barrel = b.turned(12,[-1.0,-1.0,1.0,1.0],[0.0,0.5,0.5,0.0])
+    let ring = b.torus(16,8,2.0,0.25)
+    let block = b.beveled(scene_point(2.0,4.0,1.0),0.2,2)
+    assert barrel.count == 12*12 && ring.count == 16*8*6
+    assert ring.first == barrel.count && block.first == ring.first+ring.count
+    for mesh in [barrel,ring,block] { check_solid(b,mesh) }
+    for i in 0u64..barrel.count {
+        let p = scene_xyz(b,i*8)
+        let n = scene_xyz(b,i*8+4)
+        assert p.dot(n) > 0.0
+    }
+    for i in ring.first..(ring.first+ring.count) {
+        let p = scene_xyz(b,i*8)
+        let n = scene_xyz(b,i*8+4)
+        let center = p.horizontal().normalized().scale(2.0)
+        assert p.sub(center).sub(n.scale(0.25)).len_sq() < 1e-10
+    }
+    for i in block.first..b.start() {
+        let p = scene_xyz(b,i*8)
+        assert std.f64.abs(p.x) <= 1.0 && std.f64.abs(p.y) <= 2.0 && std.f64.abs(p.z) <= 0.5
+        assert p.dot(scene_xyz(b,i*8+4)) > 0.0
+    }
+}
+
+test "visuals reject malformed geometry without partially extending the bank" {
+    let b = game2d.render3d.MeshBank {}
+    let _ = b.cube()
+    let empty = game2d.render3d.Mesh {first:b.start(),count:0}
+    assert b.turned(2,[1.0,2.0],[1.0,1.0]) == empty
+    assert b.turned(6,[1.0],[1.0,1.0]) == empty
+    assert b.turned(6,[1.0,1.0],[1.0,1.0]) == empty
+    assert b.turned(6,[0.0,1.0,2.0],[1.0,1.0,-0.5]) == empty
+    assert b.torus(4,2,2.0,1.0) == empty
+    assert b.torus(4,4,1.0,1.0) == empty
+    assert b.beveled(scene_point(1.0,1.0,0.0),0.1,1) == empty
+    assert b.beveled(scene_point(1.0,1.0,1.0),0.1,33) == empty
+    let grid = game2d.scenery.Grid {columns:0}
+    assert grid.build(mut b) == empty
+    grid.columns = 2
+    for _i in 0u64..5u64 {
+        grid.points.push(game2d.math3d.Vec3.zero())
+        assert grid.build(mut b) == empty
+    }
+    assert b.start() == empty.first
+}
+
+test "visuals share the same sloped surface normals across uneven grid cells" {
+    let b = game2d.render3d.MeshBank {}
+    let grid = game2d.scenery.Grid {columns:3}
+    for z in [2.0f64,0.0,-5.0] {
+        for x in [-1.0f64,0.0,3.0] {
+            grid.points.push(scene_point(x,2.0*x-z,z))
+        }
+    }
+    let surface = grid.build(mut b)
+    assert surface.count == 24
+    check_solid(b,surface)
+    let up = scene_point(-2.0,1.0,1.0).normalized()
+    for i in 0u64..surface.count {
+        assert scene_xyz(b,i*8+4).sub(up).len_sq() < 1e-10
+    }
+}
+
+test "visuals water projects finer near the camera and applies the native mesh limit before allocation" {
+    let w = game2d.scenery.World.new()
+    let empty = game2d.render3d.Mesh {first:w.bank.start(),count:0}
+    assert w.water_grid(0,8,7.0,8.0) == empty
+    assert w.water_grid(4,0,7.0,8.0) == empty
+    assert w.water_grid(4,8,-1.0,8.0) == empty
+    assert w.water_grid(18446744073709551615u64,1,7.0,8.0) == empty
+    assert w.water_grid(1,18446744073709551615u64,7.0,8.0) == empty
+    let spare = (1000000-w.bank.start())/6
+    assert w.water_grid(spare+1,1,7.0,8.0) == empty
+    let sea = w.water_grid(4,8,30.0,60.0)
+    assert sea.first == empty.first && sea.count == 4*8*6
+    check_solid(w.bank,sea)
+    let prev = 0.0
+    for row in 0u64..8u64 {
+        let start = (sea.first+row*4*6)*8
+        let a = scene_xyz(w.bank,start)
+        let b = scene_xyz(w.bank,start+16)
+        let depth = a.z-b.z
+        assert depth > prev
+        prev = depth
+        assert scene_xyz(w.bank,start+4) == scene_point(0.0,1.0,0.0)
+    }
+    let far = scene_xyz(w.bank,(sea.first+sea.count-4)*8)
+    assert far == scene_point(15.0,0.0,-60.0)
+}
+
+priv fn same_geometry(bank: game2d.render3d.MeshBank, a: game2d.render3d.Mesh, b: game2d.render3d.Mesh) -> bool {
+    if a.count != b.count { return false }
+    for i in 0u64..(a.count*8) {
+        if bank.vertices[a.first*8+i] != bank.vertices[b.first*8+i] { return false }
+    }
+    true
+}
+
+test "visuals seeded terrain and plant meshes repeat independently of generation order" {
+    let seed = 0xffffffffu32
+    let a = game2d.scenery.terrain_noise(-7.23,1.42,seed)
+    assert a >= 0.0 && a <= 1.0
+    assert a != game2d.scenery.terrain_noise(-7.23,1.42,0)
+    // Crossing a negative lattice boundary should be continuous.
+    let lo = game2d.scenery.noise(-2.00001,0.45,seed)
+    let hi = game2d.scenery.noise(-1.99999,0.45,seed)
+    assert std.f64.abs(lo-hi) < 1e-7
+    let w = game2d.scenery.World.new()
+    let rock = w.outcrop(seed)
+    let tree = w.fir(seed,0.35,0)
+    let other = w.outcrop(0)
+    let tree2 = w.fir(seed,0.35,0)
+    let rock2 = w.outcrop(seed)
+    check_solid(w.bank,rock)
+    assert !same_geometry(w.bank,rock,other) && same_geometry(w.bank,rock,rock2)
+    assert tree.trunk.count > 0 && same_geometry(w.bank,tree.trunk,tree2.trunk)
+    assert tree.crown.count > 0 && same_geometry(w.bank,tree.crown,tree2.crown)
+    assert a == game2d.scenery.terrain_noise(-7.23,1.42,seed)
+    w.plant(tree,scene_point(2.0,3.0,4.0),20.0,12.0,0.7,0x366428)
+    let packed = w.scene.batch()
+    assert packed.len() == 40
+    assert packed[18] == (game2d.render3d.BARK+1).to_f32()
+    assert packed[38] == (game2d.render3d.LEAF+1).to_f32()
+    for i in 0u64..12u64 { assert packed[i] == packed[i+20] }
+}
+
+test "visuals beam endpoints and material codes survive the public instance batch" {
+    let w = game2d.scenery.World.new()
+    let p = scene_point(3.0,2.0,-1.0)
+    let q = scene_point(3.0,2.0,6.0)
+    w.beam(p,p,0.1,0xffffff,0)
+    w.beam(p,q,0.0,0xffffff,0)
+    assert w.scene.objects.is_empty()
+    w.beam(p,q,0.1,0xffffff,game2d.render3d.BRUSHED)
+    let pose = w.scene.objects[0].pose.clone()
+    assert pose.point(scene_point(0.0,-0.5,0.0)) == p
+    assert pose.point(scene_point(0.0,0.5,0.0)) == q
+    w.block(p,scene_point(1.0,1.0,1.0),0x004477,game2d.render3d.LAKE)
+    let data = w.scene.batch()
+    assert data.len() == 40 && data[18] == 28.0f32 && data[38] == 12.0f32
+}
+
+test "visuals crag LOD preserves outward winding and scales triangles with splits" {
+    let w = game2d.scenery.World.new()
+    let empty = game2d.render3d.Mesh {first:w.bank.start(),count:0}
+    assert w.crag(42,1) == empty
+    assert w.crag(42,25) == empty
+    let lo = w.crag(42,4)
+    let hi = w.crag(42,10)
+    assert lo.count == 6*4*4*6 && hi.count == 6*10*10*6
+    check_solid(w.bank,lo)
+    check_solid(w.bank,hi)
+}

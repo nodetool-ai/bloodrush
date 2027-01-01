@@ -1,0 +1,426 @@
+namespace game2d.visuals
+
+// Each entry owns a separate span in the packed scene. The hands, wheel
+// train, balance wheel and hairspring can be sampled at any simulation tick.
+struct Mechanism {
+    group: game2d.render3d.RigidGroup
+    pivot: game2d.math3d.Vec3
+    ratio: f64
+    oscillates: bool
+}
+struct WatchDrive {
+    parts: Vec<Mechanism> = []
+}
+fn WatchDrive.bind(mut d: WatchDrive, mut packed: Vec<f32>) {
+    for i in 0u64..d.parts.len() {
+        let _=d.parts[i].group.bind(mut packed)
+    }
+}
+fn WatchDrive.apply(d: WatchDrive, mut packed: [f32], time: f64) {
+    if d.parts.is_empty() {return}
+    // A three hertz oscillator releases the escape wheel twice per cycle.
+    // The short ease at each release makes the discrete beats visible.
+    let beats=time*6.0
+    let at=std.f64.floor(beats)
+    let step=smooth(0.0,0.28,beats-at)
+    let sweep= -TAU*(at+step)/360.0
+    let swing=sin(TAU*3.0*time)
+    for part in d.parts {
+        let angle=if part.oscillates {swing*part.ratio} else {sweep*part.ratio}
+        let scale=if part.oscillates && part.ratio==0.0 {1.0+0.061*swing} else {1.0}
+        let pose=game2d.render3d.Pose.at(part.pivot,angle,0.0,0.0).scaled(v(scale,1.0,scale))
+        let _=part.group.place(mut packed,pose)
+    }
+}
+fn WatchDrive.collect(mut d: WatchDrive,mut w: game2d.scenery.World,first: u64,
+                      pivot: game2d.math3d.Vec3,ratio: f64,oscillates: bool) {
+    let group=w.scene.take_group(first,pivot)
+    d.parts.push(Mechanism {group:move group,pivot,ratio,oscillates})
+}
+
+// A skeleton watch. Machine in dial space (+Y is toward the crystal).
+const GOLD: u32 = 0xffc372
+const ALLOY: u32 = 0xd4dce2
+const DARK: u32 = 0x333743
+const BLUE: u32 = 0x163655
+const JEWEL: u32 = 0x9d0822
+const STEEL: u32 = game2d.render3d.BRUSHED
+const COAT: u32 = game2d.render3d.ENAMEL
+const MATTE: u32 = game2d.render3d.SATIN
+fn radial(t: f64,r: f64,h: f64) -> game2d.math3d.Vec3 {v(r*sin(t),h,r*cos(t))}
+fn axle(mut w: game2d.scenery.World,p: game2d.math3d.Vec3,r: f64,h: f64,c: u32,m: u32) {
+    w.place(w.rod,p,v(r,h,r),0.0,c,m)
+}
+fn jewel(mut w: game2d.scenery.World,p: game2d.math3d.Vec3,r: f64) {
+    axle(mut w,p,r*1.12,r*0.21,DARK,MATTE)
+    axle(mut w,p.add(v(0.0,r*0.12,0.0)),r,r*0.28,GOLD,STEEL)
+    let top=p.add(v(0.0,r*0.269,0.0))
+    axle(mut w,top,r*0.731,r*0.051,0x621325,MATTE)
+    w.place(w.ball,top,v(r*1.25,r*0.92,r*1.25),0.0,JEWEL,COAT)
+}
+fn screw(mut w: game2d.scenery.World,head: game2d.render3d.Mesh,p: game2d.math3d.Vec3,r: f64) {
+    axle(mut w,p,r*1.16,r*0.16,0x181725,MATTE)
+    w.place(head,p.add(v(0.0,r*0.073,0.0)),v(r,r,r),p.x*8.6+p.z,0x97a4b8,STEEL)
+}
+fn spindle(mut w: game2d.scenery.World,p: game2d.math3d.Vec3,r: f64,cap: f64) {
+    let floor=0.238
+    axle(mut w,v(p.x,(cap+floor)*0.5,p.z),r,cap-floor,ALLOY,STEEL)
+    axle(mut w,v(p.x,cap-0.016,p.z),r*1.43,0.034,BLUE,COAT)
+    jewel(mut w,v(p.x,cap+0.005,p.z),r*1.17)
+}
+fn follower(mut w: game2d.scenery.World,mut d: WatchDrive,p: game2d.math3d.Vec3,
+            from: u64,phase: f64,ratio: f64,bearing: f64,n: u64,pitch: f64,c: u32) {
+    let distance=game2d.scenery.pitch_radius(from+n,pitch)
+    let arbor=p.add(radial(bearing,distance,0.0))
+    let start=w.scene.objects.len()
+    let angle=game2d.scenery.mesh_phase(from,phase,n,bearing)
+    w.gear(arbor,n,5,pitch,0.033,angle,c)
+    if n>32 {
+        let r=game2d.scenery.pitch_radius(n,pitch)
+        w.rim(arbor.add(v(0.0,0.017,0.0)),0.66*r,0.73*r,0.014,0.003,64,BLUE,COAT)
+        w.rim(arbor.add(v(0.0,0.023,0.0)),0.45*r,0.48*r,0.031,0.003,64,GOLD,STEEL)
+    }
+    d.collect(mut w,start,arbor,-ratio*from.to_f64()/n.to_f64(),false)
+    spindle(mut w,arbor,0.038,0.484)
+}
+fn train(mut w: game2d.scenery.World,mut d: WatchDrive) {
+    let pitch=0.042
+    let driver=72u64
+    let origin=v(0.0,0.307,0.0)
+    let first=w.scene.objects.len()
+    w.gear(origin,driver,6,pitch,0.052,0.0,GOLD)
+    d.collect(mut w,first,origin,1.0,false)
+    // Mating wheels share a module. A coaxial 20-tooth escape wheel
+    // turns nine times per minute on its eight-tooth pinion.
+    let teeth=[36u64,43,44,32,8,32]
+    let bearings=[2.006f64,0.6,3.917,2.87,4.65,5.777]
+    for i in 0u64..teeth.len() {
+        let n=teeth[i]
+        let t=bearings[i]
+        let p=origin.add(radial(t,game2d.scenery.pitch_radius(driver+n,pitch),0.0))
+        let angle=game2d.scenery.mesh_phase(driver,0.0,n,t)
+        let at=w.scene.objects.len()
+        w.gear(p,n,if n<16 {4} else {5},pitch,0.044,angle,if i%2==0 {ALLOY} else {GOLD})
+        let cap=0.398f64
+        let r=0.041f64
+        if n==8 {
+            let escape=p.add(v(0.0,0.126,0.0))
+            w.gear(escape,20,5,0.051,0.032,0.0,GOLD)
+            cap=0.481
+            r=0.014
+        } else if i==0 || i==2 {
+            let q=p.add(v(0.0,0.124,0.0))
+            let size=if i==0 {54u64} else {45u64}
+            let radius=game2d.scenery.pitch_radius(size,0.043)
+            w.gear(q,size,6,0.043,0.039,angle,GOLD)
+            w.rim(q.add(v(0.0,0.017,0.0)),radius*0.75,radius*0.79,0.01,0.003,64,ALLOY,STEEL)
+            for k in 0u64..6u64 {
+                let b=angle+TAU*k.to_f64()/6.0
+                w.place(w.rounded,q.add(radial(b,radius*0.485,0.014)),v(0.011,0.005,radius*0.32),b,0x5d3514,MATTE)
+            }
+            cap=0.494
+            r=0.061
+        }
+        let ratio= -driver.to_f64()/n.to_f64()
+        d.collect(mut w,at,p,ratio,false)
+        spindle(mut w,p,r,cap)
+        let upper=p.add(v(0.0,0.124,0.0))
+        if i==0 {
+            follower(mut w,mut d,upper,54,angle,ratio,0.05,32,0.043,ALLOY)
+            follower(mut w,mut d,upper,54,angle,ratio,3.48,36,0.043,GOLD)
+        } else if i==2 {
+            follower(mut w,mut d,upper,45,angle,ratio,1.881,24,0.043,ALLOY)
+        } else if n==8 {
+            follower(mut w,mut d,p.add(v(0.0,0.126,0.0)),20,0.0,ratio,-1.342,33,0.051,ALLOY)
+        }
+    }
+}
+fn escapement(mut w: game2d.scenery.World,mut d: WatchDrive) {
+    let hub=v(-0.49,0.554,0.544)
+    let first=w.scene.objects.len()
+    let prev=hub.add(radial(0.0,0.053,-0.084))
+    for i in 1u64..493u64 {
+        let a=i.to_f64()*0.126
+        let p=hub.add(radial(a,0.053+a*0.00401,-0.084))
+        w.beam(prev,p,0.0056,ALLOY,STEEL)
+        prev=p
+    }
+    d.collect(mut w,first,hub,0.0,true)
+    let at=w.scene.objects.len()
+    w.rim(hub,0.326,0.367,0.066,0.007,96,GOLD,STEEL)
+    w.rim(hub.add(v(0.0,0.037,0.0)),0.335,0.359,0.009,0.003,96,0x8e4a1d,MATTE)
+    for i in 0u64..16u64 {
+        let a=i.to_f64()*TAU/16.0
+        axle(mut w,hub.add(radial(a,0.348,0.045)),0.016,0.013,ALLOY,STEEL)
+        if i%4==0 {
+            w.place(w.rounded,hub.add(radial(a,0.174,-0.008)),v(0.046,0.036,0.331),a,GOLD,STEEL)
+        }
+    }
+    d.collect(mut w,at,hub,1.86,true)
+    axle(mut w,hub.add(v(0.0,-0.045,0.0)),0.039,0.167,ALLOY,STEEL)
+    jewel(mut w,hub.add(v(0.0,0.034,0.0)),0.071)
+}
+// A faceted baton changes width along its length. Both bevels are
+// geometry so they catch narrow strip-light reflections at grazing views.
+fn baton(mut w: game2d.scenery.World,axis: game2d.render3d.Pose,depth: f64,width: f64,length: f64,
+         colour: u32,material: u32) {
+    let first=w.bank.start()
+    let positions=[-0.165f64,-0.122,0.16,0.29,0.867,1.0]
+    let widths=[0.19f64,0.41,0.315,0.5,0.315,0.014]
+    let prev=[v(0.0,0.0,0.0),v(0.0,0.0,0.0),v(0.0,0.0,0.0),v(0.0,0.0,0.0),v(0.0,0.0,0.0),v(0.0,0.0,0.0)]
+    for i in 0u64..positions.len() {
+        let z=positions[i]*length
+        let r=widths[i]*width
+        let h=0.5*depth
+        let next=[v(-r,-h,z),v(r,-h,z),v(r,h*0.37,z),v(0.74*r,h,z),v(-0.74*r,h,z),v(-r,0.37*h,z)]
+        if i==0 {
+            for j in 1u64..5u64 {w.bank.triangle(next[0],next[j+1],next[j])}
+        } else {
+            for j in 0u64..6u64 {
+                let k=(j+1)%6
+                w.bank.quad(prev[j],prev[k],next[k],next[j])
+            }
+            if i+1==positions.len() {
+                for j in 1u64..5u64 {w.bank.triangle(next[0],next[j],next[j+1])}
+            }
+        }
+        for j in 0u64..6u64 {prev[j]=next[j]}
+    }
+    w.add(w.bank.finish(first),axis,colour,material,0.0)
+}
+fn hand(mut w: game2d.scenery.World,mut d: WatchDrive,time: f64,period: f64,h: f64,
+        length: f64,width: f64,c: u32) {
+    let t=TAU*(0.5-time/period)
+    let p=v(0.0,h,0.0)
+    let axis=game2d.render3d.Pose.at(p,t,0.0,0.0)
+    let at=w.scene.objects.len()
+    if period==60.0 {
+        w.place(w.rounded,radial(t,0.571,h),v(width,0.016,length+0.214),t,c,COAT)
+        baton(mut w,axis.child(game2d.render3d.Pose {pos:v(0.0,0.0,length-0.147)}),0.022,0.066,0.147,c,COAT)
+        w.rim(radial(t,-0.261,h),0.051,0.075,0.016,0.004,40,c,COAT)
+        w.rim(radial(t,-0.261,h),0.043,0.051,0.016,0.003,40,GOLD,STEEL)
+    } else {
+        baton(mut w,axis,0.034,width,length,c,STEEL)
+        w.place(w.rounded,radial(t,0.559*length,h+0.017),v(width*0.47,0.004,length*0.523),t,BLUE,COAT)
+        w.place(w.rounded,radial(t,0.567*length,h+0.021),v(width*0.325,0.006,length*0.468),t,0xd7f9ec,0)
+    }
+    d.collect(mut w,at,p,60.0/period,false)
+}
+fn hands(mut w: game2d.scenery.World,mut d: WatchDrive) {
+    let time=10.0*3600.0+9.0*60.0+24.0
+    axle(mut w,v(0.0,0.581,0.0),0.058,0.685,ALLOY,STEEL)
+    axle(mut w,v(0.0,0.79,0.0),0.112,0.106,BLUE,MATTE)
+    axle(mut w,v(0.0,0.887,0.0),0.117,0.106,DARK,MATTE)
+    hand(mut w,mut d,time,43200.0,0.846,0.991,0.164,GOLD)
+    hand(mut w,mut d,time,3600.0,0.893,1.323,0.116,ALLOY)
+    hand(mut w,mut d,time,60.0,0.939,1.35,0.021,0xe81c08)
+    axle(mut w,v(0.0,0.938,0.0),0.086,0.034,GOLD,STEEL)
+    jewel(mut w,v(0.0,0.956,0.0),0.062)
+}
+
+// A monoline engraving cut directly in dial space. The rounded corners
+// are short chords rather than a texture, so the marks survive a close-up.
+fn figure(mut w: game2d.scenery.World,digit: u64) -> game2d.render3d.Mesh {
+    let path: Vec<f64> = []
+    if digit==0 {
+        path=[-0.29,-0.25,-0.23,-0.412,-0.08,-0.5,0.08,-0.5,0.23,-0.412,0.29,-0.25,0.29,0.25,0.23,0.412,0.08,0.5,-0.08,0.5,-0.23,0.412,-0.29,0.25,-0.29,-0.25]
+    } else if digit==1 {
+        path=[-0.204,-0.33,0.084,-0.5,0.084,0.5]
+    } else if digit==2 {
+        path=[-0.27,-0.28,-0.189,-0.434,-0.06,-0.5,0.09,-0.5,0.222,-0.416,0.274,-0.283,0.251,-0.16,0.144,-0.016,-0.278,0.49,0.307,0.49]
+    } else if digit==3 {
+        path=[-0.288,-0.49,0.239,-0.49,-0.072,-0.063,0.081,-0.063,0.24,0.0,0.302,0.172,0.261,0.368,0.123,0.493,-0.082,0.5,-0.207,0.456,-0.309,0.329]
+    } else if digit==4 {
+        path=[0.16,0.5,0.16,-0.5,-0.36,0.181,0.341,0.181]
+    } else if digit==5 {
+        path=[0.257,-0.486,-0.216,-0.486,-0.25,-0.023,-0.067,-0.107,0.11,-0.086,0.252,0.007,0.297,0.183,0.246,0.368,0.113,0.493,-0.082,0.5,-0.207,0.456,-0.309,0.329]
+    } else {
+        path=[0.196,-0.5,-0.066,-0.306,-0.242,-0.067,-0.281,0.178,-0.238,0.371,-0.111,0.487,0.094,0.5,0.251,0.377,0.297,0.181,0.262,0.015,0.096,-0.081,-0.073,-0.077,-0.268,0.038]
+    }
+    let first=w.bank.start()
+    for j in 1u64..(path.len()/2) {
+        let a=v(path[j*2-2],0.0,path[j*2-1])
+        let b=v(path[j*2],0.0,path[j*2+1])
+        let axis=b.sub(a).normalized()
+        let x=a.offset(axis,-0.029)
+        let y=b.offset(axis,0.029)
+        let side=v(axis.z,0.0,-axis.x).scale(0.062)
+        w.bank.quad(x.sub(side),y.sub(side),y.add(side),x.add(side))
+    }
+    w.bank.finish(first)
+}
+fn dial(mut w: game2d.scenery.World,head: game2d.render3d.Mesh) {
+    let digits=[figure(mut w,0),figure(mut w,1),figure(mut w,2),figure(mut w,3),
+        figure(mut w,4),figure(mut w,5),figure(mut w,6)]
+    for i in 0u64..180u64 {
+        let t=TAU*i.to_f64()/180.0
+        w.place(w.box_mesh,radial(t,1.672,0.675),v(0.024,0.096,0.029),t,ALLOY,MATTE)
+        if i%3==0 {
+            let major=i%15==0
+            let length=if major {0.226} else {0.072}
+            let width=if major {0.087} else {0.021}
+            w.place(w.rounded,radial(t,1.39-0.5*length,0.778),v(width,0.049,length),t,if major {GOLD} else {ALLOY},STEEL)
+            if major {
+                w.place(w.rounded,radial(t,1.279,0.804),v(0.041,0.011,0.147),t,0xdaf6ec,0)
+                screw(mut w,head,radial(t+0.262,1.531,0.769),0.042)
+                let value=(89-i/3)%60+1
+                let color=if i==90 {0xff5523u32} else {0xe3dccdu32}
+                for j in 0u64..2u64 {
+                    let k=if j==0 {value/10} else {value%10}
+                    let a=if j==0 {t+0.0215} else {t-0.0215}
+                    let pose=game2d.render3d.Pose.at(radial(a,1.527,0.770),t+TAU*0.5,0.0,0.0)
+                    w.add(digits[k],pose.scaled(v(0.083,0.083,0.083)),color,0,0.4)
+                }
+            }
+        } else {
+            w.place(w.box_mesh,radial(t,1.389,0.756),v(0.008,0.006,0.034),t,ALLOY,STEEL)
+        }
+    }
+    // Turned grooves, separate gold and blackened steel chapter rings.
+    for i in 0u64..4u64 {
+        let r=1.186+i.to_f64()*0.043
+        w.rim(v(0.0,0.754,0.0),r,r+0.006,0.004,0.001,148,0x243650,MATTE)
+    }
+    w.rim(v(0.0,0.751,0.0),1.415,1.428,0.034,0.005,148,GOLD,STEEL)
+    w.rim(v(0.0,0.758,0.0),1.593,1.613,0.024,0.004,148,ALLOY,STEEL)
+}
+fn bridges(mut w: game2d.scenery.World,head: game2d.render3d.Mesh) {
+    let origin=v(0.0,0.64,0.0)
+    let bearings=[0.095f64,1.432,3.126,4.355]
+    for i in 0u64..bearings.len() {
+        let a=bearings[i]
+        let axis=game2d.render3d.Pose.at(radial(a,0.089,0.641),a,0.0,0.0)
+        baton(mut w,axis,0.073,0.206,1.176,ALLOY,MATTE)
+        let layer=axis.child(game2d.render3d.Pose {pos:v(0.0,0.04,0.0)})
+        baton(mut w,layer,0.014,0.134,1.103,BLUE,COAT)
+        let bearing=radial(a,0.991,0.676)
+        axle(mut w,radial(a,0.991,0.429),0.071,0.388,GOLD,STEEL)
+        axle(mut w,radial(a,0.991,0.274),0.101,0.065,DARK,MATTE)
+        axle(mut w,radial(a,0.991,0.581),0.088,0.062,BLUE,COAT)
+        axle(mut w,bearing,0.115,0.041,ALLOY,MATTE)
+        screw(mut w,head,radial(a,0.991,0.703),0.076)
+        jewel(mut w,radial(a,0.423,0.692),0.05)
+    }
+    w.rim(origin,0.132,0.334,0.123,0.018,84,DARK,MATTE)
+    w.rim(v(0.0,0.695,0.0),0.235,0.317,0.036,0.009,92,ALLOY,STEEL)
+    w.rim(v(0.0,0.703,0.0),0.201,0.24,0.032,0.006,92,GOLD,STEEL)
+    w.rim(v(0.0,0.704,0.0),0.117,0.189,0.075,0.009,92,BLUE,COAT)
+    // The escapement's narrow bridge leaves room to see the moving wheel.
+    let t= -0.735
+    let hub=v(-0.49,0.652,0.544)
+    let a=game2d.render3d.Pose.at(hub,t,0.0,0.0)
+    baton(mut w,a,0.039,0.127,0.533,ALLOY,MATTE)
+    let support=hub.add(radial(t,0.296,-0.246))
+    w.place(w.rounded,support,v(0.128,0.032,0.69),t,0x6a7280,MATTE)
+    axle(mut w,hub.add(radial(t,0.451,-0.211)),0.064,0.419,DARK,MATTE)
+    axle(mut w,hub.add(radial(t,0.451,-0.039)),0.082,0.054,ALLOY,STEEL)
+    axle(mut w,hub.add(v(0.0,-0.041,0.0)),0.037,0.057,GOLD,STEEL)
+    jewel(mut w,hub.add(v(0.0,0.03,0.0)),0.057)
+    screw(mut w,head,hub.add(radial(t,0.311,0.024)),0.046)
+}
+fn bracelet(mut w: game2d.scenery.World) {
+    // Five interleaved rows. Shared cuts keep the tangents continuous
+    // around each link even when only the camera moves.
+    let link=w.bank.beveled(v(0.362,0.258,0.302),0.049,6)
+    let rail=w.bank.beveled(v(0.086,0.203,0.301),0.024,5)
+    let ceramic=w.bank.beveled(v(0.66,0.27,0.298),0.054,6)
+    let lug=w.bank.beveled(v(1.0,1.0,1.0),0.12,5)
+    let scale=v(1.0,1.0,1.0)
+    for i in 0u64..2u64 {
+        let s=if i==0 {1.0} else {-1.0}
+        for k in 0u64..14u64 {
+            let at=1.811+k.to_f64()*0.316
+            let h=0.108+0.031*(1.0-smooth(1.811,2.4,at))
+            w.place(ceramic,v(0.0,h,s*at),scale,0.0,0x354153,MATTE)
+            w.beam(v(-0.817,h,s*(at+0.126)),v(0.817,h,s*(at+0.126)),0.049,0x6f7480,STEEL)
+            for j in 0u64..2u64 {
+                let b=if j==0 {1.0} else {-1.0}
+                w.place(rail,v(0.391*b,h+0.024,s*at),scale,0.0,0xd18c45,STEEL)
+                w.place(link,v(0.627*b,h,s*(at+0.158)),scale,0.0,0xa0adbc,MATTE)
+            }
+        }
+        w.beam(v(-1.047,0.209,s*1.745),v(1.047,0.209,s*1.745),0.081,0x636e76,MATTE)
+        for j in 0u64..2u64 {
+            let b=if j==0 {1.0} else {-1.0}
+            let pose=game2d.render3d.Pose.at(v(0.931*b,0.306,s*1.42),0.074*b*s,s*0.27,0.0)
+            w.add(lug,pose.scaled(v(0.213,0.376,0.989)),0xaeb6c5,MATTE,0.0)
+            let inset=pose.child(game2d.render3d.Pose {pos:v(0.0,0.188,0.0)})
+            w.add(lug,inset.scaled(v(0.119,0.019,0.88)),ALLOY,STEEL,0.0)
+        }
+    }
+}
+fn velour(mut w: game2d.scenery.World) {
+    // Smooth fabric folds outside the contact patch.
+    let g=game2d.scenery.Grid {columns:157}
+    for j in 0u64..147u64 {
+        for i in 0u64..157u64 {
+            let x=(i.to_f64()-78.0)*0.112
+            let z=(73.0-j.to_f64())*0.112
+            let edge=smooth(1.69,3.54,std.f64.sqrt(x*x+z*z))*smooth(1.03,1.67,abs(x))
+            let phase=x-0.86*z+0.154*sin(2.12*x+0.563*z)
+            let h=0.17*sin(phase*2.37)+0.067*sin(phase*4.74+1.6)+0.041*sin(3.2*z+0.56*x)
+            g.points.push(v(x,-0.031+edge*(0.037+h*0.64),z))
+        }
+    }
+    let drape=g.build(mut w.bank)
+    w.place(drape,v(0.0,0.0,0.0),v(1.0,1.0,1.0),0.0,0x1d2b45,8)
+}
+fn studio(mut w: game2d.scenery.World,mut rig: Rig) {
+    w.sky=game2d.render3d.Environment.softbox()
+    w.sun=game2d.render3d.Sun {direction:v(-0.66,0.86,-0.38),radius:3.58,fog:0.0}
+    rig.target=v(0.0,0.426,0.0)
+    rig.fov=0.483
+    rig.orbit_turns=1.0
+    rig.orbit_dip=4.35
+    rig.orbit_zoom=0.14
+    w.sky.exposure=0.77
+    w.sky.sunlight=v(1.46,1.36,1.24)
+    velour(mut w)
+    bracelet(mut w)
+    // Screw-down crown, case back, knurling and pushers.
+    w.rim(v(0.0,0.049,0.0),0.0,1.52,0.157,0.041,164,DARK,MATTE)
+    for i in 0u64..2u64 {
+        let s=if i==0 {1.0} else {-1.0}
+        let z=0.63*s
+        w.beam(v(1.45,0.343,z),v(1.77,0.343,z),0.143,ALLOY,STEEL)
+        w.beam(v(1.77,0.343,z),v(1.88,0.343,z),0.156,DARK,MATTE)
+        w.beam(v(1.88,0.343,z),v(1.904,0.343,z),0.127,GOLD,STEEL)
+        w.beam(v(1.904,0.343,z),v(1.919,0.343,z),0.086,BLUE,COAT)
+    }
+    w.beam(v(1.52,0.38,0.0),v(1.91,0.38,0.0),0.19,GOLD,STEEL)
+    w.beam(v(1.69,0.38,0.0),v(1.865,0.38,0.0),0.22,DARK,STEEL)
+    for i in 0u64..40u64 {
+        let t=i.to_f64()*TAU/40.0
+        let p=v(0.0,0.38+0.218*sin(t),0.218*cos(t))
+        w.beam(p.add(v(1.68,0.0,0.0)),p.add(v(1.875,0.0,0.0)),0.013,ALLOY,STEEL)
+    }
+    w.beam(v(1.906,0.38,0.0),v(1.936,0.38,0.0),0.147,BLUE,COAT)
+    w.beam(v(1.936,0.38,0.0),v(1.949,0.38,0.0),0.088,GOLD,STEEL)
+    let center=v(0.0,0.345,0.0)
+    w.rim(center,1.42,1.675,0.654,0.07,144,ALLOY,STEEL)
+    w.rim(v(0.0,0.18,0.0),0.0,1.47,0.128,0.018,112,0x1b2533,game2d.render3d.RUBBER)
+    // The exposed inside of the case has a stepped retaining ring.
+    w.rim(v(0.0,0.451,0.0),1.28,1.431,0.414,0.042,144,0x24334b,MATTE)
+    w.rim(v(0.0,0.564,0.0),1.267,1.29,0.032,0.009,144,GOLD,STEEL)
+    w.rim(v(0.0,0.601,0.0),1.267,1.29,0.022,0.008,144,ALLOY,STEEL)
+    w.rim(v(0.0,0.249,0.0),1.083,1.293,0.013,0.004,144,0x263346,MATTE)
+    for i in 0u64..5u64 {
+        let outer=1.09+i.to_f64()*0.043
+        w.rim(v(0.0,0.253,0.0),outer-0.007,outer,0.014,0.003,112,0x9f7c57,MATTE)
+    }
+    w.rim(v(0.0,0.38,0.0),1.67,1.694,0.123,0.006,144,GOLD,STEEL)
+    w.rim(v(0.0,0.66,0.0),1.439,1.677,0.186,0.035,168,DARK,STEEL)
+    w.rim(v(0.0,0.739,0.0),1.42,1.596,0.058,0.012,168,0x1d283c,game2d.render3d.RUBBER)
+    w.rim(v(0.0,0.708,0.0),1.163,1.432,0.09,0.019,168,0x132339,COAT)
+    w.rim(v(0.0,0.74,0.0),1.134,1.174,0.065,0.01,168,GOLD,STEEL)
+    w.rim(v(0.0,0.77,0.0),1.43,1.46,0.025,0.004,168,ALLOY,STEEL)
+    let head=w.slotted_head()
+    dial(mut w,head)
+    train(mut w,mut rig.drive)
+    escapement(mut w,mut rig.drive)
+    bridges(mut w,head)
+    hands(mut w,mut rig.drive)
+    let _=w.light(v(-0.53,2.6,-1.34),v(0.75,0.884,1.0),7.8,4.6)
+    let _=w.light(v(-2.2,2.4,1.43),v(1.0,0.71,0.47),7.5,6.6)
+    let _=w.light(v(2.2,1.7,-1.34),v(0.42,0.73,1.0),10.0,5.2)
+}

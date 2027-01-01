@@ -1,0 +1,138 @@
+namespace game2d.render3d
+
+/// A shading vertex for generated surfaces. Normal must be unit length.
+/// UVs are optional. A constant pair selects automatic texture projection.
+@derive(Copy)
+pub struct SurfacePoint {
+    pub p: game2d.math3d.Vec3
+    pub n: game2d.math3d.Vec3
+    pub u: f64 = 0.0
+    pub v: f64 = 0.0
+}
+
+pub fn MeshBank.surface_point(mut b: MeshBank, a: SurfacePoint) {
+    row(mut b.vertices,a.p.x,a.p.y,a.p.z,a.u)
+    row(mut b.vertices,a.n.x,a.n.y,a.n.z,a.v)
+}
+
+pub fn MeshBank.patch(mut b: MeshBank, a: SurfacePoint, c: SurfacePoint, d: SurfacePoint, e: SurfacePoint) {
+    b.surface_point(a)
+    b.surface_point(c)
+    b.surface_point(d)
+    b.surface_point(d)
+    b.surface_point(e)
+    b.surface_point(a)
+}
+
+fn revolved(p: game2d.math3d.Vec3, r: f64, h: f64, n: game2d.math3d.Vec3) -> SurfacePoint {
+    SurfacePoint {p: p.scale(r).add(point(0.0,h,0.0)), n:p.scale(n.x).add(point(0.0,n.y,0.0))}
+}
+
+/// Turn a profile around +Y, interpolating the circular normal while
+/// preserving sharp profile edges. Repeated height makes a flat flange.
+pub fn MeshBank.turned(mut b: MeshBank, sides: u64, heights: [f64], radii: [f64]) -> Mesh {
+    let first=b.start()
+    if sides<3 || heights.len()!=radii.len() {return b.finish(first)}
+    for i in 0u64..radii.len() {
+        if radii[i]<0.0 || !std.f64.is_finite(radii[i]) || !std.f64.is_finite(heights[i]) {
+            return b.finish(first)
+        }
+    }
+    let step=6.283185307179586/sides.to_f64()
+    for i in 0..sides {
+        let a=i.to_f64()*step
+        let z=((i+1)%sides).to_f64()*step
+        let u=point(std.f64.cos(a),0.0,std.f64.sin(a))
+        let v=point(std.f64.cos(z),0.0,std.f64.sin(z))
+        for j in 1u64..heights.len() {
+            let h=heights[j-1]
+            let k=heights[j]
+            let r=radii[j-1]
+            let s=radii[j]
+            if h==k && r==s {continue}
+            let n=point(k-h,r-s,0.0).normalized()
+            let lo=revolved(u,r,h,n)
+            let hi=revolved(v,s,k,n)
+            if s>0.0 {
+                b.surface_point(lo)
+                b.surface_point(revolved(u,s,k,n))
+                b.surface_point(hi)
+            }
+            if r>0.0 {
+                b.surface_point(hi)
+                b.surface_point(revolved(v,r,h,n))
+                b.surface_point(lo)
+            }
+        }
+    }
+    b.finish(first)
+}
+
+fn ring_point(axis: game2d.math3d.Vec3, theta: f64, radius: f64, wire: f64) -> SurfacePoint {
+    let n=axis.scale(std.f64.cos(theta)).add(point(0.0,std.f64.sin(theta),0.0))
+    SurfacePoint {p:axis.scale(radius).offset(n,wire),n}
+}
+
+/// Smooth annular gasket or rolled lip in the XZ plane.
+pub fn MeshBank.torus(mut b: MeshBank,sides: u64,rings: u64,radius: f64,wire: f64) -> Mesh {
+    let first=b.start()
+    if sides<3 || rings<3 || radius<=wire || wire<=0.0 {return b.finish(first)}
+    let step=6.283185307179586/sides.to_f64()
+    let dt=6.283185307179586/rings.to_f64()
+    for i in 0..sides {
+        let a=i.to_f64()*step
+        let z=((i+1)%sides).to_f64()*step
+        let u=point(std.f64.cos(a),0.0,std.f64.sin(a))
+        let v=point(std.f64.cos(z),0.0,std.f64.sin(z))
+        for j in 0..rings {
+            let lo=j.to_f64()*dt
+            let hi=((j+1)%rings).to_f64()*dt
+            b.patch(ring_point(u,lo,radius,wire),ring_point(u,hi,radius,wire),
+                ring_point(v,hi,radius,wire),ring_point(v,lo,radius,wire))
+        }
+    }
+    b.finish(first)
+}
+
+fn bevel_coord(k: u64, h: f64, radius: f64, cuts: u64) -> f64 {
+    let s=if k<=cuts {-1.0} else {1.0}
+    let j=if k<=cuts {cuts-k} else {k-cuts-1}
+    s*(h-radius+j.to_f64()*radius/cuts.to_f64())
+}
+
+fn bevel_point(pos: game2d.math3d.Vec3,extent: game2d.math3d.Vec3,radius: f64) -> SurfacePoint {
+    let p=point(std.f64.clamp(pos.x,-extent.x,extent.x),std.f64.clamp(pos.y,-extent.y,extent.y),
+        std.f64.clamp(pos.z,-extent.z,extent.z))
+    let n=pos.sub(p).normalized()
+    SurfacePoint {p:p.offset(n,radius),n}
+}
+
+/// Box with a constant-radius edge fillet in object units. Two cuts per
+/// edge are generally sufficient to pick up highlights on a distant prop.
+pub fn MeshBank.beveled(mut b: MeshBank,size: game2d.math3d.Vec3,radius: f64,cuts: u64) -> Mesh {
+    let first=b.start()
+    let half=size.scale(0.5)
+    let limit=std.f64.min(half.x,std.f64.min(half.y,half.z))
+    if limit<=0.0 || radius<=0.0 || cuts==0 || cuts>32 {return b.finish(first)}
+    let r=std.f64.min(radius,limit*0.999)
+    let e=half.sub(point(r,r,r))
+    let axes=[point(1.0,0.0,0.0),point(0.0,1.0,0.0),point(0.0,0.0,1.0)]
+    for face in 0u64..6u64 {
+        let s=if face<3 {1.0} else {-1.0}
+        let n=axes[face%3]
+        let u=axes[(face+1)%3]
+        let v=axes[(face+2)%3]
+        let at=n.scale(half.dot(n)*s)
+        for i in 0u64..(2*cuts+1) {
+            let x=at.offset(u,bevel_coord(i,half.dot(u),r,cuts)*s)
+            let xx=at.offset(u,bevel_coord(i+1,half.dot(u),r,cuts)*s)
+            for j in 0u64..(2*cuts+1) {
+                let y=bevel_coord(j,half.dot(v),r,cuts)
+                let yy=bevel_coord(j+1,half.dot(v),r,cuts)
+                b.patch(bevel_point(x.offset(v,y),e,r),bevel_point(xx.offset(v,y),e,r),
+                    bevel_point(xx.offset(v,yy),e,r),bevel_point(x.offset(v,yy),e,r))
+            }
+        }
+    }
+    b.finish(first)
+}

@@ -1,0 +1,70 @@
+namespace game2d.scenery
+
+/// A rectangular light source with a visible surface. Emission affects HDR
+/// highlights, reflections and bloom. Add World.light to light nearby objects.
+pub fn World.emitter(mut w: World,pose: game2d.render3d.Pose,size: game2d.math3d.Vec3,color: u32,power: f64) {
+    w.add(w.box_mesh,pose.scaled(size),color,0,power)
+}
+
+/// Cylindrical luminous stroke for tube lights and neon line drawings.
+pub fn World.tube(mut w: World,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,radius: f64,color: u32,power: f64) {
+    let length=a.sub(b).length()
+    if length<=0.000001 || radius<=0.0 {return}
+    let axis=game2d.render3d.Pose.between(a,b,v(0.0,0.0,1.0))
+    axis.pos=a.lerp(b,0.5)
+    w.add(w.pin,axis.scaled(v(radius,length+radius,radius)),color,0,power)
+}
+
+/// Parabolic sag below the line between two attachment points.
+pub fn World.cable(mut w: World,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,
+                   sag: f64,radius: f64,segments: u64,color: u32) {
+    let prev=a
+    for i in 0u64..segments {
+        let t=(i+1).to_f64()/segments.to_f64()
+        let p=a.lerp(b,t).offset(up(),-4.0*sag*t*(1.0-t))
+        w.beam(prev,p,radius,color,game2d.render3d.RUBBER)
+        prev=p
+    }
+}
+
+/// A curtain wall of recessed windows, rails and vertical mullions. The
+/// pose origin is the bottom centre of the facade. Local +Z faces outside.
+/// Pass distinct seeds to vary blinds, room lighting and occupancy.
+pub fn World.curtain_wall(mut w: World,pose: game2d.render3d.Pose,width: f64,height: f64,
+                           columns: u64,rows: u64,seed: u32,power: f64) {
+    if columns==0 || rows==0 || width<=0.0 || height<=0.0 {return}
+    let rng=game2d.math3d.Sampler {state:seed}
+    let step=width/columns.to_f64()
+    let pitch=height/rows.to_f64()
+    let lights=[0xffb670u32,0xc0e2fa,0xb6f3ff,0xffdbac,0x88b6d2,0xaab6ff]
+    for i in 0u64..rows {
+        let bottom=i.to_f64()*pitch
+        let strength=rng.range(0.04,0.77)
+        let tint=lights[(seed.to_u64()+i/5)%6]
+        let floor=pose.child(game2d.render3d.Pose {pos:v(0.0,bottom,0.11)})
+        w.add(w.box_mesh,floor.scaled(v(width,0.084,0.21)),0x4c5968,game2d.render3d.SATIN,0.0)
+        for j in 0u64..columns {
+            let x=(0.5+j.to_f64())*step-width*0.5
+            let lit=rng.unit()<strength
+            let hue=if rng.unit()>0.16 {tint} else {lights[(i+j)%6]}
+            let opening=if lit {rng.range(0.31,0.77)} else {0.8}
+            let y=bottom+(0.1+0.5*opening)*pitch
+            let pane=pose.child(game2d.render3d.Pose {pos:v(x,y,0.071)})
+            let size=v(step*0.86,pitch*opening,0.12)
+            if lit {
+                w.emitter(pane,size,hue,power*rng.range(0.05,1.0))
+                if rng.unit()<0.52 {
+                    let trim=pose.child(game2d.render3d.Pose {pos:v(x+rng.range(-0.34,0.34)*step,y,0.147)})
+                    w.add(w.box_mesh,trim.scaled(v(0.064,pitch*opening,0.068)),0x344259,0,0.0)
+                }
+            } else {
+                w.add(w.box_mesh,pane.scaled(size),0x1d3148,game2d.render3d.GLASS,0.0)
+            }
+        }
+    }
+    for i in 0u64..(columns+1) {
+        let x=i.to_f64()*step-width*0.5
+        let pillar=pose.child(game2d.render3d.Pose {pos:v(x,height*0.5,0.135)})
+        w.add(w.box_mesh,pillar.scaled(v(0.084,height,0.23)),0x3c4651,game2d.render3d.SATIN,0.0)
+    }
+}

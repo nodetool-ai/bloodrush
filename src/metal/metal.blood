@@ -15,6 +15,8 @@ pub extern service Metal {
     /// Optional trailer of up to eight Light records. Kind 1 selects HUD,
     /// kind 0 plain geometry, and 2..10 select material slots 1..9.
     /// Kind 11 marks a solid unit cube occluder with rock shading.
+    /// Kinds 12..28 select the procedural surfaces in render3d/environment.blood.
+    /// Append Environment after any lights for a different sky or weather.
     fn draw3d(vertices: [f32], instances: [f32], data: [f32]) -> i32 = "g2_draw3d"
     fn skin3d(source: [f32], palette: [f32], mut target: [f32]) -> i32 = "g2_skin3d"
     /// Same layout as draw3d, with the vermilion sky and wet ink lighting.

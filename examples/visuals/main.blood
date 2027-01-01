@@ -1,0 +1,165 @@
+namespace game2d.visuals
+
+// The rigs only supply scene data. All five use the public native renderer.
+struct Options {
+    scene: str = "studio"
+    capture: str = ""
+    width: u64 = 1600
+    ticks: u64 = 0
+    frames: u64 = 0
+    stride: u64 = 1
+    fixed: bool = false
+    daylight: bool = false
+}
+
+fn options() -> Option<Options> needs { std.sys.Env } {
+    let a=std.os.args()
+    let o=Options {}
+    let i=0u64
+    while i<a.len() {
+        let key=a[i]
+        i+=1
+        if key=="--fixed" {o.fixed=true; continue}
+        if key=="--daylight" {o.daylight=true; continue}
+        if i>=a.len() {return .None}
+        if key=="--capture" {o.capture=a[i].clone()}
+        else if key=="--scene" {o.scene=a[i].clone()}
+        else {
+            let value=try {std.num.parse_u64(a[i])?} catch {
+                std.Malformed => {return .None}
+                std.Overflow => {return .None}
+            }
+            if key=="--width" {o.width=value}
+            else if key=="--ticks" {o.ticks=value}
+            else if key=="--frames" {o.frames=value}
+            else if key=="--stride" {o.stride=value}
+            else {return .None}
+        }
+        i+=1
+    }
+    if o.scene!="forest" && o.scene!="valley" && o.scene!="ocean" && o.scene!="street" && o.scene!="studio" {return .None}
+    if o.width<320 || o.width>3840 || o.width%16!=0 || o.stride<1 || o.stride>60 || o.frames>36000 || o.ticks>360000 {return .None}
+    if !o.capture.is_empty() && o.frames==0 {o.frames=1}
+    .Some(move o)
+}
+fn v(x: f64,y: f64,z: f64) -> game2d.math3d.Vec3 {game2d.math3d.Vec3.new(x,y,z)}
+fn sin(x: f64) -> f64 {std.f64.sin(x)}
+fn cos(x: f64) -> f64 {std.f64.cos(x)}
+const TAU: f64 = 6.283185307179586
+
+@derive(Copy)
+struct Keyframe {
+    eye: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+    target: game2d.math3d.Vec3 = game2d.math3d.Vec3 {}
+}
+
+fn catmull(p0: game2d.math3d.Vec3,p1: game2d.math3d.Vec3,p2: game2d.math3d.Vec3,p3: game2d.math3d.Vec3,u: f64) -> game2d.math3d.Vec3 {
+    let u2=u*u
+    let u3=u2*u
+    let x=0.5*((2.0*p1.x)+(-p0.x+p2.x)*u+(2.0*p0.x-5.0*p1.x+4.0*p2.x-p3.x)*u2+(-p0.x+3.0*p1.x-3.0*p2.x+p3.x)*u3)
+    let y=0.5*((2.0*p1.y)+(-p0.y+p2.y)*u+(2.0*p0.y-5.0*p1.y+4.0*p2.y-p3.y)*u2+(-p0.y+3.0*p1.y-3.0*p2.y+p3.y)*u3)
+    let z=0.5*((2.0*p1.z)+(-p0.z+p2.z)*u+(2.0*p0.z-5.0*p1.z+4.0*p2.z-p3.z)*u2+(-p0.z+3.0*p1.z-3.0*p2.z+p3.z)*u3)
+    v(x,y,z)
+}
+
+struct Rig {
+    drive: WatchDrive = WatchDrive {}
+    traffic: StreetMotion = StreetMotion {}
+    eye: game2d.math3d.Vec3 = game2d.math3d.Vec3 {x:1.55,y:6.9,z:4.08}
+    target: game2d.math3d.Vec3 = game2d.math3d.Vec3 {y:0.36}
+    fov: f64 = 0.51
+    track: Vec<Keyframe> = []
+    duration: f64 = 10.0
+    orbit_turns: f64 = 0.0
+    orbit_dip: f64 = 0.0
+    orbit_zoom: f64 = 0.0
+    distance: f64 = 300.0
+}
+fn Rig.key(mut r: Rig,eye: game2d.math3d.Vec3,target: game2d.math3d.Vec3) {
+    r.track.push(Keyframe {eye:eye,target:target})
+}
+fn Rig.camera(r: Rig,time: f64) -> game2d.render3d.Camera {
+    let dur=if r.duration>0.0 {r.duration} else {10.0}
+    let cycle=if time<=0.0 {0.0} else {time-std.f64.floor(time/dur)*dur}
+    let s=cycle/dur
+    if r.orbit_turns!=0.0 {
+        let a=TAU*r.orbit_turns*s
+        let dip=0.5*(1.0-cos(TAU*s))
+        let c=cos(a)
+        let sn=sin(a)
+        let d=r.eye.sub(r.target)
+        let scale=1.0-r.orbit_zoom*dip
+        let rx=(d.x*c-d.z*sn)*scale
+        let rz=(d.x*sn+d.z*c)*scale
+        let ry=d.y-r.orbit_dip*dip
+        let eye=r.target.add(v(rx,ry,rz))
+        return game2d.render3d.Camera {eye:eye,target:r.target,fov_y:r.fov,near:0.08,far:r.distance}
+    }
+    let n=r.track.len()
+    if n>=2 {
+        let segs=(n-1).to_f64()
+        let scaled=s*segs
+        let idx=std.f64.floor(scaled).to_u64()
+        let i=if idx>=n-1 {n-2} else {idx}
+        let u=scaled-i.to_f64()
+        let i0=if i==0 {0u64} else {i-1}
+        let i1=i
+        let i2=i+1
+        let i3=if i+2>=n {n-1} else {i+2}
+        let eye=catmull(r.track[i0].eye,r.track[i1].eye,r.track[i2].eye,r.track[i3].eye,u)
+        let target=catmull(r.track[i0].target,r.track[i1].target,r.track[i2].target,r.track[i3].target,u)
+        return game2d.render3d.Camera {eye:eye,target:target,fov_y:r.fov,near:0.08,far:r.distance}
+    }
+    game2d.render3d.Camera {eye:r.eye,target:r.target,fov_y:r.fov,near:0.08,far:r.distance}
+}
+
+fn display(o: Options) -> u8 needs {std.sys.Stdio,game2d.metal.Metal} {
+    let w=game2d.scenery.World.new()
+    let rig=Rig {}
+    if o.scene=="studio" {studio(mut w,mut rig)}
+    if o.scene=="forest" {forest(mut w,mut rig)}
+    if o.scene=="valley" {valley(mut w,mut rig)}
+    if o.scene=="ocean" {ocean(mut w,mut rig)}
+    if o.scene=="street" {street(mut w,mut rig)}
+    let packed=w.scene.batch()
+    rig.drive.bind(mut packed)
+    if o.scene=="street" {rig.traffic.bind(mut packed)}
+    let height=o.width*9/16
+    if game2d.metal.Metal.open3d(o.width,height,o.capture)!=0 {return 1u8}
+    defer game2d.metal.Metal.close()
+    game2d.metal.Metal.title("Bloodrush / ${o.scene}")
+    game2d.metal.Metal.mesh_static_floats(w.bank.vertices.len())
+    std.sys.Stdio.eprintln("scene=${o.scene} vertices=${w.bank.start()} instances=${packed.len()/20} size=${o.width}x$height")
+    let at=o.ticks
+    let frame=0u64
+    let paused=false
+    while o.frames==0 || frame<o.frames {
+        game2d.metal.prof_frame_begin()
+        let keys=if o.capture.is_empty() {game2d.metal.Metal.poll()} else {0u32}
+        if (keys & 1u32)!=0u32 {game2d.metal.prof_frame_end(); break}
+        if (keys & 2048u32)!=0u32 {paused=!paused}
+        if (keys & 2u32)!=0u32 {at=0}
+        let time=at.to_f64()/60.0
+        rig.drive.apply(mut packed,time)
+        if o.scene=="street" {rig.traffic.apply(mut packed,time)}
+        if o.scene=="ocean" {beacon(mut w,time)}
+        let c=rig.camera(if o.fixed {0.0} else {time})
+        let data=if o.daylight {c.uniforms(16.0/9.0,w.sun,time)} else {w.uniforms(c,16.0/9.0,time)}
+        let status=game2d.metal.Metal.draw3d(w.bank.vertices,packed,data)
+        game2d.metal.prof_frame_end()
+        if status!=0 {return 1u8}
+        if !paused {at+=o.stride}
+        frame+=1
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide {std.sys.Host,game2d.metal.Metal} {
+        let .Some(o)=options() else {
+            std.sys.Stdio.eprintln("visuals --scene forest|valley|ocean|street|studio [--width 1600] [--ticks N] [--capture path.png|-] [--frames N] [--stride N] [--fixed] [--daylight]")
+            return 1u8
+        }
+        display(o)
+    }
+}

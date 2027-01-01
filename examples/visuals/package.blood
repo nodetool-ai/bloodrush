@@ -1,0 +1,11 @@
+Package {
+    name: "game2d.visuals"
+    version: "0.1.0"
+    entry: "game2d.visuals.main"
+    deps: [
+        Dep { name: "game2d.math3d" }
+        Dep { name: "game2d.render3d" }
+        Dep { name: "game2d.scenery" }
+        Dep { name: "game2d.metal", allow_ffi: true }
+    ]
+}

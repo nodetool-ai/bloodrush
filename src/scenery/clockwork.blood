@@ -1,0 +1,123 @@
+namespace game2d.scenery
+
+/// Machined annulus, axis +Y. Outer and inner edges are chamfered so
+/// even a dark housing catches light. Outer radius is measured to the rim.
+pub fn World.rim(mut w: World,p: game2d.math3d.Vec3,inner: f64,outer: f64,height: f64,
+                 bevel: f64,sides: u64,color: u32,material: u32) {
+    if inner<0.0 || outer<=inner || height<=0.0 {return}
+    let h=height*0.5
+    let r=clamp(bevel,0.0,std.f64.min(h*0.94,(outer-inner)*0.46))
+    let i=if inner>0.0 {inner+r} else {0.0}
+    let mesh=w.bank.turned(sides,[-h,-h,-h+r,h-r,h,h,h-r,-h+r,-h],
+        [i,outer-r,outer,outer,outer-r,i,inner,inner,i])
+    w.add(mesh,game2d.render3d.Pose {pos:p},color,material,0.0)
+}
+
+/// Split screw head of unit radius. The two chamfered crowns have a
+/// recessed slot along X. Place it on a backing disk for a dark recess.
+pub fn World.slotted_head(mut w: World) -> game2d.render3d.Mesh {
+    let first=w.bank.start()
+    let half=1.451
+    let steps=28u64
+    let bevel_n_y=0.70710678
+    for side in 0u64..2u64 {
+        let start=side.to_f64()*TAU*0.5-half
+        let end=start+2.0*half
+        let top_start=game2d.render3d.SurfacePoint {p:dir(start).scale(0.904).offset(up(),0.25),n:up()}
+        for j in 0u64..steps {
+            let a=dir(mix(start,end,j.to_f64()/steps.to_f64()))
+            let b=dir(mix(start,end,(j+1).to_f64()/steps.to_f64()))
+            let x=a.offset(up(),0.16)
+            let y=b.offset(up(),0.16)
+            let l=a.scale(0.904).offset(up(),0.25)
+            let r=b.scale(0.904).offset(up(),0.25)
+            let na=a.scale(bevel_n_y).offset(up(),bevel_n_y)
+            let nb=b.scale(bevel_n_y).offset(up(),bevel_n_y)
+            w.bank.patch(game2d.render3d.SurfacePoint {p:a,n:a},game2d.render3d.SurfacePoint {p:b,n:b},
+                game2d.render3d.SurfacePoint {p:y,n:b},game2d.render3d.SurfacePoint {p:x,n:a})
+            w.bank.patch(game2d.render3d.SurfacePoint {p:x,n:na},game2d.render3d.SurfacePoint {p:y,n:nb},
+                game2d.render3d.SurfacePoint {p:r,n:nb},game2d.render3d.SurfacePoint {p:l,n:na})
+            if j>0 {
+                w.bank.surface_point(top_start)
+                w.bank.surface_point(game2d.render3d.SurfacePoint {p:l,n:up()})
+                w.bank.surface_point(game2d.render3d.SurfacePoint {p:r,n:up()})
+            }
+        }
+        let a=dir(end)
+        let b=dir(start)
+        let x=a.offset(up(),0.16)
+        let y=b.offset(up(),0.16)
+        w.bank.quad(a,b,y,x)
+        w.bank.quad(x,y,b.scale(0.904).offset(up(),0.25),a.scale(0.904).offset(up(),0.25))
+    }
+    w.bank.finish(first)
+}
+
+/// Pitch circle radius. Two external gears of the same circular pitch
+/// have centre distance equal to the sum of their pitch radii.
+pub fn pitch_radius(teeth: u64,pitch: f64) -> f64 {
+    teeth.to_f64()*pitch/TAU
+}
+
+/// Initial phase of a mating gear. Bearing is the angle from +Z to
+/// the driven axle. The gears turn in opposite directions thereafter.
+pub fn mesh_phase(teeth: u64,angle: f64,driven: u64,bearing: f64) -> f64 {
+    if driven==0 {return 0.0}
+    let phase=(bearing-angle)*teeth.to_f64()
+    bearing+TAU*0.5+(phase-TAU*0.5)/driven.to_f64()
+}
+
+/// Open gear with a thin web, a boss for the axle and chamfered
+/// trapezoidal teeth. The profile keeps clearance at the root and tip.
+pub fn World.gear(mut w: World,p: game2d.math3d.Vec3,teeth: u64,spokes: u64,
+                  pitch: f64,depth: f64,angle: f64,tint: u32) {
+    if teeth<8 || teeth>360 || spokes<2 || spokes>48 || pitch<=0.0 || depth<=0.0 {return}
+    let radius=pitch_radius(teeth,pitch)
+    let root=radius-0.34*pitch
+    let inner=root*0.853
+    let brass=game2d.render3d.BRUSHED
+    w.rim(p,inner,root,depth,depth*0.13,teeth*2,tint,brass)
+    w.rim(p,radius*0.082,radius*0.25,depth*1.35,depth*0.12,28,tint,brass)
+    let step=TAU/teeth.to_f64()
+    let h=depth*0.46
+    let tip=radius+pitch*0.288
+    let bevel=std.f64.min(h*0.18,pitch*0.047)
+    let foot=root-pitch*0.021
+    let flank=[dir(-step*0.319).scale(foot),dir(-step*0.127).scale(tip),
+        dir(step*0.127).scale(tip),dir(step*0.319).scale(foot)]
+    let inset=[dir(-step*0.281).scale(foot),dir(-step*0.094).scale(tip-bevel),
+        dir(step*0.094).scale(tip-bevel),dir(step*0.281).scale(foot)]
+    let top=up().scale(h)
+    let shoulder=up().scale(h-bevel)
+    let first=w.bank.start()
+    w.bank.quad(inset[0].add(top),inset[1].add(top),inset[2].add(top),inset[3].add(top))
+    w.bank.quad(flank[3].sub(top),flank[2].sub(top),flank[1].sub(top),flank[0].sub(top))
+    for j in 0u64..3u64 {
+        let q=flank[j]
+        let r=flank[j+1]
+        w.bank.quad(q.sub(top),r.sub(top),r.add(shoulder),q.add(shoulder))
+        w.bank.quad(q.add(shoulder),r.add(shoulder),inset[j+1].add(top),inset[j].add(top))
+    }
+    let tooth=w.bank.finish(first)
+    for j in 0..teeth {
+        w.add(tooth,game2d.render3d.Pose.at(p,angle+j.to_f64()*step,0.0,0.0),tint,brass,0.0)
+    }
+    for j in 0..spokes {
+        let t=angle+j.to_f64()*TAU/spokes.to_f64()
+        let center=p.offset(dir(t),(inner+radius*0.21)*0.5)
+        w.place(w.rounded,center,v(radius*0.093,depth*0.71,inner-radius*0.184),t,tint,brass)
+    }
+}
+
+test "external gears preserve contact phase under their tooth ratio" {
+    let a=0.1
+    let bearing=1.29
+    let pair=mesh_phase(72,a,43,bearing)
+    assert std.f64.abs(pitch_radius(72,0.05)*43.0-pitch_radius(43,0.05)*72.0)<1e-10
+    for i in 0u64..20u64 {
+        let turn=i.to_f64()*0.283
+        let first=(bearing-a-turn)*72.0
+        let second=(bearing+TAU*0.5-pair+turn*72.0/43.0)*43.0
+        assert std.f64.abs(first+second-TAU*0.5)<1e-10
+    }
+}

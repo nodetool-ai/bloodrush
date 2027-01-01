@@ -1,0 +1,100 @@
+namespace game2d.render3d
+
+// Native draw3d materials, in addition to the nine uploadable slots and
+// the solid-box occluder. Instance.color is sRGB even for conductors.
+pub const BRUSHED: u32 = 11
+pub const ENAMEL: u32 = 12
+pub const RUBBER: u32 = 13
+pub const STONE: u32 = 14
+pub const BARK: u32 = 15
+pub const LEAF: u32 = 16
+pub const EARTH: u32 = 17
+pub const ASPHALT: u32 = 18
+pub const PAVERS: u32 = 19
+pub const GLASS: u32 = 20
+pub const OCEAN: u32 = 21
+pub const ALPINE: u32 = 22
+pub const CONCRETE: u32 = 23
+pub const SATIN: u32 = 24
+pub const SPRAY: u32 = 25
+pub const REEDS: u32 = 26
+pub const LAKE: u32 = 27
+
+/// Lighting in linear RGB. Surface instances remain in sRGB. Sun supplies
+/// direction, shadow coverage and base fog density. All lengths are metres.
+/// Use Camera.uniforms alone for daylight or append this after local lights.
+@derive(Copy, Eq, Show)
+pub struct Environment {
+    pub sunlight: game2d.math3d.Vec3 = game2d.math3d.Vec3 { x: 4.0, y: 3.46, z: 2.8 }
+    pub zenith: game2d.math3d.Vec3 = game2d.math3d.Vec3 { x: 0.046, y: 0.336, z: 0.78 }
+    pub horizon: game2d.math3d.Vec3 = game2d.math3d.Vec3 { x: 0.59, y: 0.8, z: 0.98 }
+    pub bounce: game2d.math3d.Vec3 = game2d.math3d.Vec3 { x: 0.19, y: 0.155, z: 0.13 }
+    pub exposure: f64 = 1.0
+    pub clouds: f64 = 0.29
+    pub shafts: f64 = 0.45
+    pub wetness: f64 = 0.0
+    pub wind: f64 = 1.0
+    pub swell: f64 = 1.0
+    pub snow_line: f64 = 26.0
+    pub studio: bool = false
+    pub fog_base: f64 = 0.0
+    pub falloff: f64 = 0.065
+    pub bloom: f64 = 0.12
+    pub rain: f64 = 0.0
+    pub wind_x: f64 = 0.87
+    pub wind_z: f64 = 0.49
+    pub sea_level: f64 = 0.0
+}
+
+pub fn Environment.sunset() -> Environment {
+    Environment {
+        sunlight: point(7.5,2.52,0.68), zenith: point(0.06,0.117,0.29)
+        horizon: point(1.48,0.465,0.23), bounce: point(0.16,0.069,0.046)
+        clouds: 0.54, shafts: 0.83, falloff: 0.026, bloom: 0.18
+    }
+}
+pub fn Environment.storm() -> Environment {
+    Environment {
+        sunlight: point(2.94,3.54,3.97), zenith: point(0.039,0.084,0.136)
+        horizon: point(0.39,0.52,0.61), bounce: point(0.039,0.085,0.116)
+        clouds: 0.82, wind: 2.7, wetness: 1.0, swell: 1.24, rain: 0.23
+        falloff: 0.16, shafts: 0.54
+    }
+}
+pub fn Environment.night() -> Environment {
+    Environment {
+        sunlight: point(0.088,0.15,0.29), zenith: point(0.004,0.009,0.031)
+        horizon: point(0.042,0.087,0.152), bounce: point(0.021,0.016,0.035)
+        clouds: 0.3, wetness: 0.9, exposure: 1.12, bloom: 0.18, shafts: 0.12
+    }
+}
+pub fn Environment.softbox() -> Environment {
+    Environment {
+        sunlight: point(2.15,2.04,1.94), zenith: point(0.16,0.19,0.26)
+        horizon: point(0.13,0.14,0.17), bounce: point(0.075,0.067,0.062)
+        studio: true, clouds: 0.0, shafts: 0.0, bloom: 0.064, wind: 0.0
+    }
+}
+
+/// A distinct 28-float suffix (never a multiple of the 12-float light
+/// stride) with a format version. Old camera and light buffers still work.
+pub fn Environment.append(e: Environment, mut data: Vec<f32>) -> bool {
+    if data.len()<44 || data.len()>140 || (data.len()-44)%12!=0 ||
+        e.exposure<=0.0 || e.swell<0.0 || e.swell>3.0 {return false}
+    let start=data.len()
+    row(mut data,e.sunlight.x,e.sunlight.y,e.sunlight.z,e.exposure)
+    row(mut data,e.zenith.x,e.zenith.y,e.zenith.z,e.clouds)
+    row(mut data,e.horizon.x,e.horizon.y,e.horizon.z,e.shafts)
+    row(mut data,e.bounce.x,e.bounce.y,e.bounce.z,e.wetness)
+    row(mut data,e.wind,e.swell,e.snow_line,if e.studio {1.0} else {0.0})
+    row(mut data,e.fog_base,e.falloff,e.bloom,e.rain)
+    row(mut data,e.wind_x,e.wind_z,e.sea_level,1.0)
+    // The device sees f32. A finite host value can still overflow on upload.
+    for i in start..data.len() {
+        if !std.f32.is_finite(data[i]) || data[start+3]<=0.0f32 {
+            data.truncate(start)
+            return false
+        }
+    }
+    true
+}

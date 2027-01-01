@@ -1,0 +1,72 @@
+namespace game2d.scenery
+
+const TAU: f64 = 6.283185307179586
+fn v(x: f64,y: f64,z: f64) -> game2d.math3d.Vec3 {game2d.math3d.Vec3.new(x,y,z)}
+fn up() -> game2d.math3d.Vec3 {v(0.0,1.0,0.0)}
+fn sin(x: f64) -> f64 {std.f64.sin(x)}
+fn cos(x: f64) -> f64 {std.f64.cos(x)}
+fn dir(a: f64) -> game2d.math3d.Vec3 {v(sin(a),0.0,cos(a))}
+fn abs(x: f64) -> f64 {std.f64.abs(x)}
+fn clamp(x: f64,a: f64,b: f64) -> f64 {std.f64.clamp(x,a,b)}
+fn mix(a: f64,b: f64,t: f64) -> f64 {a+(b-a)*t}
+fn smooth(a: f64,b: f64,x: f64) -> f64 {
+    let t=clamp((x-a)/(b-a),0.0,1.0)
+    t*t*(3.0-2.0*t)
+}
+
+/// A generator that writes ordinary MeshBank and Scene data. Build once,
+/// batch the instances, and render with the same draw3d as a handmade scene.
+pub struct World {
+    pub bank: game2d.render3d.MeshBank
+    pub scene: game2d.render3d.Scene = game2d.render3d.Scene {}
+    pub lights: Vec<game2d.render3d.Light> = []
+    pub sun: game2d.render3d.Sun = game2d.render3d.Sun {}
+    pub sky: game2d.render3d.Environment = game2d.render3d.Environment {}
+    pub box_mesh: game2d.render3d.Mesh
+    pub rounded: game2d.render3d.Mesh
+    pub rod: game2d.render3d.Mesh
+    pub pin: game2d.render3d.Mesh
+    pub ball: game2d.render3d.Mesh
+}
+
+pub fn World.new() -> World {
+    let bank=game2d.render3d.MeshBank {}
+    let box_mesh=bank.cube()
+    let rounded=bank.beveled(v(1.0,1.0,1.0),0.075,2)
+    let h=[-0.5f64,-0.5,-0.48,0.48,0.5,0.5]
+    let r=[0.0f64,0.93,1.0,1.0,0.93,0.0]
+    let rod=bank.turned(28,h,r)
+    let pin=bank.turned(8,h,r)
+    let ball=bank.sphere(18,12)
+    World {bank:move bank,box_mesh,rounded,rod,pin,ball}
+}
+pub fn World.add(mut w: World,mesh: game2d.render3d.Mesh,pose: game2d.render3d.Pose,
+                 color: u32,material: u32,glow: f64) {
+    if mesh.count==0 {return}
+    w.scene.objects.push(game2d.render3d.Instance {mesh,pose:pose.clone(),color,material,emissive:glow})
+}
+pub fn World.place(mut w: World,mesh: game2d.render3d.Mesh,p: game2d.math3d.Vec3,size: game2d.math3d.Vec3,
+                   yaw: f64,color: u32,material: u32) {
+    w.add(mesh,game2d.render3d.Pose.at(p,yaw,0.0,0.0).scaled(size),color,material,0.0)
+}
+pub fn World.block(mut w: World,p: game2d.math3d.Vec3,size: game2d.math3d.Vec3,color: u32,material: u32) {
+    w.place(w.box_mesh,p,size,0.0,color,material)
+}
+pub fn World.beam(mut w: World,a: game2d.math3d.Vec3,b: game2d.math3d.Vec3,radius: f64,color: u32,material: u32) {
+    let axis=game2d.render3d.Pose.between(a,b,v(0.0,0.0,1.0))
+    let length=a.sub(b).length()
+    if length<=0.000001 || radius<=0.0 {return}
+    axis.pos=a.lerp(b,0.5)
+    w.add(if radius<0.043 {w.pin} else {w.rod},axis.scaled(v(radius,length,radius)),color,material,0.0)
+}
+pub fn World.light(mut w: World, p: game2d.math3d.Vec3, tint: game2d.math3d.Vec3, intensity: f64, radius: f64) -> bool {
+    if w.lights.len()>=8 || radius<=0.0 {return false}
+    w.lights.push(game2d.render3d.Light {position:p,color:tint,intensity,radius})
+    true
+}
+pub fn World.uniforms(w: World,c: game2d.render3d.Camera,aspect: f64,time: f64) -> Vec<f32> {
+    let data=c.uniforms(aspect,w.sun,time)
+    for light in w.lights {let _=light.append(mut data)}
+    let _=w.sky.append(mut data)
+    data
+}

@@ -50,6 +50,7 @@ pub struct Instance {
     /// 0 plain, 1 meadow, 2 rock, 3 gold, 4 wood, 5 water,
     /// 6 grass blades, 7 foliage, 8 cloth, 9 airborne particles.
     /// Use 10 only for a solid unit cube with the rock material.
+    /// Native materials 11..27 are named in environment.blood.
     pub material: u32 = 0u32
     /// Fade close foreground props with screen-door transparency. Zero disables it.
     /// Only ink3d uses the negative range. Encode -(layer + 0.875 * wetness)
